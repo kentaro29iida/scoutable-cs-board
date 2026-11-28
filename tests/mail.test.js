@@ -110,3 +110,22 @@ test('引用の始まり：日本語の日時つき、《》つき', () => {
   assert.strictEqual(g.latestText('了解です。\n\n2026年11月27日(金) 14:53 \'架空\' via 架空チーム <cs-team@ourco.jp\n>:\n> 前回'), '了解です。');
   assert.strictEqual(g.latestText('本文\n-*-*-*-*-*-*-*-*-\n架空商事\n架空 太郎'), '本文', '-*-*- の罫線で署名を落とす');
 });
+
+test('スレッドの足し込み：前の結果に新しいメッセージだけを足しても、全件から作り直したのと同じになる', () => {
+  const m = (o) => Object.assign({ excluded: '', externalDomains: '', groups: '', excerpt: '' }, o);
+  const all = [
+    m({ threadId: 't1', date: '2026-11-30 09:00', fromEmail: 'cs-team@ourco.jp', fromKind: 'CS', subject: '継続のご確認', groups: 'cs-team@ourco.jp', excerpt: '確認' }),
+    m({ threadId: 't2', date: '2026-11-30 09:30', fromEmail: 'info@news.example', fromKind: '外部', subject: 'お知らせ', excluded: '一斉配信' }),
+    m({ threadId: 't1', date: '2026-11-30 12:00', fromEmail: 'tanaka@client.example', fromKind: '外部', subject: 'Re: 継続のご確認', externalDomains: 'client.example', excerpt: '継続します' }),
+    m({ threadId: 't2', date: '2026-11-30 13:00', fromEmail: 'sato@client.example', fromKind: '外部', subject: 'Re: お知らせ', externalDomains: 'client.example', excerpt: '質問です' }),
+    m({ threadId: 't1', date: '2026-11-30 15:00', fromEmail: 'cs1@ourco.jp', fromKind: 'CS', subject: 'Re: 継続のご確認', externalDomains: 'client.example', excerpt: 'ありがとうございます' }),
+  ];
+  const once = J(g.buildThreads(all));
+  // 1回目は前半だけ、2回目は（シートから読み戻した形＝文字の値で）残りを足す
+  const first = J(g.buildThreads(all.slice(0, 2))).map((t) => Object.assign(t, { count: String(t.count), externalWrote: String(t.externalWrote).toUpperCase() }));
+  const twice = J(g.buildThreads(all.slice(2), first));
+  assert.deepStrictEqual(twice, once);
+  const t2 = once.find((t) => t.threadId === 't2');
+  assert.strictEqual(t2.excludeReason, '', '一斉配信に外部が返信したら、スレッドは除外しない');
+  assert.strictEqual(t2.lastKind, '外部');
+});

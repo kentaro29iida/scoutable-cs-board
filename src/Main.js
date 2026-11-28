@@ -30,6 +30,10 @@ function onOpen() {
     .addItem('メールを取り込む', 'menuImportMail')
     .addItem('メールを最初から取り込み直す', 'menuReimportMail')
     .addSeparator()
+    .addItem('自動実行を設定する（設定_全般の間隔で）', 'menuInstallSchedules')
+    .addItem('自動実行を止める', 'menuRemoveSchedules')
+    .addItem('自動実行の状態を見る', 'menuScheduleStatus')
+    .addSeparator()
     .addItem('ぜんぶ読み直す', 'menuRunAll')
     .addToUi();
 }
@@ -86,4 +90,16 @@ function menuReimportMail() {
   var ok = ui.alert('データ_メールとデータ_スレッドを作り直します。よろしいですか？', ui.ButtonSet.OK_CANCEL);
   if (ok !== ui.Button.OK) return;
   ui.alert(runStep_('メールの取り込み直し', reimportMail).message);
+}
+
+function menuInstallSchedules() {
+  SpreadsheetApp.getUi().alert(runStep_('定期実行の設定', installSchedules).message);
+}
+
+function menuRemoveSchedules() {
+  SpreadsheetApp.getUi().alert(runStep_('定期実行の停止', removeSchedules).message);
+}
+
+function menuScheduleStatus() {
+  SpreadsheetApp.getUi().alert(runStep_('定期実行の状態', scheduleStatus).message);
 }

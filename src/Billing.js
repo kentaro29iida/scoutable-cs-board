@@ -72,8 +72,10 @@ function importBilling() {
 
     var src = SpreadsheetApp.openById(id).getSheetByName(tab);
     if (!src) throw new Error('請求シートにタブ「' + tab + '」がありません');
-    var values = src.getRange(1, 1, src.getLastRow(), src.getLastColumn()).getValues();
-    var cols = billingColumns_(values[0]);
+    // 見出しで使う列を探し、そこまでの列だけを読む（右側の月ごとの請求額は読まない）
+    var cols = billingColumns_(src.getRange(1, 1, 1, src.getLastColumn()).getValues()[0]);
+    var width = Math.max.apply(null, Object.keys(cols).map(function (k) { return cols[k]; })) + 1;
+    var values = src.getRange(1, 1, src.getLastRow(), width).getValues();
 
     var agencies = getAgencyIndex();
     var find = function (t) { return lookupAgency(agencies, t); };

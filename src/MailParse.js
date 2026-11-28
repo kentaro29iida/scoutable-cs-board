@@ -172,13 +172,31 @@ function makeExcerpt(body, n) {
 }
 
 /**
- * メッセージの行（データ_メール）からスレッドの一覧を作る。
- * @param {Array<Object>} msgs {threadId, date('yyyy-MM-dd HH:mm'), fromEmail, fromName, fromKind,
+ * スレッドの一覧を作る。prior（これまでのスレッド）があれば、それに新しいメッセージだけを足す。
+ * 毎回全メッセージを読み直さずに済むので、5分おきの取り込みでも軽い。
+ * @param {Array<Object>} msgs {threadId, date('yyyy-MM-dd HH:mm'), fromEmail, fromKind,
  *   subject, groups, excluded, excerpt, externalDomains}
- * @return {Array<Object>} 日付の新しい順
+ * @param {Array<Object>=} prior buildThreads が前に返したスレッド（データ_スレッドから読み戻したもの）
+ * @return {Array<Object>} 最後の日時の新しい順
  */
-function buildThreads(msgs) {
+function buildThreads(msgs, prior) {
   var by = {};
+  var toSet = function (str) {
+    var o = {};
+    String(str || '').split(/[、,\s]+/).forEach(function (x) { if (x) o[x] = true; });
+    return o;
+  };
+  (prior || []).forEach(function (p) {
+    by[p.threadId] = {
+      threadId: p.threadId, subject: p.subject, firstDate: String(p.firstDate), lastDate: String(p.lastDate),
+      count: Number(p.count) || 0, starterKind: p.starterKind, starter: p.starter, lastKind: p.lastKind || '',
+      last: p.last || '', externalDomains: toSet(p.externalDomains), externalWrote: p.externalWrote === true ||
+      String(p.externalWrote).toUpperCase() === 'TRUE', groups: toSet(p.groups), excludedAll: !!p.excludeReason,
+      excludeReason: p.excludeReason || '', lastExcerpt: p.lastExcerpt || '',
+      lastExternalDate: String(p.lastExternalDate || ''), lastMapDate: String(p.lastMapDate || ''),
+      lastIncludedDate: p.excludeReason ? '' : String(p.lastDate)
+    };
+  });
   msgs.slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); })
     .forEach(function (m) {
       var t = by[m.threadId];
@@ -187,16 +205,24 @@ function buildThreads(msgs) {
           threadId: m.threadId, subject: m.subject, firstDate: m.date, lastDate: m.date, count: 0,
           starterKind: m.fromKind, starter: m.fromEmail, lastKind: '', last: '',
           externalDomains: {}, externalWrote: false, groups: {}, excludedAll: true, excludeReason: '',
-          lastExcerpt: '', lastExternalDate: '', lastMapDate: ''
+          lastExcerpt: '', lastExternalDate: '', lastMapDate: '', lastIncludedDate: ''
         };
       }
       t.count++;
-      t.lastDate = m.date;
+      if (m.date < t.firstDate) { t.firstDate = m.date; t.subject = m.subject; t.starterKind = m.fromKind; t.starter = m.fromEmail; }
+      if (m.date > t.lastDate) t.lastDate = m.date;
       if (m.excluded) { if (!t.excludeReason) t.excludeReason = m.excluded; } else t.excludedAll = false;
       if (!m.excluded) {
-        t.lastKind = m.fromKind; t.last = m.fromEmail; t.lastExcerpt = m.excerpt;
-        if (m.fromKind === SENDER_KIND.EXTERNAL) { t.externalWrote = true; t.lastExternalDate = m.date; }
-        if (m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES || m.fromKind === SENDER_KIND.INTERNAL) {
+        // 「最後の送信者」は除外していないメッセージのうち一番新しいもの
+        if (m.date >= t.lastIncludedDate) {
+          t.lastIncludedDate = m.date; t.lastKind = m.fromKind; t.last = m.fromEmail; t.lastExcerpt = m.excerpt;
+        }
+        if (m.fromKind === SENDER_KIND.EXTERNAL) {
+          t.externalWrote = true;
+          if (m.date > t.lastExternalDate) t.lastExternalDate = m.date;
+        }
+        if ((m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES || m.fromKind === SENDER_KIND.INTERNAL) &&
+            m.date > t.lastMapDate) {
           t.lastMapDate = m.date;
         }
       }
@@ -208,6 +234,7 @@ function buildThreads(msgs) {
     t.externalDomains = Object.keys(t.externalDomains).join('、');
     t.groups = Object.keys(t.groups).join('、');
     t.excludeReason = t.excludedAll ? t.excludeReason : '';
+    delete t.lastIncludedDate;
     return t;
   }).sort(function (a, b) { return String(b.lastDate).localeCompare(String(a.lastDate)); });
 }

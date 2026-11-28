@@ -49,14 +49,23 @@ function safeRows_(rows) {
 
 /** 処理ログに1行足す。 */
 function log_(job, level, count, message) {
+  // 定期実行のときは、失敗だけを残す（5分おきの記録で処理ログが埋まらないように）
+  if (QUIET_LOG_ && level !== '失敗') return;
   var sh = board_().getSheetByName(SHEETS.LOG);
   if (!sh) return;
   sh.appendRow([Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm'), job, level, count, message]);
 }
 
-/** 同時に動かないようにロックして実行する。 */
-function withLock_(fn) {
-  var lock = LockService.getScriptLock();
+/** true のあいだは、処理ログに失敗だけを書く（定期実行で使う）。 */
+var QUIET_LOG_ = false;
+
+/**
+ * 同時に動かないようにロックして実行する。
+ * メールの取り込み（kind = 'mail'）は書き込むタブが別なので、シートの読み取りとは別のロックにする。
+ * そうしないと、5分おきのメール取り込みと1時間おきの読み直しが互いを待って止まる。
+ */
+function withLock_(fn, kind) {
+  var lock = kind === 'mail' ? LockService.getDocumentLock() : LockService.getScriptLock();
   if (!lock.tryLock(30 * 1000)) throw new Error('ほかの処理が動いているため中止しました');
   try { return fn(); } finally { lock.releaseLock(); }
 }

@@ -138,6 +138,16 @@ function mailRow_(msg, ctx, rules, excerptLen, tz) {
   ];
 }
 
+/** CSボードのタブを丸ごと書き直す。値は文字として書く（日時を日付型にさせない）。 */
+function replaceTextTab_(sheetName, header, rows) {
+  var ss = board_();
+  var sh = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
+  sh.clearContents();
+  sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
+  if (rows.length) sh.getRange(2, 1, rows.length, header.length).setNumberFormat('@').setValues(safeRows_(rows));
+  sh.setFrozenRows(1);
+}
+
 /** CSボードのタブの末尾に行を足す（タブがなければ見出しつきで作る）。 */
 function appendDataRows_(sheetName, header, rows) {
   var ss = board_();
@@ -153,40 +163,44 @@ function appendDataRows_(sheetName, header, rows) {
   range.setNumberFormat('@').setValues(safeRows_(rows));
 }
 
+/**
+ * メールを取り込む。5分おきの定期実行でも軽いように、次のことをしている。
+ * - 新しいメールがなければ、シートを読まずにすぐ終える。
+ * - 重複の確認は、直近に取り込んだIDの控え（スクリプトのプロパティ）だけで行い、データ_メールを読み直さない。
+ * - スレッドは、これまでのスレッド（データ_スレッド）に新しいメッセージだけを足して書き直す。
+ */
 function importMail() {
   return withLock_(function () {
     var started = Date.now();
     var settings = getGeneralSettings();
     var tz = String(settings['タイムゾーン'] || 'Asia/Tokyo').trim();
-    var excerptLen = Number(settings['メールの抜粋の文字数'] || 200);
-    var ctx = mailContext_(settings);
-    var rules = exclusionRules_();
-
     var props = PropertiesService.getScriptProperties();
     var cursor = Number(props.getProperty(MAIL_CURSOR_KEY_) || 0);
     if (!cursor) {
       var startDay = normalizeDateCell(requireSetting_(settings, 'メールの取り込み開始日'), tz);
       cursor = new Date(startDay + 'T00:00:00+09:00').getTime();
     }
-
-    // 取り込み済みのメッセージID
-    var seen = {};
-    if (hasTab_(SHEETS.MAILS)) readTable_(SHEETS.MAILS).forEach(function (r) { seen[String(r[0])] = true; });
+    var recent = recentMailIds_(props);
 
     // 前回の続き（1時間さかのぼって読み、重複は ID で落とす）
-    var q = 'after:' + Math.floor((cursor - 3600 * 1000) / 1000) + ' -in:chats';
+    var q = 'after:' + Math.floor((cursor - MAIL_OVERLAP_MS_) / 1000) + ' -in:chats';
     var ids = [], token = null;
     do {
       var res = Gmail.Users.Messages.list('me', { q: q, maxResults: 500, pageToken: token });
-      (res.messages || []).forEach(function (m) { if (!seen[m.id]) ids.push(m.id); });
+      (res.messages || []).forEach(function (m) { if (!recent[m.id]) ids.push(m.id); });
       token = res.nextPageToken;
     } while (token);
+    if (!ids.length) return '新しいメールはありません';
     ids.reverse(); // 一覧は新しい順なので、古い順に読む
 
+    var excerptLen = Number(settings['メールの抜粋の文字数'] || 200);
+    var ctx = mailContext_(settings);
+    var rules = exclusionRules_();
     var rows = [], lastMs = cursor, done = true, failed = 0;
     for (var i = 0; i < ids.length; i++) {
       if (Date.now() - started > MAIL_TIME_BUDGET_MS) { done = false; break; }
       var msg = Gmail.Users.Messages.get('me', ids[i], { format: 'full' });
+      recent[msg.id] = Number(msg.internalDate);
       if ((msg.labelIds || []).indexOf('DRAFT') >= 0) continue;
       var row;
       try {
@@ -203,8 +217,9 @@ function importMail() {
     }
     appendDataRows_(SHEETS.MAILS, MAIL_HEADER, rows);
     props.setProperty(MAIL_CURSOR_KEY_, String(lastMs));
+    saveRecentMailIds_(props, recent, lastMs);
 
-    var threads = rebuildThreads_(tz);
+    var threads = rows.length ? updateThreads_(rows) : { total: 0, external: 0 };
     var excluded = rows.filter(function (r) { return r[10]; }).length;
     var external = rows.filter(function (r) { return !r[10] && r[5] === SENDER_KIND.EXTERNAL; }).length;
     var secs = Math.round((Date.now() - started) / 1000);
@@ -214,28 +229,67 @@ function importMail() {
       (done ? '' : '。時間の都合で残り ' + (ids.length - i) + '件は次の実行で読む');
     log_('メールの取り込み', done ? 'OK' : '続きあり', rows.length, msg2);
     return msg2;
-  });
+  }, 'mail');
 }
 
-/** データ_メールの全件から、データ_スレッドを作り直す。 */
-function rebuildThreads_(tz) {
+var MAIL_OVERLAP_MS_ = 3600 * 1000;
+var MAIL_RECENT_KEY_ = 'MAIL_RECENT_IDS';
+
+/**
+ * 直近に取り込んだメッセージIDの控え（{id: 受信時刻}）。
+ * 控えがないとき（初回・取り込み直しのあと）は、データ_メールの ID の列だけを読む。
+ */
+function recentMailIds_(props) {
+  var raw = props.getProperty(MAIL_RECENT_KEY_);
+  if (raw) { try { return JSON.parse(raw); } catch (e) { /* 壊れていたら読み直す */ } }
+  var out = {};
+  var sh = board_().getSheetByName(SHEETS.MAILS);
+  if (sh && sh.getLastRow() > 1) {
+    sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().forEach(function (r) { if (r[0]) out[String(r[0])] = 1; });
+  }
+  return out;
+}
+
+/** 控えは、重ねて読む時間（1時間）より古いものを捨てて小さく保つ。 */
+function saveRecentMailIds_(props, recent, lastMs) {
+  var keep = {};
+  Object.keys(recent).forEach(function (id) {
+    if (Number(recent[id]) >= lastMs - 2 * MAIL_OVERLAP_MS_) keep[id] = recent[id];
+  });
+  props.setProperty(MAIL_RECENT_KEY_, JSON.stringify(keep));
+}
+
+/** データ_スレッドに、新しく取り込んだメッセージだけを足して書き直す。 */
+function updateThreads_(newRows) {
   var M = function (k) { return headerIndex(MAIL_HEADER, k); };
-  var asText = function (v) {
-    return Object.prototype.toString.call(v) === '[object Date]' ? Utilities.formatDate(v, tz, 'yyyy-MM-dd HH:mm') : String(v);
-  };
-  var msgs = (hasTab_(SHEETS.MAILS) ? readTable_(SHEETS.MAILS) : []).map(function (r) {
+  var T = function (k) { return headerIndex(THREAD_HEADER, k); };
+  var msgs = newRows.map(function (r) {
     return {
-      threadId: String(r[M('thread_id')]), date: asText(r[M('date')]), fromEmail: r[M('from_email')],
+      threadId: String(r[M('thread_id')]), date: String(r[M('date')]), fromEmail: r[M('from_email')],
       fromKind: r[M('from_kind')], subject: r[M('subject')], groups: r[M('groups')], excluded: r[M('excluded')],
       excerpt: r[M('excerpt')], externalDomains: r[M('external_domains')]
     };
   });
-  var threads = buildThreads(msgs);
+  var sh = board_().getSheetByName(SHEETS.THREADS);
+  var prior = [];
+  if (sh && sh.getLastRow() > 1) {
+    prior = sh.getRange(2, 1, sh.getLastRow() - 1, THREAD_HEADER.length).getDisplayValues().map(function (r) {
+      return {
+        threadId: r[T('thread_id')], subject: r[T('subject')], firstDate: r[T('first_date')], lastDate: r[T('last_date')],
+        count: r[T('count')], starterKind: r[T('starter_kind')], starter: r[T('starter')], lastKind: r[T('last_kind')],
+        last: r[T('last')], externalDomains: r[T('external_domains')], externalWrote: r[T('external_wrote')],
+        groups: r[T('groups')], excludeReason: r[T('excluded')], lastExternalDate: r[T('last_external')],
+        lastMapDate: r[T('last_map')], lastExcerpt: r[T('excerpt')]
+      };
+    });
+  }
+  var threads = buildThreads(msgs, prior);
   var rows = threads.map(function (t) {
     return [t.threadId, t.subject, t.firstDate, t.lastDate, t.count, t.starterKind, t.starter, t.lastKind, t.last,
       t.externalDomains, t.externalWrote, t.groups, t.excludeReason, t.lastExternalDate, t.lastMapDate, t.lastExcerpt];
   });
-  replaceDataTab_(SHEETS.THREADS, THREAD_HEADER, rows);
+  // 日時を文字のまま保つ（日付型にされると、次に読み戻したときに比べられなくなる）
+  replaceTextTab_(SHEETS.THREADS, THREAD_HEADER, rows);
   return { total: rows.length, external: threads.filter(function (t) { return t.externalWrote; }).length };
 }
 
@@ -246,10 +300,11 @@ function rebuildThreads_(tz) {
 function reimportMail() {
   withLock_(function () {
     PropertiesService.getScriptProperties().deleteProperty(MAIL_CURSOR_KEY_);
+    PropertiesService.getScriptProperties().deleteProperty(MAIL_RECENT_KEY_);
     [SHEETS.MAILS, SHEETS.THREADS].forEach(function (name) {
       var sh = board_().getSheetByName(name);
       if (sh) board_().deleteSheet(sh);
     });
-  });
+  }, 'mail');
   return importMail();
 }
