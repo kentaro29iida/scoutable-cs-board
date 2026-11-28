@@ -30,6 +30,7 @@ function onOpen() {
     .addItem('ヨミを判定する', 'menuBuildYomi')
     .addSeparator()
     .addItem('メールを取り込む', 'menuImportMail')
+    .addItem('メールを最初から取り込み直す', 'menuReimportMail')
     .addSeparator()
     .addItem('ぜんぶ読み直す', 'menuRunAll')
     .addToUi();
@@ -80,6 +81,13 @@ function menuBuildYomi() {
 
 function menuImportMail() {
   SpreadsheetApp.getUi().alert(runStep_('メールの取り込み', importMail).message);
+}
+
+function menuReimportMail() {
+  var ui = SpreadsheetApp.getUi();
+  var ok = ui.alert('データ_メールとデータ_スレッドを作り直します。よろしいですか？', ui.ButtonSet.OK_CANCEL);
+  if (ok !== ui.Button.OK) return;
+  ui.alert(runStep_('メールの取り込み直し', reimportMail).message);
 }
 
 // ===== Billing.js =====
@@ -545,7 +553,9 @@ function mailRow_(msg, ctx, rules, excerptLen, tz) {
   var rcpt = parseAddressList(header_(headers, 'To')).concat(parseAddressList(header_(headers, 'Cc')));
   var subject = cleanText(header_(headers, 'Subject'));
   var kind = senderKind(from.email, ctx);
-  var excluded = exclusionReason({ from: from.email, subject: subject }, rules);
+  var groups = groupsOf_(headers, ctx);
+  // cs-board@ 自身に届いた通知（Google のセキュリティ通知・共有の通知など）は CS の対象外
+  var excluded = groups.length ? exclusionReason({ from: from.email, subject: subject }, rules) : 'グループ宛てではない';
   var external = {};
   [from].concat(rcpt).forEach(function (a) {
     if (a.domain && senderKind(a.email, ctx) === SENDER_KIND.EXTERNAL) external[a.domain] = true;
@@ -555,7 +565,7 @@ function mailRow_(msg, ctx, rules, excerptLen, tz) {
   return [
     msg.id, msg.threadId, date, from.email, from.name, kind,
     rcpt.map(function (a) { return a.email; }).join('、'), Object.keys(external).join('、'),
-    groupsOf_(headers, ctx).join('、'), subject, excluded, body.attachments || '',
+    groups.join('、'), subject, excluded, body.attachments || '',
     excluded ? '' : makeExcerpt(body.text, excerptLen), header_(headers, 'Message-ID')
   ];
 }
@@ -661,10 +671,19 @@ function rebuildThreads_(tz) {
   return { total: rows.length, external: threads.filter(function (t) { return t.externalWrote; }).length };
 }
 
-/** 取り込みの位置を最初（設定の取り込み開始日）に戻す。データ_メールは消さない（重複は ID で落ちる）。 */
-function resetMailCursor() {
-  PropertiesService.getScriptProperties().deleteProperty(MAIL_CURSOR_KEY_);
-  return 'メールの取り込み位置を、設定_全般の「メールの取り込み開始日」に戻しました';
+/**
+ * データ_メール・データ_スレッドを空にし、設定の「メールの取り込み開始日」から取り込み直す。
+ * ルールを変えたあとに、過去の分にも当て直したいとき用。消すのは CSボード自身のタブだけ。
+ */
+function reimportMail() {
+  withLock_(function () {
+    PropertiesService.getScriptProperties().deleteProperty(MAIL_CURSOR_KEY_);
+    [SHEETS.MAILS, SHEETS.THREADS].forEach(function (name) {
+      var sh = board_().getSheetByName(name);
+      if (sh) board_().deleteSheet(sh);
+    });
+  });
+  return importMail();
 }
 
 // ===== MailParse.js =====
@@ -746,7 +765,9 @@ function senderKind(email, ctx) {
   if (role === 'CS') return SENDER_KIND.CS;
   if (role === 'セールス') return SENDER_KIND.SALES;
   if (ctx.internalDomains.indexOf(domain) >= 0) return SENDER_KIND.INTERNAL;
-  if (/^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounce|notification|notifications?-noreply)[@+.\-]/i.test(e)) {
+  var local = e.split('@')[0];
+  if (/(^|[-_.+])(no-?reply|do-?not-?reply|noreply)([-_.+]|$)/i.test(local) ||
+      /^(mailer-daemon|postmaster|bounce[s]?|notifications?)$/i.test(local)) {
     return SENDER_KIND.AUTO;
   }
   return SENDER_KIND.EXTERNAL;

@@ -76,7 +76,9 @@ function senderKind(email, ctx) {
   if (role === 'CS') return SENDER_KIND.CS;
   if (role === 'セールス') return SENDER_KIND.SALES;
   if (ctx.internalDomains.indexOf(domain) >= 0) return SENDER_KIND.INTERNAL;
-  if (/^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounce|notification|notifications?-noreply)[@+.\-]/i.test(e)) {
+  var local = e.split('@')[0];
+  if (/(^|[-_.+])(no-?reply|do-?not-?reply|noreply)([-_.+]|$)/i.test(local) ||
+      /^(mailer-daemon|postmaster|bounce[s]?|notifications?)$/i.test(local)) {
     return SENDER_KIND.AUTO;
   }
   return SENDER_KIND.EXTERNAL;

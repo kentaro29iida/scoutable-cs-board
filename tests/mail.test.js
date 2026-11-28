@@ -26,6 +26,9 @@ test('送信元の区分', () => {
   assert.strictEqual(g.senderKind('admin@ourco.jp', ctx), '社内');
   assert.strictEqual(g.senderKind('someone@ourco.jp', ctx), '社内');
   assert.strictEqual(g.senderKind('no-reply@service.example', ctx), '自動');
+  assert.strictEqual(g.senderKind('mail-noreply@service.example', ctx), '自動');
+  assert.strictEqual(g.senderKind('drive-shares-dm-noreply@service.example', ctx), '自動');
+  assert.strictEqual(g.senderKind('noreplyman@client.example', ctx), '外部', '名前の一部に noreply を含むだけなら外部');
   assert.strictEqual(g.senderKind('tanaka@client.example', ctx), '外部');
 });
 

@@ -28,6 +28,7 @@ function onOpen() {
     .addItem('ヨミを判定する', 'menuBuildYomi')
     .addSeparator()
     .addItem('メールを取り込む', 'menuImportMail')
+    .addItem('メールを最初から取り込み直す', 'menuReimportMail')
     .addSeparator()
     .addItem('ぜんぶ読み直す', 'menuRunAll')
     .addToUi();
@@ -78,4 +79,11 @@ function menuBuildYomi() {
 
 function menuImportMail() {
   SpreadsheetApp.getUi().alert(runStep_('メールの取り込み', importMail).message);
+}
+
+function menuReimportMail() {
+  var ui = SpreadsheetApp.getUi();
+  var ok = ui.alert('データ_メールとデータ_スレッドを作り直します。よろしいですか？', ui.ButtonSet.OK_CANCEL);
+  if (ok !== ui.Button.OK) return;
+  ui.alert(runStep_('メールの取り込み直し', reimportMail).message);
 }
