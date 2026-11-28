@@ -129,3 +129,37 @@ test('スレッドの足し込み：前の結果に新しいメッセージだ�
   assert.strictEqual(t2.excludeReason, '', '一斉配信に外部が返信したら、スレッドは除外しない');
   assert.strictEqual(t2.lastKind, '外部');
 });
+
+test('署名：本文の途中の罫線の囲みは残し、会社名や電話が続く罫線から下を落とす', () => {
+  const body = [
+    '架空様', '', 'アカウントを発行しました。以下のメールが届いているかご確認ください。',
+    '-----------------------------------------', '送信元：no-reply@service.example', '件名：アカウント発行のお知らせ',
+    '-----------------------------------------', '', 'また、募集要件については別途ご案内します。', '', 'よろしくお願いいたします。',
+    '', '＊---------------------------------------------------------＊', '株式会社架空', '架空チーム 架空 太郎',
+  ].join('\n');
+  const t = g.latestText(body);
+  assert.match(t, /送信元：no-reply/);
+  assert.match(t, /募集要件については別途/);
+  assert.doesNotMatch(t, /架空チーム/);
+});
+
+test('日時の書き方をそろえる', () => {
+  assert.strictEqual(g.normalizeDateTime('2026/11/28 16:13:00'), '2026-11-28 16:13');
+  assert.strictEqual(g.normalizeDateTime('2026-11-28 16:13'), '2026-11-28 16:13');
+  assert.strictEqual(g.normalizeDateTime('2026/1/5 9:05'), '2026-01-05 09:05');
+  assert.strictEqual(g.normalizeDateTime(''), '');
+});
+
+test('前の版のスレッド一覧（日付型にされて「2026/11/28 16:13:00」になった日時）にも正しく足せる', () => {
+  const prior = [{ threadId: 't1', subject: '件名', firstDate: '2026/11/28 16:13:00', lastDate: '2026/11/28 16:13:00',
+    count: '1', starterKind: 'CS', starter: 'cs-team@ourco.jp', lastKind: 'CS', last: 'cs-team@ourco.jp',
+    externalDomains: '', externalWrote: 'FALSE', groups: 'cs-team@ourco.jp', excludeReason: '',
+    lastExternalDate: '', lastMapDate: '2026/11/28 16:13:00', lastExcerpt: '前' }];
+  const out = J(g.buildThreads([{ threadId: 't1', date: '2026-11-30 09:00', fromEmail: 'tanaka@client.example',
+    fromKind: '外部', subject: 'Re: 件名', excluded: '', externalDomains: 'client.example', groups: '', excerpt: '返信' }], prior));
+  assert.strictEqual(out[0].lastDate, '2026-11-30 09:00');
+  assert.strictEqual(out[0].firstDate, '2026-11-28 16:13');
+  assert.strictEqual(out[0].lastKind, '外部');
+  assert.strictEqual(out[0].lastExcerpt, '返信');
+  assert.strictEqual(out[0].count, 2);
+});

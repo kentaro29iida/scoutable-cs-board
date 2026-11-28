@@ -30,7 +30,7 @@ function billingColumns_(header) {
  * 請求シートの1行を読み替える（純粋関数）。
  * @return {?Array} BILLING_HEADER の並び。ID のない行は null。
  */
-function billingRecord(r, rowNo, cols, find, tz) {
+function billingRecord(r, rowNo, cols, find, tz, gapDays) {
   var id = cleanText(r[cols.id]);
   if (!/^B-\d+/.test(id)) return null;
   var raw = String(r[cols.name] || '');
@@ -51,7 +51,7 @@ function billingRecord(r, rowNo, cols, find, tz) {
   if (!p.company) flags.push('会社名が読めない');
   if (!agency) flags.push(agencyRaw ? '代理店が特定できない（記入：' + agencyRaw + '）' : '代理店の記入がない');
   if (mark === '✔' && !end) flags.push('契約中なのに満了日が読めない');
-  if (endCell && endText && Math.abs(daysBetween(endCell, endText)) > 7) {
+  if (endCell && endText && Math.abs(daysBetween(endCell, endText)) > gapDays) {
     flags.push('満了日が欄と本文で違う（欄 ' + endCell + '・本文 ' + endText + '）');
   }
 
@@ -68,7 +68,8 @@ function importBilling() {
     var settings = getGeneralSettings();
     var id = requireSetting_(settings, '請求シートID');
     var tab = String(settings['請求シートのタブ名'] || '請求シート').trim();
-    var tz = String(settings['タイムゾーン'] || 'Asia/Tokyo').trim();
+    var tz = boardTimeZone_(settings);
+    var gapDays = Number(requireSetting_(settings, '満了日のずれを挙げる日数'));
 
     var src = SpreadsheetApp.openById(id).getSheetByName(tab);
     if (!src) throw new Error('請求シートにタブ「' + tab + '」がありません');
@@ -81,7 +82,7 @@ function importBilling() {
     var find = function (t) { return lookupAgency(agencies, t); };
     var out = [];
     for (var i = 1; i < values.length; i++) {
-      var rec = billingRecord(values[i], i + 1, cols, find, tz);
+      var rec = billingRecord(values[i], i + 1, cols, find, tz, gapDays);
       if (rec) out.push(rec);
     }
 

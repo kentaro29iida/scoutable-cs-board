@@ -62,6 +62,10 @@ function runStep_(job, fn) {
   try {
     return { ok: true, message: fn() };
   } catch (e) {
+    // ほかの処理（定期実行や別の人の操作）が動いていただけなら、失敗ではなく見送り。処理ログにも書かない
+    if (/ほかの処理が動いている/.test(String(e && e.message))) {
+      return { ok: false, skipped: true, message: job + 'は見送り（ほかの処理が動いていたため。少し待ってからもう一度）' };
+    }
     var where = String(e && e.stack || '').split('\n').slice(0, 3).join(' / ');
     var msg = job + 'で失敗：' + (e && e.message || e) + (where ? '（' + where + '）' : '');
     try { log_(job, '失敗', 0, msg); } catch (ignore) { /* 処理ログに書けなくてもアラートは出す */ }

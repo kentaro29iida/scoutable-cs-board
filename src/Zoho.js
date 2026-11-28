@@ -60,17 +60,20 @@ function zohoAccountRecord(r, cols, find) {
  * @return {?{file:File, rows:Array<Array<string>>, cols:Object, updated:Date}}
  */
 function latestZohoCsv_(folderId, colsFn) {
-  var files = DriveApp.getFolderById(folderId).getFiles();
-  var best = null;
-  while (files.hasNext()) {
-    var f = files.next();
-    if (!/\.csv$/i.test(f.getName()) && f.getMimeType() !== 'text/csv') continue;
-    if (best && f.getLastUpdated() <= best.updated) continue;
-    var rows = Utilities.parseCsv(f.getBlob().getDataAsString('UTF-8').replace(/^\uFEFF/, ''));
-    var cols = rows.length ? colsFn(rows[0]) : null;
-    if (cols) best = { file: f, rows: rows, cols: cols, updated: f.getLastUpdated() };
+  // CSV を新しい順に並べ、見出しが合う最初の1つだけを読む（古い CSV がたまっても重くならない）
+  var list = [];
+  var it = DriveApp.getFolderById(folderId).getFiles();
+  while (it.hasNext()) {
+    var f = it.next();
+    if (/\.csv$/i.test(f.getName()) || f.getMimeType() === 'text/csv') list.push({ file: f, updated: f.getLastUpdated() });
   }
-  return best;
+  list.sort(function (a, b) { return b.updated.getTime() - a.updated.getTime(); });
+  for (var i = 0; i < list.length; i++) {
+    var rows = Utilities.parseCsv(list[i].file.getBlob().getDataAsString('UTF-8').replace(/^\uFEFF/, ''));
+    var cols = rows.length ? colsFn(rows[0]) : null;
+    if (cols) return { file: list[i].file, rows: rows, cols: cols, updated: list[i].updated };
+  }
+  return null;
 }
 
 function importZohoAccounts() {

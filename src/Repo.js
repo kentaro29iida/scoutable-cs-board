@@ -53,7 +53,7 @@ function log_(job, level, count, message) {
   if (QUIET_LOG_ && level !== '失敗') return;
   var sh = board_().getSheetByName(SHEETS.LOG);
   if (!sh) return;
-  sh.appendRow([Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm'), job, level, count, message]);
+  sh.appendRow([Utilities.formatDate(new Date(), boardTimeZone_(), 'yyyy-MM-dd HH:mm'), job, level, count, message]);
 }
 
 /** true のあいだは、処理ログに失敗だけを書く（定期実行で使う）。 */

@@ -37,7 +37,11 @@ function row(header, obj) {
 const O = (o) => row(g.ORDER_HEADER, o);
 const D = (o) => row(g.ZOHO_DEAL_HEADER, o);
 const today = '2026-11-28';
-const opt = { trialDays: 7, stuckDays: 7, zohoOnlyDays: 90 };
+const opt = {
+  trialDays: 7, stuckDays: 7, zohoOnlyDays: 90,
+  lostStages: ['失注', '競合選択による失注'], trialStages: ['トライアル受注', '口頭受注'],
+  decidingStages: ['口頭受注', '正式受注'], agentWords: ['forエージェント', 'for AG'],
+};
 const run = (orders, deals) => {
   const res = g.buildYomi(orders, deals, today, opt, (v) => g.normalizeDateCell(v));
   const by = {};

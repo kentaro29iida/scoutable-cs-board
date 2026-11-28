@@ -117,7 +117,7 @@ function normalizeDateCell(v, tz) {
   if (v === '' || v == null) return '';
   if (Object.prototype.toString.call(v) === '[object Date]') {
     if (isNaN(v.getTime())) return '';
-    if (typeof Utilities !== 'undefined') return Utilities.formatDate(v, tz || 'Asia/Tokyo', 'yyyy-MM-dd');
+    if (typeof Utilities !== 'undefined') return Utilities.formatDate(v, tz || Session.getScriptTimeZone(), 'yyyy-MM-dd');
     return formatYmd(v.getFullYear(), v.getMonth() + 1, v.getDate());
   }
   var s = cleanText(v).replace(/-/g, '/');

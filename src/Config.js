@@ -26,7 +26,24 @@ function getGeneralSettings() {
     var key = String(r[0] || '').trim();
     if (key) out[key] = r[1];
   });
+  BOARD_TZ_ = String(out['タイムゾーン'] || '').trim() || BOARD_TZ_;
   return out;
+}
+
+/** 最後に読んだ設定のタイムゾーン（処理ログの時刻などに使う）。設定を読む前はスクリプトのタイムゾーン。 */
+var BOARD_TZ_ = '';
+
+/** 設定のタイムゾーン。空ならスクリプトのタイムゾーン。 */
+function boardTimeZone_(settings) {
+  var tz = settings ? String(settings['タイムゾーン'] || '').trim() : BOARD_TZ_;
+  return tz || BOARD_TZ_ || Session.getScriptTimeZone();
+}
+
+/** 設定_全般の「、」区切りの値を配列にする。空なら止める。 */
+function requireList_(settings, key) {
+  var list = requireSetting_(settings, key).split(/[、,]/).map(function (x) { return x.trim(); }).filter(function (x) { return x; });
+  if (!list.length) throw new Error('設定_全般の「' + key + '」が空です');
+  return list;
 }
 
 /** 必須の設定値。空なら止める。 */

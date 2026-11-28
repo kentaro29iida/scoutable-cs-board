@@ -46,8 +46,9 @@ function maxStr_(a, b) { return (b && b > a) ? b : a; }
  * @param {string} today 'yyyy-mm-dd'
  * @param {number} soonDays 満了が近いとみなす日数
  * @param {function(*):string} toYmd 日付のセルを 'yyyy-mm-dd' にする関数
+ * @param {number} gapDays 出どころどうしの満了日がこの日数より離れていたら「古いまま」として挙げる
  */
-function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
+function buildContracts(orders, billing, zoho, today, soonDays, toYmd, gapDays) {
   var O = function (k) { return headerIndex(ORDER_HEADER, k); };
   var B = function (k) { return headerIndex(BILLING_HEADER, k); };
   var Z = function (k) { return headerIndex(ZOHO_ACCOUNT_HEADER, k); };
@@ -131,11 +132,11 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
     var flags = [];
     if (bucket === CONTRACT_BUCKET.EXPIRED) flags.push('満了日を過ぎているのに契約中（自動更新の記載なし）');
     if (bucket === CONTRACT_BUCKET.UNKNOWN) flags.push('満了日がどこからも読めない');
-    // 7日以上ずれている出どころを挙げる（いちばん遅い日に合わせて直すかを人が決める）
+    // gapDays 日より古い出どころを挙げる（いちばん遅い日に合わせて直すかを人が決める）
     var behind = [];
-    if (c.orderEnd && daysBetween(c.orderEnd, end) > 7) behind.push('受注 ' + c.orderEnd);
-    if (c.billingEnd && daysBetween(c.billingEnd, end) > 7) behind.push('請求 ' + c.billingEnd);
-    if (c.zohoEnd && daysBetween(c.zohoEnd, end) > 7) behind.push('Zoho ' + c.zohoEnd);
+    if (c.orderEnd && daysBetween(c.orderEnd, end) > gapDays) behind.push('受注 ' + c.orderEnd);
+    if (c.billingEnd && daysBetween(c.billingEnd, end) > gapDays) behind.push('請求 ' + c.billingEnd);
+    if (c.zohoEnd && daysBetween(c.zohoEnd, end) > gapDays) behind.push('Zoho ' + c.zohoEnd);
     if (behind.length) flags.push('満了日が古いまま：' + behind.join('・'));
     // 始まる前の契約は Zoho で「稼働待ち」が正しいので、始まっているものだけ挙げる
     if (c.zohoStatus && c.zohoStatus !== '稼働中' && c.billingActive && c.billingStart && c.billingStart <= today) {
@@ -171,14 +172,15 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
 function buildContractsTab() {
   return withLock_(function () {
     var settings = getGeneralSettings();
-    var tz = String(settings['タイムゾーン'] || 'Asia/Tokyo').trim();
+    var tz = boardTimeZone_(settings);
     var soon = Number(settings['満了が近いとみなす日数'] || 30);
+    var gapDays = Number(requireSetting_(settings, '満了日のずれを挙げる日数'));
     var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
     var toYmd = function (v) { return normalizeDateCell(v, tz); };
 
     var read = function (name) { return hasTab_(name) ? readTable_(name) : []; };
     var zoho = read(SHEETS.ZOHO_ACCOUNTS);
-    var out = buildContracts(read(SHEETS.ORDERS), read(SHEETS.BILLING), zoho, today, soon, toYmd);
+    var out = buildContracts(read(SHEETS.ORDERS), read(SHEETS.BILLING), zoho, today, soon, toYmd, gapDays);
     replaceDataTab_(SHEETS.CONTRACTS, CONTRACT_HEADER, out);
 
     var count = {};

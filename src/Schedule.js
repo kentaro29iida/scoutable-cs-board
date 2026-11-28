@@ -26,7 +26,8 @@ function scheduledSheets() {
     var sig = sourcesSignature_();
     if (sig && props.getProperty('SHEETS_SIGNATURE') === sig) return '前回から変更がないので見送り';
     var result = runAll();
-    if (sig && !result.some(function (r) { return /で失敗：/.test(r); })) props.setProperty('SHEETS_SIGNATURE', sig);
+    // 失敗や見送りがあった回は「済み」にしない（次の回でもう一度読み直す）
+    if (sig && !result.some(function (r) { return /で失敗：|は見送り/.test(r); })) props.setProperty('SHEETS_SIGNATURE', sig);
     return result.join(' ／ ');
   });
 }
@@ -35,7 +36,7 @@ function scheduledSheets() {
 function sourcesSignature_() {
   try {
     var settings = getGeneralSettings();
-    var tz = String(settings['タイムゾーン'] || 'Asia/Tokyo').trim();
+    var tz = boardTimeZone_(settings);
     var parts = [Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd')];
     ['受注シートID', '請求シートID'].forEach(function (k) {
       parts.push(DriveApp.getFileById(requireSetting_(settings, k)).getLastUpdated().getTime());
@@ -67,7 +68,7 @@ function runScheduled_(key, job, fn) {
   } finally {
     QUIET_LOG_ = false;
   }
-  var tz = 'Asia/Tokyo';
+  var tz = boardTimeZone_();
   PropertiesService.getScriptProperties().setProperty('STATUS_' + key, JSON.stringify({
     at: Utilities.formatDate(started, tz, 'yyyy-MM-dd HH:mm'),
     secs: Math.round((Date.now() - started.getTime()) / 1000),

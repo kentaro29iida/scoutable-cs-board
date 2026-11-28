@@ -13,7 +13,7 @@ const O = (o) => row(g.ORDER_HEADER, o);
 const B = (o) => row(g.BILLING_HEADER, o);
 const Z = (o) => row(g.ZOHO_ACCOUNT_HEADER, o);
 const today = '2026-11-28';
-const build = (o, b, z) => g.buildContracts(o, b, z, today, 30, (v) => g.normalizeDateCell(v));
+const build = (o, b, z) => g.buildContracts(o, b, z, today, 30, (v) => g.normalizeDateCell(v), 7);
 const C = (r) => Object.fromEntries(g.CONTRACT_HEADER.map((h, i) => [h.match(/\(([^)]+)\)/)[1], r[i]]));
 
 test('3つの出どころのうちいちばん遅い満了日を採り、古い方を挙げる', () => {

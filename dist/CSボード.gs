@@ -64,6 +64,10 @@ function runStep_(job, fn) {
   try {
     return { ok: true, message: fn() };
   } catch (e) {
+    // ほかの処理（定期実行や別の人の操作）が動いていただけなら、失敗ではなく見送り。処理ログにも書かない
+    if (/ほかの処理が動いている/.test(String(e && e.message))) {
+      return { ok: false, skipped: true, message: job + 'は見送り（ほかの処理が動いていたため。少し待ってからもう一度）' };
+    }
     var where = String(e && e.stack || '').split('\n').slice(0, 3).join(' / ');
     var msg = job + 'で失敗：' + (e && e.message || e) + (where ? '（' + where + '）' : '');
     try { log_(job, '失敗', 0, msg); } catch (ignore) { /* 処理ログに書けなくてもアラートは出す */ }
@@ -139,7 +143,7 @@ function billingColumns_(header) {
  * 請求シートの1行を読み替える（純粋関数）。
  * @return {?Array} BILLING_HEADER の並び。ID のない行は null。
  */
-function billingRecord(r, rowNo, cols, find, tz) {
+function billingRecord(r, rowNo, cols, find, tz, gapDays) {
   var id = cleanText(r[cols.id]);
   if (!/^B-\d+/.test(id)) return null;
   var raw = String(r[cols.name] || '');
@@ -160,7 +164,7 @@ function billingRecord(r, rowNo, cols, find, tz) {
   if (!p.company) flags.push('会社名が読めない');
   if (!agency) flags.push(agencyRaw ? '代理店が特定できない（記入：' + agencyRaw + '）' : '代理店の記入がない');
   if (mark === '✔' && !end) flags.push('契約中なのに満了日が読めない');
-  if (endCell && endText && Math.abs(daysBetween(endCell, endText)) > 7) {
+  if (endCell && endText && Math.abs(daysBetween(endCell, endText)) > gapDays) {
     flags.push('満了日が欄と本文で違う（欄 ' + endCell + '・本文 ' + endText + '）');
   }
 
@@ -177,7 +181,8 @@ function importBilling() {
     var settings = getGeneralSettings();
     var id = requireSetting_(settings, '請求シートID');
     var tab = String(settings['請求シートのタブ名'] || '請求シート').trim();
-    var tz = String(settings['タイムゾーン'] || 'Asia/Tokyo').trim();
+    var tz = boardTimeZone_(settings);
+    var gapDays = Number(requireSetting_(settings, '満了日のずれを挙げる日数'));
 
     var src = SpreadsheetApp.openById(id).getSheetByName(tab);
     if (!src) throw new Error('請求シートにタブ「' + tab + '」がありません');
@@ -190,7 +195,7 @@ function importBilling() {
     var find = function (t) { return lookupAgency(agencies, t); };
     var out = [];
     for (var i = 1; i < values.length; i++) {
-      var rec = billingRecord(values[i], i + 1, cols, find, tz);
+      var rec = billingRecord(values[i], i + 1, cols, find, tz, gapDays);
       if (rec) out.push(rec);
     }
 
@@ -232,7 +237,24 @@ function getGeneralSettings() {
     var key = String(r[0] || '').trim();
     if (key) out[key] = r[1];
   });
+  BOARD_TZ_ = String(out['タイムゾーン'] || '').trim() || BOARD_TZ_;
   return out;
+}
+
+/** 最後に読んだ設定のタイムゾーン（処理ログの時刻などに使う）。設定を読む前はスクリプトのタイムゾーン。 */
+var BOARD_TZ_ = '';
+
+/** 設定のタイムゾーン。空ならスクリプトのタイムゾーン。 */
+function boardTimeZone_(settings) {
+  var tz = settings ? String(settings['タイムゾーン'] || '').trim() : BOARD_TZ_;
+  return tz || BOARD_TZ_ || Session.getScriptTimeZone();
+}
+
+/** 設定_全般の「、」区切りの値を配列にする。空なら止める。 */
+function requireList_(settings, key) {
+  var list = requireSetting_(settings, key).split(/[、,]/).map(function (x) { return x.trim(); }).filter(function (x) { return x; });
+  if (!list.length) throw new Error('設定_全般の「' + key + '」が空です');
+  return list;
 }
 
 /** 必須の設定値。空なら止める。 */
@@ -296,8 +318,9 @@ function maxStr_(a, b) { return (b && b > a) ? b : a; }
  * @param {string} today 'yyyy-mm-dd'
  * @param {number} soonDays 満了が近いとみなす日数
  * @param {function(*):string} toYmd 日付のセルを 'yyyy-mm-dd' にする関数
+ * @param {number} gapDays 出どころどうしの満了日がこの日数より離れていたら「古いまま」として挙げる
  */
-function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
+function buildContracts(orders, billing, zoho, today, soonDays, toYmd, gapDays) {
   var O = function (k) { return headerIndex(ORDER_HEADER, k); };
   var B = function (k) { return headerIndex(BILLING_HEADER, k); };
   var Z = function (k) { return headerIndex(ZOHO_ACCOUNT_HEADER, k); };
@@ -381,11 +404,11 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
     var flags = [];
     if (bucket === CONTRACT_BUCKET.EXPIRED) flags.push('満了日を過ぎているのに契約中（自動更新の記載なし）');
     if (bucket === CONTRACT_BUCKET.UNKNOWN) flags.push('満了日がどこからも読めない');
-    // 7日以上ずれている出どころを挙げる（いちばん遅い日に合わせて直すかを人が決める）
+    // gapDays 日より古い出どころを挙げる（いちばん遅い日に合わせて直すかを人が決める）
     var behind = [];
-    if (c.orderEnd && daysBetween(c.orderEnd, end) > 7) behind.push('受注 ' + c.orderEnd);
-    if (c.billingEnd && daysBetween(c.billingEnd, end) > 7) behind.push('請求 ' + c.billingEnd);
-    if (c.zohoEnd && daysBetween(c.zohoEnd, end) > 7) behind.push('Zoho ' + c.zohoEnd);
+    if (c.orderEnd && daysBetween(c.orderEnd, end) > gapDays) behind.push('受注 ' + c.orderEnd);
+    if (c.billingEnd && daysBetween(c.billingEnd, end) > gapDays) behind.push('請求 ' + c.billingEnd);
+    if (c.zohoEnd && daysBetween(c.zohoEnd, end) > gapDays) behind.push('Zoho ' + c.zohoEnd);
     if (behind.length) flags.push('満了日が古いまま：' + behind.join('・'));
     // 始まる前の契約は Zoho で「稼働待ち」が正しいので、始まっているものだけ挙げる
     if (c.zohoStatus && c.zohoStatus !== '稼働中' && c.billingActive && c.billingStart && c.billingStart <= today) {
@@ -421,14 +444,15 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
 function buildContractsTab() {
   return withLock_(function () {
     var settings = getGeneralSettings();
-    var tz = String(settings['タイムゾーン'] || 'Asia/Tokyo').trim();
+    var tz = boardTimeZone_(settings);
     var soon = Number(settings['満了が近いとみなす日数'] || 30);
+    var gapDays = Number(requireSetting_(settings, '満了日のずれを挙げる日数'));
     var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
     var toYmd = function (v) { return normalizeDateCell(v, tz); };
 
     var read = function (name) { return hasTab_(name) ? readTable_(name) : []; };
     var zoho = read(SHEETS.ZOHO_ACCOUNTS);
-    var out = buildContracts(read(SHEETS.ORDERS), read(SHEETS.BILLING), zoho, today, soon, toYmd);
+    var out = buildContracts(read(SHEETS.ORDERS), read(SHEETS.BILLING), zoho, today, soon, toYmd, gapDays);
     replaceDataTab_(SHEETS.CONTRACTS, CONTRACT_HEADER, out);
 
     var count = {};
@@ -623,12 +647,17 @@ function importMail() {
   return withLock_(function () {
     var started = Date.now();
     var settings = getGeneralSettings();
-    var tz = String(settings['タイムゾーン'] || 'Asia/Tokyo').trim();
+    var tz = boardTimeZone_(settings);
     var props = PropertiesService.getScriptProperties();
     var cursor = Number(props.getProperty(MAIL_CURSOR_KEY_) || 0);
     if (!cursor) {
       var startDay = normalizeDateCell(requireSetting_(settings, 'メールの取り込み開始日'), tz);
-      cursor = new Date(startDay + 'T00:00:00+09:00').getTime();
+      cursor = Utilities.parseDate(startDay, tz, 'yyyy-MM-dd').getTime();
+    }
+    // 前の回でスレッドの更新に失敗していたら、データ_メールの全件から作り直す
+    if (props.getProperty(MAIL_THREADS_DIRTY_KEY_)) {
+      rebuildAllThreads_();
+      props.deleteProperty(MAIL_THREADS_DIRTY_KEY_);
     }
     var recent = recentMailIds_(props);
 
@@ -666,10 +695,18 @@ function importMail() {
       lastMs = Math.max(lastMs, Number(msg.internalDate));
     }
     appendDataRows_(SHEETS.MAILS, MAIL_HEADER, rows);
+    // スレッドの更新が失敗しても、取り込んだメールは二重に取り込まない。
+    // その代わり「作り直しが要る」印を残し、次の回でデータ_メールの全件から作り直す。
+    var threads = { total: 0, external: 0 }, threadError = '';
+    if (rows.length) {
+      try { threads = updateThreads_(rows); }
+      catch (e) { threadError = String(e && e.message || e); props.setProperty(MAIL_THREADS_DIRTY_KEY_, '1'); }
+    }
     props.setProperty(MAIL_CURSOR_KEY_, String(lastMs));
     saveRecentMailIds_(props, recent, lastMs);
-
-    var threads = rows.length ? updateThreads_(rows) : { total: 0, external: 0 };
+    if (threadError) {
+      log_('メールの取り込み', '失敗', rows.length, 'メールは取り込んだが、スレッドの更新に失敗（次の回で作り直す）：' + threadError);
+    }
     var excluded = rows.filter(function (r) { return r[10]; }).length;
     var external = rows.filter(function (r) { return !r[10] && r[5] === SENDER_KIND.EXTERNAL; }).length;
     var secs = Math.round((Date.now() - started) / 1000);
@@ -683,6 +720,7 @@ function importMail() {
 }
 
 var MAIL_OVERLAP_MS_ = 3600 * 1000;
+var MAIL_THREADS_DIRTY_KEY_ = 'MAIL_THREADS_DIRTY';
 var MAIL_RECENT_KEY_ = 'MAIL_RECENT_IDS';
 
 /**
@@ -709,17 +747,38 @@ function saveRecentMailIds_(props, recent, lastMs) {
   props.setProperty(MAIL_RECENT_KEY_, JSON.stringify(keep));
 }
 
+/** データ_メールの1行を、buildThreads に渡す形にする。 */
+function mailRowToMsg_(r) {
+  var M = function (k) { return headerIndex(MAIL_HEADER, k); };
+  return {
+    threadId: String(r[M('thread_id')]), date: normalizeDateTime(r[M('date')]), fromEmail: r[M('from_email')],
+    fromKind: r[M('from_kind')], subject: r[M('subject')], groups: r[M('groups')], excluded: r[M('excluded')],
+    excerpt: r[M('excerpt')], externalDomains: r[M('external_domains')]
+  };
+}
+
+/** スレッドを書き出す。 */
+function writeThreads_(threads) {
+  var rows = threads.map(function (t) {
+    return [t.threadId, t.subject, t.firstDate, t.lastDate, t.count, t.starterKind, t.starter, t.lastKind, t.last,
+      t.externalDomains, t.externalWrote, t.groups, t.excludeReason, t.lastExternalDate, t.lastMapDate, t.lastExcerpt];
+  });
+  // 日時を文字のまま保つ（日付型にされると、次に読み戻したときに比べられなくなる）
+  replaceTextTab_(SHEETS.THREADS, THREAD_HEADER, rows);
+  return { total: rows.length, external: threads.filter(function (t) { return t.externalWrote; }).length };
+}
+
+/** データ_メールの全件から、データ_スレッドを作り直す（更新に失敗したあとの立て直し用）。 */
+function rebuildAllThreads_() {
+  var sh = board_().getSheetByName(SHEETS.MAILS);
+  var rows = (sh && sh.getLastRow() > 1) ? sh.getRange(2, 1, sh.getLastRow() - 1, MAIL_HEADER.length).getDisplayValues() : [];
+  return writeThreads_(buildThreads(rows.filter(function (r) { return r[0]; }).map(mailRowToMsg_)));
+}
+
 /** データ_スレッドに、新しく取り込んだメッセージだけを足して書き直す。 */
 function updateThreads_(newRows) {
-  var M = function (k) { return headerIndex(MAIL_HEADER, k); };
   var T = function (k) { return headerIndex(THREAD_HEADER, k); };
-  var msgs = newRows.map(function (r) {
-    return {
-      threadId: String(r[M('thread_id')]), date: String(r[M('date')]), fromEmail: r[M('from_email')],
-      fromKind: r[M('from_kind')], subject: r[M('subject')], groups: r[M('groups')], excluded: r[M('excluded')],
-      excerpt: r[M('excerpt')], externalDomains: r[M('external_domains')]
-    };
-  });
+  var msgs = newRows.map(mailRowToMsg_);
   var sh = board_().getSheetByName(SHEETS.THREADS);
   var prior = [];
   if (sh && sh.getLastRow() > 1) {
@@ -733,14 +792,7 @@ function updateThreads_(newRows) {
       };
     });
   }
-  var threads = buildThreads(msgs, prior);
-  var rows = threads.map(function (t) {
-    return [t.threadId, t.subject, t.firstDate, t.lastDate, t.count, t.starterKind, t.starter, t.lastKind, t.last,
-      t.externalDomains, t.externalWrote, t.groups, t.excludeReason, t.lastExternalDate, t.lastMapDate, t.lastExcerpt];
-  });
-  // 日時を文字のまま保つ（日付型にされると、次に読み戻したときに比べられなくなる）
-  replaceTextTab_(SHEETS.THREADS, THREAD_HEADER, rows);
-  return { total: rows.length, external: threads.filter(function (t) { return t.externalWrote; }).length };
+  return writeThreads_(buildThreads(msgs, prior));
 }
 
 /**
@@ -751,6 +803,7 @@ function reimportMail() {
   withLock_(function () {
     PropertiesService.getScriptProperties().deleteProperty(MAIL_CURSOR_KEY_);
     PropertiesService.getScriptProperties().deleteProperty(MAIL_RECENT_KEY_);
+    PropertiesService.getScriptProperties().deleteProperty(MAIL_THREADS_DIRTY_KEY_);
     [SHEETS.MAILS, SHEETS.THREADS].forEach(function (name) {
       var sh = board_().getSheetByName(name);
       if (sh) board_().deleteSheet(sh);
@@ -903,11 +956,12 @@ var QUOTE_START_RES_ = [
   /^_{10,}\s*$/
 ];
 
-/** 署名の区切りとみなす行。 */
-var SIGNATURE_RES_ = [
-  /^--\s*$/,
-  /^[-－━─=＝_＿*＊~〜]{6,}\s*$/
-];
+/** 署名の区切り（「-- 」はいつでも署名の始まり）。 */
+var SIGNATURE_DELIM_RE_ = /^--\s*$/;
+/** 罫線。署名の前に引くことが多いが、本文の途中で囲みに使うこともある。 */
+var RULE_LINE_RE_ = /^[-－━─=＝_＿*＊~〜]{6,}\s*$/;
+/** 罫線のすぐ後にこれがあれば署名とみなす。 */
+var SIGNATURE_HINT_RE_ = /(株式会社|有限会社|合同会社|法人|TEL|Tel|電話|E-?mail|Mail\s*[:：]|〒|https?:\/\/|カスタマーサクセス)/;
 
 /**
  * 本文から最新の部分だけを取り出す（引用と署名を落とす）。
@@ -921,10 +975,42 @@ function latestText(body) {
     var t = line.trim();
     if (QUOTE_START_RES_.some(function (re) { return re.test(t); })) break;
     // 署名の区切りは、本文が少しでもあってから（先頭の罫線は飾りのことがある）
-    if (out.join('').trim() && SIGNATURE_RES_.some(function (re) { return re.test(t); })) break;
+    if (out.join('').trim()) {
+      if (SIGNATURE_DELIM_RE_.test(t)) break;
+      if (RULE_LINE_RE_.test(t) && looksLikeSignature_(lines, i)) break;
+    }
     out.push(line);
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * i 行目の罫線から下が署名らしいか。次の6行に会社名・電話・メールなどがあるか、
+ * それが最後の罫線で、引用の始まりまでが8行以内（本文の終わり近く）なら署名とみなす。
+ * 本文の途中で「-----」で囲んだ説明（送信元・件名など）は署名にしない。
+ */
+function looksLikeSignature_(lines, i) {
+  var rest = [];
+  for (var j = i + 1; j < lines.length; j++) {
+    var t = lines[j].trim();
+    if (QUOTE_START_RES_.some(function (re) { return re.test(t); })) break;
+    rest.push(t);
+  }
+  if (rest.slice(0, 6).some(function (t) { return SIGNATURE_HINT_RE_.test(t); })) return true;
+  // 下にまだ罫線があるなら、これは本文の途中の囲み。最後の罫線で、その下が短いときだけ署名とみなす
+  if (rest.some(function (t) { return RULE_LINE_RE_.test(t); })) return false;
+  return rest.filter(function (t) { return t; }).length <= 8;
+}
+
+/**
+ * 日時の文字を 'yyyy-MM-dd HH:mm' にそろえる。シートが日付型にして
+ * 「2026/11/28 16:13:00」のように返したものも、文字どうしで比べられる形に戻す。読めなければそのまま。
+ */
+function normalizeDateTime(s) {
+  var m = String(s == null ? '' : s).trim().match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(?:[ T](\d{1,2}):(\d{2}))?/);
+  if (!m) return String(s == null ? '' : s).trim();
+  var p2 = function (n) { return ('0' + n).slice(-2); };
+  return m[1] + '-' + p2(m[2]) + '-' + p2(m[3]) + ' ' + p2(m[4] || 0) + ':' + p2(m[5] || 0);
 }
 
 /** 抜粋：最新部分を1行にまとめて先頭 n 文字。 */
@@ -950,16 +1036,17 @@ function buildThreads(msgs, prior) {
   };
   (prior || []).forEach(function (p) {
     by[p.threadId] = {
-      threadId: p.threadId, subject: p.subject, firstDate: String(p.firstDate), lastDate: String(p.lastDate),
+      threadId: p.threadId, subject: p.subject, firstDate: normalizeDateTime(p.firstDate), lastDate: normalizeDateTime(p.lastDate),
       count: Number(p.count) || 0, starterKind: p.starterKind, starter: p.starter, lastKind: p.lastKind || '',
       last: p.last || '', externalDomains: toSet(p.externalDomains), externalWrote: p.externalWrote === true ||
       String(p.externalWrote).toUpperCase() === 'TRUE', groups: toSet(p.groups), excludedAll: !!p.excludeReason,
       excludeReason: p.excludeReason || '', lastExcerpt: p.lastExcerpt || '',
-      lastExternalDate: String(p.lastExternalDate || ''), lastMapDate: String(p.lastMapDate || ''),
-      lastIncludedDate: p.excludeReason ? '' : String(p.lastDate)
+      lastExternalDate: normalizeDateTime(p.lastExternalDate), lastMapDate: normalizeDateTime(p.lastMapDate),
+      lastIncludedDate: p.excludeReason ? '' : normalizeDateTime(p.lastDate)
     };
   });
-  msgs.slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); })
+  msgs.map(function (m) { return Object.assign({}, m, { date: normalizeDateTime(m.date) }); })
+    .sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); })
     .forEach(function (m) {
       var t = by[m.threadId];
       if (!t) {
@@ -1413,7 +1500,7 @@ function normalizeDateCell(v, tz) {
   if (v === '' || v == null) return '';
   if (Object.prototype.toString.call(v) === '[object Date]') {
     if (isNaN(v.getTime())) return '';
-    if (typeof Utilities !== 'undefined') return Utilities.formatDate(v, tz || 'Asia/Tokyo', 'yyyy-MM-dd');
+    if (typeof Utilities !== 'undefined') return Utilities.formatDate(v, tz || Session.getScriptTimeZone(), 'yyyy-MM-dd');
     return formatYmd(v.getFullYear(), v.getMonth() + 1, v.getDate());
   }
   var s = cleanText(v).replace(/-/g, '/');
@@ -1483,7 +1570,7 @@ function log_(job, level, count, message) {
   if (QUIET_LOG_ && level !== '失敗') return;
   var sh = board_().getSheetByName(SHEETS.LOG);
   if (!sh) return;
-  sh.appendRow([Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm'), job, level, count, message]);
+  sh.appendRow([Utilities.formatDate(new Date(), boardTimeZone_(), 'yyyy-MM-dd HH:mm'), job, level, count, message]);
 }
 
 /** true のあいだは、処理ログに失敗だけを書く（定期実行で使う）。 */
@@ -1529,7 +1616,8 @@ function scheduledSheets() {
     var sig = sourcesSignature_();
     if (sig && props.getProperty('SHEETS_SIGNATURE') === sig) return '前回から変更がないので見送り';
     var result = runAll();
-    if (sig && !result.some(function (r) { return /で失敗：/.test(r); })) props.setProperty('SHEETS_SIGNATURE', sig);
+    // 失敗や見送りがあった回は「済み」にしない（次の回でもう一度読み直す）
+    if (sig && !result.some(function (r) { return /で失敗：|は見送り/.test(r); })) props.setProperty('SHEETS_SIGNATURE', sig);
     return result.join(' ／ ');
   });
 }
@@ -1538,7 +1626,7 @@ function scheduledSheets() {
 function sourcesSignature_() {
   try {
     var settings = getGeneralSettings();
-    var tz = String(settings['タイムゾーン'] || 'Asia/Tokyo').trim();
+    var tz = boardTimeZone_(settings);
     var parts = [Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd')];
     ['受注シートID', '請求シートID'].forEach(function (k) {
       parts.push(DriveApp.getFileById(requireSetting_(settings, k)).getLastUpdated().getTime());
@@ -1570,7 +1658,7 @@ function runScheduled_(key, job, fn) {
   } finally {
     QUIET_LOG_ = false;
   }
-  var tz = 'Asia/Tokyo';
+  var tz = boardTimeZone_();
   PropertiesService.getScriptProperties().setProperty('STATUS_' + key, JSON.stringify({
     at: Utilities.formatDate(started, tz, 'yyyy-MM-dd HH:mm'),
     secs: Math.round((Date.now() - started.getTime()) / 1000),
@@ -1751,18 +1839,14 @@ var YOMI_HEADER = [
   'Zohoの更新日 (zoho_updated)', '判定の根拠 (reason)', '受注シートの行 (order_row)'
 ];
 
-/** 失注・正式受注などで、ヨミから外れる Zoho のステージ。 */
-var ZOHO_LOST_STAGES = ['失注', '競合選択による失注'];
-
-/** トライアルの最中・判断中とみなす Zoho のステージ（受注シートにない商談を拾うとき）。 */
-var ZOHO_TRIAL_STAGES = ['トライアル受注', '口頭受注'];
-
 /**
  * ヨミの段階を判定する（純粋関数）。
  * @param {Array<Array>} orders データ_受注の行
  * @param {Array<Array>} deals データ_Zoho商談の行
  * @param {string} today 'yyyy-mm-dd'
- * @param {{trialDays:number, stuckDays:number, zohoOnlyDays:number}} opt
+ * @param {{trialDays:number, stuckDays:number, zohoOnlyDays:number, lostStages:string[],
+ *          trialStages:string[], decidingStages:string[], agentWords:string[]}} opt
+ *   ステージ名と for エージェントの言葉は設定_全般から渡す（コードに書かない）
  * @param {function(*):string} toYmd
  * @return {{rows:Array<Array>, moved:number, lost:number}}
  */
@@ -1797,8 +1881,9 @@ function buildYomi(orders, deals, today, opt, toYmd) {
     if (trials[key]) return;
     var d = dealBy[key];
     var name = String(d.row[D('deal_name')]);
-    if (ZOHO_TRIAL_STAGES.indexOf(String(d.row[D('stage')])) < 0) return;
-    if (/for\s*(エージェント|AG)/i.test(name)) return;
+    if (opt.trialStages.indexOf(String(d.row[D('stage')])) < 0) return;
+    var nameKeyless = name.replace(/\s+/g, '').toLowerCase();
+    if (opt.agentWords.some(function (w) { return nameKeyless.indexOf(w.replace(/\s+/g, '').toLowerCase()) >= 0; })) return;
     // 日付のない商談は判断できないので拾わない。トライアルの日付が直近 zohoOnlyDays 日以内のものだけ
     var since = toYmd(d.row[D('trial_start')]);
     var last = toYmd(d.row[D('trial_end')]) || since;
@@ -1814,7 +1899,7 @@ function buildYomi(orders, deals, today, opt, toYmd) {
 
     var deal = t.zohoOnly ? t.deal : (dealBy[key] && dealBy[key].updated >= t.date ? dealBy[key].row : null);
     var stage = deal ? String(deal[D('stage')]) : '';
-    if (ZOHO_LOST_STAGES.indexOf(stage) >= 0) { lost++; return; }
+    if (opt.lostStages.indexOf(stage) >= 0) { lost++; return; }
 
     // 日程：Zoho の商談を優先し、なければ受注シートのトライアルの情報から
     var fromOrder = t.zohoOnly ? extractSchedule('', t.date) : extractSchedule(r[O('trial_info')], t.date);
@@ -1831,7 +1916,7 @@ function buildYomi(orders, deals, today, opt, toYmd) {
     }
 
     var st, why = [];
-    if (stage === '口頭受注' || stage === '正式受注') {
+    if (opt.decidingStages.indexOf(stage) >= 0) {
       st = YOMI_STAGE.DECIDING;
       why.push('Zoho が' + stage + (stage === '正式受注' ? '（受注シートに本契約がまだない）' : ''));
     } else if (trialEnd && trialEnd < today) {
@@ -1882,12 +1967,16 @@ function addDays_(ymd, n) {
 function buildYomiTab() {
   return withLock_(function () {
     var settings = getGeneralSettings();
-    var tz = String(settings['タイムゾーン'] || 'Asia/Tokyo').trim();
+    var tz = boardTimeZone_(settings);
     var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
     var opt = {
       trialDays: Number(settings['トライアルの日数'] || 7),
       stuckDays: Number(settings['ヨミで止まっているとみなす日数'] || 7),
-      zohoOnlyDays: Number(settings['Zohoだけのトライアルを拾う日数'] || 90)
+      zohoOnlyDays: Number(settings['Zohoだけのトライアルを拾う日数'] || 90),
+      lostStages: requireList_(settings, 'Zohoで失注とみなすステージ'),
+      trialStages: requireList_(settings, 'Zohoでトライアル中とみなすステージ'),
+      decidingStages: requireList_(settings, 'Zohoで本契約判断中とみなすステージ'),
+      agentWords: requireList_(settings, 'for AGENTとみなす商談名の言葉')
     };
     var read = function (name) { return hasTab_(name) ? readTable_(name) : []; };
     var res = buildYomi(read(SHEETS.ORDERS), read(SHEETS.ZOHO_DEALS), today, opt,
@@ -1968,17 +2057,20 @@ function zohoAccountRecord(r, cols, find) {
  * @return {?{file:File, rows:Array<Array<string>>, cols:Object, updated:Date}}
  */
 function latestZohoCsv_(folderId, colsFn) {
-  var files = DriveApp.getFolderById(folderId).getFiles();
-  var best = null;
-  while (files.hasNext()) {
-    var f = files.next();
-    if (!/\.csv$/i.test(f.getName()) && f.getMimeType() !== 'text/csv') continue;
-    if (best && f.getLastUpdated() <= best.updated) continue;
-    var rows = Utilities.parseCsv(f.getBlob().getDataAsString('UTF-8').replace(/^\uFEFF/, ''));
-    var cols = rows.length ? colsFn(rows[0]) : null;
-    if (cols) best = { file: f, rows: rows, cols: cols, updated: f.getLastUpdated() };
+  // CSV を新しい順に並べ、見出しが合う最初の1つだけを読む（古い CSV がたまっても重くならない）
+  var list = [];
+  var it = DriveApp.getFolderById(folderId).getFiles();
+  while (it.hasNext()) {
+    var f = it.next();
+    if (/\.csv$/i.test(f.getName()) || f.getMimeType() === 'text/csv') list.push({ file: f, updated: f.getLastUpdated() });
   }
-  return best;
+  list.sort(function (a, b) { return b.updated.getTime() - a.updated.getTime(); });
+  for (var i = 0; i < list.length; i++) {
+    var rows = Utilities.parseCsv(list[i].file.getBlob().getDataAsString('UTF-8').replace(/^\uFEFF/, ''));
+    var cols = rows.length ? colsFn(rows[0]) : null;
+    if (cols) return { file: list[i].file, rows: rows, cols: cols, updated: list[i].updated };
+  }
+  return null;
 }
 
 function importZohoAccounts() {

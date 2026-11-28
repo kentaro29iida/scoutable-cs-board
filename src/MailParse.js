@@ -141,11 +141,12 @@ var QUOTE_START_RES_ = [
   /^_{10,}\s*$/
 ];
 
-/** 署名の区切りとみなす行。 */
-var SIGNATURE_RES_ = [
-  /^--\s*$/,
-  /^[-－━─=＝_＿*＊~〜]{6,}\s*$/
-];
+/** 署名の区切り（「-- 」はいつでも署名の始まり）。 */
+var SIGNATURE_DELIM_RE_ = /^--\s*$/;
+/** 罫線。署名の前に引くことが多いが、本文の途中で囲みに使うこともある。 */
+var RULE_LINE_RE_ = /^[-－━─=＝_＿*＊~〜]{6,}\s*$/;
+/** 罫線のすぐ後にこれがあれば署名とみなす。 */
+var SIGNATURE_HINT_RE_ = /(株式会社|有限会社|合同会社|法人|TEL|Tel|電話|E-?mail|Mail\s*[:：]|〒|https?:\/\/|カスタマーサクセス)/;
 
 /**
  * 本文から最新の部分だけを取り出す（引用と署名を落とす）。
@@ -159,10 +160,42 @@ function latestText(body) {
     var t = line.trim();
     if (QUOTE_START_RES_.some(function (re) { return re.test(t); })) break;
     // 署名の区切りは、本文が少しでもあってから（先頭の罫線は飾りのことがある）
-    if (out.join('').trim() && SIGNATURE_RES_.some(function (re) { return re.test(t); })) break;
+    if (out.join('').trim()) {
+      if (SIGNATURE_DELIM_RE_.test(t)) break;
+      if (RULE_LINE_RE_.test(t) && looksLikeSignature_(lines, i)) break;
+    }
     out.push(line);
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * i 行目の罫線から下が署名らしいか。次の6行に会社名・電話・メールなどがあるか、
+ * それが最後の罫線で、引用の始まりまでが8行以内（本文の終わり近く）なら署名とみなす。
+ * 本文の途中で「-----」で囲んだ説明（送信元・件名など）は署名にしない。
+ */
+function looksLikeSignature_(lines, i) {
+  var rest = [];
+  for (var j = i + 1; j < lines.length; j++) {
+    var t = lines[j].trim();
+    if (QUOTE_START_RES_.some(function (re) { return re.test(t); })) break;
+    rest.push(t);
+  }
+  if (rest.slice(0, 6).some(function (t) { return SIGNATURE_HINT_RE_.test(t); })) return true;
+  // 下にまだ罫線があるなら、これは本文の途中の囲み。最後の罫線で、その下が短いときだけ署名とみなす
+  if (rest.some(function (t) { return RULE_LINE_RE_.test(t); })) return false;
+  return rest.filter(function (t) { return t; }).length <= 8;
+}
+
+/**
+ * 日時の文字を 'yyyy-MM-dd HH:mm' にそろえる。シートが日付型にして
+ * 「2026/11/28 16:13:00」のように返したものも、文字どうしで比べられる形に戻す。読めなければそのまま。
+ */
+function normalizeDateTime(s) {
+  var m = String(s == null ? '' : s).trim().match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(?:[ T](\d{1,2}):(\d{2}))?/);
+  if (!m) return String(s == null ? '' : s).trim();
+  var p2 = function (n) { return ('0' + n).slice(-2); };
+  return m[1] + '-' + p2(m[2]) + '-' + p2(m[3]) + ' ' + p2(m[4] || 0) + ':' + p2(m[5] || 0);
 }
 
 /** 抜粋：最新部分を1行にまとめて先頭 n 文字。 */
@@ -188,16 +221,17 @@ function buildThreads(msgs, prior) {
   };
   (prior || []).forEach(function (p) {
     by[p.threadId] = {
-      threadId: p.threadId, subject: p.subject, firstDate: String(p.firstDate), lastDate: String(p.lastDate),
+      threadId: p.threadId, subject: p.subject, firstDate: normalizeDateTime(p.firstDate), lastDate: normalizeDateTime(p.lastDate),
       count: Number(p.count) || 0, starterKind: p.starterKind, starter: p.starter, lastKind: p.lastKind || '',
       last: p.last || '', externalDomains: toSet(p.externalDomains), externalWrote: p.externalWrote === true ||
       String(p.externalWrote).toUpperCase() === 'TRUE', groups: toSet(p.groups), excludedAll: !!p.excludeReason,
       excludeReason: p.excludeReason || '', lastExcerpt: p.lastExcerpt || '',
-      lastExternalDate: String(p.lastExternalDate || ''), lastMapDate: String(p.lastMapDate || ''),
-      lastIncludedDate: p.excludeReason ? '' : String(p.lastDate)
+      lastExternalDate: normalizeDateTime(p.lastExternalDate), lastMapDate: normalizeDateTime(p.lastMapDate),
+      lastIncludedDate: p.excludeReason ? '' : normalizeDateTime(p.lastDate)
     };
   });
-  msgs.slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); })
+  msgs.map(function (m) { return Object.assign({}, m, { date: normalizeDateTime(m.date) }); })
+    .sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); })
     .forEach(function (m) {
       var t = by[m.threadId];
       if (!t) {

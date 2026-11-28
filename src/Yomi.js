@@ -19,18 +19,14 @@ var YOMI_HEADER = [
   'Zohoの更新日 (zoho_updated)', '判定の根拠 (reason)', '受注シートの行 (order_row)'
 ];
 
-/** 失注・正式受注などで、ヨミから外れる Zoho のステージ。 */
-var ZOHO_LOST_STAGES = ['失注', '競合選択による失注'];
-
-/** トライアルの最中・判断中とみなす Zoho のステージ（受注シートにない商談を拾うとき）。 */
-var ZOHO_TRIAL_STAGES = ['トライアル受注', '口頭受注'];
-
 /**
  * ヨミの段階を判定する（純粋関数）。
  * @param {Array<Array>} orders データ_受注の行
  * @param {Array<Array>} deals データ_Zoho商談の行
  * @param {string} today 'yyyy-mm-dd'
- * @param {{trialDays:number, stuckDays:number, zohoOnlyDays:number}} opt
+ * @param {{trialDays:number, stuckDays:number, zohoOnlyDays:number, lostStages:string[],
+ *          trialStages:string[], decidingStages:string[], agentWords:string[]}} opt
+ *   ステージ名と for エージェントの言葉は設定_全般から渡す（コードに書かない）
  * @param {function(*):string} toYmd
  * @return {{rows:Array<Array>, moved:number, lost:number}}
  */
@@ -65,8 +61,9 @@ function buildYomi(orders, deals, today, opt, toYmd) {
     if (trials[key]) return;
     var d = dealBy[key];
     var name = String(d.row[D('deal_name')]);
-    if (ZOHO_TRIAL_STAGES.indexOf(String(d.row[D('stage')])) < 0) return;
-    if (/for\s*(エージェント|AG)/i.test(name)) return;
+    if (opt.trialStages.indexOf(String(d.row[D('stage')])) < 0) return;
+    var nameKeyless = name.replace(/\s+/g, '').toLowerCase();
+    if (opt.agentWords.some(function (w) { return nameKeyless.indexOf(w.replace(/\s+/g, '').toLowerCase()) >= 0; })) return;
     // 日付のない商談は判断できないので拾わない。トライアルの日付が直近 zohoOnlyDays 日以内のものだけ
     var since = toYmd(d.row[D('trial_start')]);
     var last = toYmd(d.row[D('trial_end')]) || since;
@@ -82,7 +79,7 @@ function buildYomi(orders, deals, today, opt, toYmd) {
 
     var deal = t.zohoOnly ? t.deal : (dealBy[key] && dealBy[key].updated >= t.date ? dealBy[key].row : null);
     var stage = deal ? String(deal[D('stage')]) : '';
-    if (ZOHO_LOST_STAGES.indexOf(stage) >= 0) { lost++; return; }
+    if (opt.lostStages.indexOf(stage) >= 0) { lost++; return; }
 
     // 日程：Zoho の商談を優先し、なければ受注シートのトライアルの情報から
     var fromOrder = t.zohoOnly ? extractSchedule('', t.date) : extractSchedule(r[O('trial_info')], t.date);
@@ -99,7 +96,7 @@ function buildYomi(orders, deals, today, opt, toYmd) {
     }
 
     var st, why = [];
-    if (stage === '口頭受注' || stage === '正式受注') {
+    if (opt.decidingStages.indexOf(stage) >= 0) {
       st = YOMI_STAGE.DECIDING;
       why.push('Zoho が' + stage + (stage === '正式受注' ? '（受注シートに本契約がまだない）' : ''));
     } else if (trialEnd && trialEnd < today) {
@@ -150,12 +147,16 @@ function addDays_(ymd, n) {
 function buildYomiTab() {
   return withLock_(function () {
     var settings = getGeneralSettings();
-    var tz = String(settings['タイムゾーン'] || 'Asia/Tokyo').trim();
+    var tz = boardTimeZone_(settings);
     var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
     var opt = {
       trialDays: Number(settings['トライアルの日数'] || 7),
       stuckDays: Number(settings['ヨミで止まっているとみなす日数'] || 7),
-      zohoOnlyDays: Number(settings['Zohoだけのトライアルを拾う日数'] || 90)
+      zohoOnlyDays: Number(settings['Zohoだけのトライアルを拾う日数'] || 90),
+      lostStages: requireList_(settings, 'Zohoで失注とみなすステージ'),
+      trialStages: requireList_(settings, 'Zohoでトライアル中とみなすステージ'),
+      decidingStages: requireList_(settings, 'Zohoで本契約判断中とみなすステージ'),
+      agentWords: requireList_(settings, 'for AGENTとみなす商談名の言葉')
     };
     var read = function (name) { return hasTab_(name) ? readTable_(name) : []; };
     var res = buildYomi(read(SHEETS.ORDERS), read(SHEETS.ZOHO_DEALS), today, opt,
