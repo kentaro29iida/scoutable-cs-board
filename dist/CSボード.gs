@@ -485,11 +485,23 @@ function header_(headers, name) {
   return '';
 }
 
+/**
+ * 本文のデータをバイト列にする。Apps Script の Gmail 拡張サービスは、バイトの配列で返すことも、
+ * base64url の文字列（末尾の = が省かれていることがある）で返すこともあるので、両方を受ける。
+ */
+function bodyBytes_(data) {
+  if (!data) return null;
+  if (typeof data !== 'string') return data; // すでにバイトの配列
+  var t = data.replace(/\s+/g, '');
+  while (t.length % 4) t += '=';
+  try { return Utilities.base64DecodeWebSafe(t); } catch (e) { /* 標準の base64 のことがある */ }
+  try { return Utilities.base64Decode(t.replace(/-/g, '+').replace(/_/g, '/')); } catch (e2) { return null; }
+}
+
 /** 本文の1パートを文字にする。ISO-2022-JP などは宣言された文字コードで読み直す。 */
 function decodePart_(part) {
-  var data = part.body && part.body.data;
-  if (!data) return '';
-  var bytes = Utilities.base64DecodeWebSafe(data);
+  var bytes = bodyBytes_(part.body && part.body.data);
+  if (!bytes || !bytes.length) return '';
   var s = Utilities.newBlob(bytes).getDataAsString('UTF-8');
   if (/\u001b[$(]|�/.test(s)) {
     var ct = header_(part.headers || [], 'Content-Type');
@@ -593,12 +605,22 @@ function importMail() {
     } while (token);
     ids.reverse(); // 一覧は新しい順なので、古い順に読む
 
-    var rows = [], lastMs = cursor, done = true;
+    var rows = [], lastMs = cursor, done = true, failed = 0;
     for (var i = 0; i < ids.length; i++) {
       if (Date.now() - started > MAIL_TIME_BUDGET_MS) { done = false; break; }
       var msg = Gmail.Users.Messages.get('me', ids[i], { format: 'full' });
       if ((msg.labelIds || []).indexOf('DRAFT') >= 0) continue;
-      rows.push(mailRow_(msg, ctx, rules, excerptLen, tz));
+      var row;
+      try {
+        row = mailRow_(msg, ctx, rules, excerptLen, tz);
+      } catch (e) {
+        // 1通が読めなくても止めない。本文なしで残し、理由を抜粋の欄に書く
+        failed++;
+        row = mailRow_({ id: msg.id, threadId: msg.threadId, internalDate: msg.internalDate,
+                         payload: { headers: (msg.payload && msg.payload.headers) || [] } }, ctx, rules, excerptLen, tz);
+        row[12] = '（本文を読めませんでした：' + (e && e.message || e) + '）';
+      }
+      rows.push(row);
       lastMs = Math.max(lastMs, Number(msg.internalDate));
     }
     appendDataRows_(SHEETS.MAILS, MAIL_HEADER, rows);
@@ -610,6 +632,7 @@ function importMail() {
     var secs = Math.round((Date.now() - started) / 1000);
     var msg2 = 'メール ' + rows.length + '件を取り込み（外部から ' + external + '件、除外 ' + excluded + '件。' +
       'スレッド ' + threads.total + '件、うち外部が書いた ' + threads.external + '件。' + secs + '秒）' +
+      (failed ? '。本文を読めなかった ' + failed + '件' : '') +
       (done ? '' : '。時間の都合で残り ' + (ids.length - i) + '件は次の実行で読む');
     log_('メールの取り込み', done ? 'OK' : '続きあり', rows.length, msg2);
     return msg2;
