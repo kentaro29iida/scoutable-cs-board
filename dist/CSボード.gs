@@ -1,4 +1,99 @@
 // 自動生成：npm run bundle（直接編集しない）
+// ===== Billing.js =====
+/**
+ * 手順3：請求シート（顧客管理）を読み、CSボードの「データ_請求」に書き出す。読み取りのみ。
+ * 1行が1契約（ID は B-00001 の形）。会社名欄の1行目が会社名、続く行に媒体と期間が書かれる。
+ */
+
+var BILLING_HEADER = [
+  '行 (row)', '請求ID (billing_id)', '契約中の印 (active_mark)', '会社 (company)', '照合キー (company_key)',
+  '運用会社 (operator)', '代理店番号 (agency_id)', '代理店 (agency)', '代理店の記入 (agency_raw)',
+  '始まり (start)', '満了日 (end)', '満了日の出どころ (end_source)', '契約満了日の欄 (end_cell)',
+  '本文から読んだ満了日 (end_text)', '正規利用締結日 (signed)', '会社名欄 (raw)', '確認が要る (flags)'
+];
+
+/** 請求シートの見出しから使う列を探す。見つからない列があれば止める。 */
+function billingColumns_(header) {
+  var cols = {
+    id: findColumn(header, /^ID$/),
+    active: findColumn(header, /^契約中/),
+    agency: findColumn(header, /^代理店/),
+    name: findColumn(header, /^会社名/),
+    end: findColumn(header, /^契約満了日/),
+    signed: findColumn(header, /締結日/)
+  };
+  Object.keys(cols).forEach(function (k) {
+    if (cols[k] < 0) throw new Error('請求シートの見出しに「' + k + '」の列が見つかりません');
+  });
+  return cols;
+}
+
+/**
+ * 請求シートの1行を読み替える（純粋関数）。
+ * @return {?Array} BILLING_HEADER の並び。ID のない行は null。
+ */
+function billingRecord(r, rowNo, cols, find, tz) {
+  var id = cleanText(r[cols.id]);
+  if (!/^B-\d+/.test(id)) return null;
+  var raw = String(r[cols.name] || '');
+  var firstLine = raw.split(/\r?\n/)[0];
+  var p = parseCompanyCell(firstLine, find);
+  var agencyRaw = cleanText(r[cols.agency]);
+  var agency = find(agencyRaw) || (p.agencyHint && find(p.agencyHint)) || null;
+
+  var periods = findPeriods(raw);
+  var endText = latestEnd(periods);
+  var endCell = normalizeDateCell(r[cols.end], tz);
+  // 欄と本文の遅い方を採る（本文に後から足した期間があることが多い。違いは確認に出す）
+  var end = endText > endCell ? endText : endCell;
+  var source = !end ? '' : (end === endCell ? '契約満了日の欄' : '会社名欄の期間');
+
+  var flags = [];
+  var mark = cleanText(r[cols.active]);
+  if (!p.company) flags.push('会社名が読めない');
+  if (!agency) flags.push(agencyRaw ? '代理店が特定できない（記入：' + agencyRaw + '）' : '代理店の記入がない');
+  if (mark === '✔' && !end) flags.push('契約中なのに満了日が読めない');
+  if (endCell && endText && Math.abs(daysBetween(endCell, endText)) > 7) {
+    flags.push('満了日が欄と本文で違う（欄 ' + endCell + '・本文 ' + endText + '）');
+  }
+
+  return [
+    rowNo, id, mark, p.company, nameKey(p.company), p.operator,
+    agency ? agency.id : '', agency ? agency.name : '', agencyRaw,
+    earliestStart(periods), end, source, endCell, endText,
+    normalizeDateCell(r[cols.signed], tz), cleanText(raw), flags.join('、')
+  ];
+}
+
+function importBilling() {
+  return withLock_(function () {
+    var settings = getGeneralSettings();
+    var id = requireSetting_(settings, '請求シートID');
+    var tab = String(settings['請求シートのタブ名'] || '請求シート').trim();
+    var tz = String(settings['タイムゾーン'] || 'Asia/Tokyo').trim();
+
+    var src = SpreadsheetApp.openById(id).getSheetByName(tab);
+    if (!src) throw new Error('請求シートにタブ「' + tab + '」がありません');
+    var values = src.getRange(1, 1, src.getLastRow(), src.getLastColumn()).getValues();
+    var cols = billingColumns_(values[0]);
+
+    var agencies = getAgencyIndex();
+    var find = function (t) { return lookupAgency(agencies, t); };
+    var out = [];
+    for (var i = 1; i < values.length; i++) {
+      var rec = billingRecord(values[i], i + 1, cols, find, tz);
+      if (rec) out.push(rec);
+    }
+
+    replaceDataTab_(SHEETS.BILLING, BILLING_HEADER, out);
+    var active = out.filter(function (r) { return r[2] === '✔'; }).length;
+    var flagged = out.filter(function (r) { return r[16]; }).length;
+    var msg = '請求 ' + out.length + '件を読み取り（契約中の印 ' + active + '件、確認が要る ' + flagged + '件）';
+    log_('請求シートの読み取り', flagged ? '確認' : 'OK', out.length, msg);
+    return msg;
+  });
+}
+
 // ===== Config.js =====
 /**
  * 設定タブの読み取り。設定はコードに書かず、CSボードのスプレッドシートの「設定_」タブに置く（§11）。
@@ -9,7 +104,10 @@ var SHEETS = {
   MEMBERS: '設定_メンバー',
   AGENCIES: '設定_代理店',
   LOG: '処理ログ',
-  ORDERS: 'データ_受注'
+  ORDERS: 'データ_受注',
+  BILLING: 'データ_請求',
+  ZOHO_ACCOUNTS: 'データ_Zoho取引先',
+  CONTRACTS: 'データ_契約'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */
@@ -35,6 +133,178 @@ function getAgencyIndex() {
   return buildAgencyIndex(readTable_(SHEETS.AGENCIES));
 }
 
+// ===== Contracts.js =====
+/**
+ * 手順3：受注・請求・Zoho 取引先を会社ごとに突き合わせ、今の満了日を出す（§19.2・§19.6）。
+ * 書き出し先は CSボードの「データ_契約」。どれか1つで契約中とわかる会社だけを並べる。
+ * 新規か継続かの判定（§18.4）はルールの承認（R11）を待って足す。
+ */
+
+var CONTRACT_HEADER = [
+  '照合キー (company_key)', '会社 (company)', '代理店 (agency)', '区分 (bucket)', '満了日 (end)',
+  '残り日数 (days_left)', '自動更新 (auto_renew)', '受注の満了日 (order_end)', '最後の受注日 (last_order)',
+  '請求の満了日 (billing_end)', '請求ID (billing_ids)', 'Zohoの状態 (zoho_status)', 'Zohoの満了日 (zoho_end)',
+  '取引先番号 (account_no)', 'どこで契約中か (sources)', '確認が要る (flags)'
+];
+
+var CONTRACT_BUCKET = {
+  SOON: '満了まで{n}日以内', // {n} は設定_全般の「満了が近いとみなす日数」
+  LATER: '31日以上先',
+  EXPIRED_RENEW: '満了日を過ぎている（自動更新あり）',
+  EXPIRED: '満了日を過ぎている',
+  UNKNOWN: '満了日が読めない'
+};
+
+/** 見出し（'日本語 (key)'）の key で位置を引く。 */
+function colOf_(header, key) {
+  for (var i = 0; i < header.length; i++) {
+    if (header[i].indexOf('(' + key + ')') >= 0) return i;
+  }
+  throw new Error('見出しに ' + key + ' がありません');
+}
+
+function maxStr_(a, b) { return (b && b > a) ? b : a; }
+
+/**
+ * 会社ごとにまとめる（純粋関数）。
+ * @param {Array<Array>} orders データ_受注の行（見出しなし）
+ * @param {Array<Array>} billing データ_請求の行
+ * @param {Array<Array>} zoho データ_Zoho取引先の行
+ * @param {string} today 'yyyy-mm-dd'
+ * @param {number} soonDays 満了が近いとみなす日数
+ * @param {function(*):string} toYmd 日付のセルを 'yyyy-mm-dd' にする関数
+ */
+function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
+  var O = function (k) { return colOf_(ORDER_HEADER, k); };
+  var B = function (k) { return colOf_(BILLING_HEADER, k); };
+  var Z = function (k) { return colOf_(ZOHO_ACCOUNT_HEADER, k); };
+  var by = {}, pendingMarks = {};
+  var get = function (key, name) {
+    if (!by[key]) {
+      by[key] = { key: key, name: name, agency: '', orderEnd: '', lastOrder: '', orderRenew: null,
+                  billingEnd: '', billingStart: '', billingIds: [], billingActive: false, billingMarks: [],
+                  zohoStatus: '', zohoEnd: '', zohoRenew: '', accountNo: [] };
+    }
+    return by[key];
+  };
+
+  orders.forEach(function (r) {
+    var key = String(r[O('company_key')] || '');
+    if (!key || r[O('kind')] === 'トライアル') return;
+    var c = get(key, r[O('company')]);
+    var date = toYmd(r[O('order_date')]);
+    if (date >= c.lastOrder) {
+      c.lastOrder = date;
+      c.agency = r[O('agency')] || c.agency;
+      var ar = String(r[O('auto_renew')]).toUpperCase();
+      c.orderRenew = ar === 'TRUE' ? true : (ar === 'FALSE' ? false : c.orderRenew);
+    }
+    c.orderEnd = maxStr_(c.orderEnd, toYmd(r[O('end')]));
+  });
+
+  billing.forEach(function (r) {
+    var key = String(r[B('company_key')] || '');
+    if (!key) return;
+    if (r[B('active_mark')] !== '✔') {
+      if (by[key]) by[key].billingMarks.push(r[B('active_mark')] || '空');
+      else (pendingMarks[key] = pendingMarks[key] || []).push(r[B('active_mark')] || '空');
+      return;
+    }
+    var c = get(key, r[B('company')]);
+    c.billingActive = true;
+    var st = toYmd(r[B('start')]);
+    if (st && (!c.billingStart || st < c.billingStart)) c.billingStart = st;
+    c.billingIds.push(r[B('billing_id')]);
+    c.billingEnd = maxStr_(c.billingEnd, toYmd(r[B('end')]));
+    if (!c.agency) c.agency = r[B('agency')];
+  });
+
+  zoho.forEach(function (r) {
+    var key = String(r[Z('company_key')] || '');
+    if (!key) return;
+    var c = get(key, r[Z('company')]);
+    var st = r[Z('rpa_status')];
+    // 同じ会社が複数あるときは「稼働中」を優先する
+    if (st === '稼働中' || !c.zohoStatus) c.zohoStatus = st;
+    if (st === '稼働中') {
+      c.zohoEnd = maxStr_(c.zohoEnd, toYmd(r[Z('end')]));
+      if (r[Z('auto_renew')]) c.zohoRenew = r[Z('auto_renew')];
+    }
+    c.accountNo.push(r[Z('account_no')]);
+    if (!c.agency) c.agency = r[Z('agency')];
+  });
+
+  var out = [];
+  Object.keys(by).forEach(function (key) {
+    var c = by[key];
+    var sources = [];
+    if (c.orderEnd && c.orderEnd >= today) sources.push('受注');
+    if (c.billingActive) sources.push('請求');
+    if (c.zohoStatus === '稼働中') sources.push('Zoho');
+    if (!sources.length) return;
+
+    var end = maxStr_(maxStr_(c.orderEnd, c.billingEnd), c.zohoEnd);
+    var renew = c.zohoRenew || (c.orderRenew === true ? 'あり' : (c.orderRenew === false ? 'なし' : ''));
+    var days = end ? daysBetween(today, end) : '';
+    var bucket;
+    if (!end) bucket = CONTRACT_BUCKET.UNKNOWN;
+    else if (days < 0) bucket = renew === 'あり' ? CONTRACT_BUCKET.EXPIRED_RENEW : CONTRACT_BUCKET.EXPIRED;
+    else if (days <= soonDays) bucket = CONTRACT_BUCKET.SOON.replace('{n}', soonDays);
+    else bucket = CONTRACT_BUCKET.LATER;
+
+    var flags = [];
+    if (bucket === CONTRACT_BUCKET.EXPIRED) flags.push('満了日を過ぎているのに契約中（自動更新の記載なし）');
+    if (bucket === CONTRACT_BUCKET.UNKNOWN) flags.push('満了日がどこからも読めない');
+    // 7日以上ずれている出どころを挙げる（いちばん遅い日に合わせて直すかを人が決める）
+    var behind = [];
+    if (c.orderEnd && daysBetween(c.orderEnd, end) > 7) behind.push('受注 ' + c.orderEnd);
+    if (c.billingEnd && daysBetween(c.billingEnd, end) > 7) behind.push('請求 ' + c.billingEnd);
+    if (c.zohoEnd && daysBetween(c.zohoEnd, end) > 7) behind.push('Zoho ' + c.zohoEnd);
+    if (behind.length) flags.push('満了日が古いまま：' + behind.join('・'));
+    // 始まる前の契約は Zoho で「稼働待ち」が正しいので、始まっているものだけ挙げる
+    if (c.zohoStatus && c.zohoStatus !== '稼働中' && c.billingActive && c.billingStart && c.billingStart <= today) {
+      flags.push('請求は契約中なのに Zoho は' + c.zohoStatus);
+    }
+    var marks = c.billingMarks.concat(pendingMarks[key] || []);
+    if (c.zohoStatus === '稼働中' && !c.billingActive) {
+      flags.push(marks.length ? 'Zoho は稼働中なのに請求シートに契約中の印がない' : 'Zoho は稼働中なのに請求シートにない');
+    }
+    if (!c.zohoStatus) flags.push('Zoho に取引先がない');
+
+    out.push([
+      key, c.name, c.agency, bucket, end, days, renew, c.orderEnd, c.lastOrder,
+      c.billingEnd, c.billingIds.join('、'), c.zohoStatus, c.zohoEnd, c.accountNo.join('、'),
+      sources.join('・'), flags.join('、')
+    ]);
+  });
+  out.sort(function (a, b) { return String(a[4] || '9999').localeCompare(String(b[4] || '9999')); });
+  return out;
+}
+
+function buildContractsTab() {
+  return withLock_(function () {
+    var settings = getGeneralSettings();
+    var tz = String(settings['タイムゾーン'] || 'Asia/Tokyo').trim();
+    var soon = Number(settings['満了が近いとみなす日数'] || 30);
+    var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+    var toYmd = function (v) { return normalizeDateCell(v, tz); };
+
+    var out = buildContracts(readTable_(SHEETS.ORDERS), readTable_(SHEETS.BILLING),
+      readTable_(SHEETS.ZOHO_ACCOUNTS), today, soon, toYmd);
+    replaceDataTab_(SHEETS.CONTRACTS, CONTRACT_HEADER, out);
+
+    var count = {};
+    out.forEach(function (r) { count[r[3]] = (count[r[3]] || 0) + 1; });
+    var parts = Object.keys(CONTRACT_BUCKET).map(function (k) {
+      var b = CONTRACT_BUCKET[k].replace('{n}', soon); return b + ' ' + (count[b] || 0);
+    });
+    var flagged = out.filter(function (r) { return r[15]; }).length;
+    var msg = '契約中 ' + out.length + '社（' + parts.join('、') + '。確認が要る ' + flagged + '社）';
+    log_('契約のまとめ', flagged ? '確認' : 'OK', out.length, msg);
+    return msg;
+  });
+}
+
 // ===== Main.js =====
 /**
  * スプレッドシートを開いたときにメニューを出す。手で動かす入口。
@@ -43,12 +313,38 @@ function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('CSボード')
     .addItem('受注シートを読み取る', 'menuImportOrders')
+    .addItem('請求シートを読み取る', 'menuImportBilling')
+    .addItem('Zoho取引先のCSVを読み取る', 'menuImportZohoAccounts')
+    .addItem('契約をまとめる（満了日）', 'menuBuildContracts')
+    .addSeparator()
+    .addItem('ぜんぶ読み直す', 'menuRunAll')
     .addToUi();
 }
 
 function menuImportOrders() {
   var msg = importOrders();
   SpreadsheetApp.getUi().alert(msg);
+}
+
+function menuImportBilling() {
+  SpreadsheetApp.getUi().alert(importBilling());
+}
+
+function menuImportZohoAccounts() {
+  SpreadsheetApp.getUi().alert(importZohoAccounts());
+}
+
+function menuBuildContracts() {
+  SpreadsheetApp.getUi().alert(buildContractsTab());
+}
+
+/** 受注 → 請求 → Zoho → 契約のまとめ、を順に動かす。 */
+function runAll() {
+  return [importOrders(), importBilling(), importZohoAccounts(), buildContractsTab()];
+}
+
+function menuRunAll() {
+  SpreadsheetApp.getUi().alert(runAll().join('\n'));
 }
 
 // ===== Normalize.js =====
@@ -102,6 +398,17 @@ function nameKey(s) {
     .toLowerCase();
 }
 
+/**
+ * 見出し行から列の位置を探す（0 始まり。なければ -1）。
+ * 既存シートの列は動くことがあるので、位置ではなく見出しの言葉で探す。
+ */
+function findColumn(header, pattern) {
+  for (var i = 0; i < header.length; i++) {
+    if (pattern.test(cleanText(header[i]))) return i;
+  }
+  return -1;
+}
+
 // ===== OrderParse.js =====
 /**
  * 受注シート（orders）の1行を CSボードの形に読み替える（純粋関数）。
@@ -121,18 +428,22 @@ var LEGAL_FORM_RE = /(株式会社|有限会社|合同会社|一般社団法人|
 function parseCompanyCell(raw, findAgency) {
   findAgency = findAgency || function () { return null; };
   var out = { company: '', operator: '', agencyHint: '', subAgency: '',
-              forAgent: false, added: false, selfUse: false, resale: false, notes: [] };
-  var s = cleanText(raw);
+              forAgent: false, added: false, selfUse: false, resale: false, successFee: false, notes: [] };
+  // (株)(有) はかっことして扱わないよう、先に法人格の言葉に戻す
+  var s = cleanText(raw).replace(/\(株\)/g, '株式会社').replace(/\(有\)/g, '有限会社');
 
   if (/\[for ?AG\]|\(for ?AGENT\)|forエージェント/i.test(s)) out.forAgent = true;
   if (/^\[追加\]/.test(s)) out.added = true;
-  s = s.replace(/\[for ?AG\]|\(for ?AGENT\)|^\[追加\]/gi, '').replace(ORDER_MARKS_RE, '').trim();
+  if (/^\[成果報酬\]/.test(s)) out.successFee = true;
+  s = s.replace(/\[for ?AG\]|\(for ?AGENT\)|^\[追加\]|^\[成果報酬\]/gi, '').replace(ORDER_MARKS_RE, '').trim();
 
   // かっこの中身を取り出して意味ごとに振り分ける
   var groups = [];
-  s = s.replace(/\(([^()]*)\)/g, function (_, inner) { groups.push(inner.trim()); return ' '; });
+  var take = function (_, inner) { groups.push(inner.trim()); return ' '; };
+  // 「（無（直販））」のような二重のかっこは内側から順に外す
+  for (var guard = 0; guard < 5 && /\([^()]*\)/.test(s); guard++) s = s.replace(/\(([^()]*)\)/g, take);
   // 閉じかっこが欠けた末尾の「(…」も拾う
-  s = s.replace(/\(([^()]*)$/, function (_, inner) { groups.push(inner.trim()); return ' '; });
+  s = s.replace(/\(([^()]*)$/, take);
 
   groups.forEach(function (g) {
     if (/内部利用/.test(g)) {
@@ -151,6 +462,10 @@ function parseCompanyCell(raw, findAgency) {
         // 「利用企業（代理店/内部利用）」：かっこの外が利用企業、運用は代理店
         out.operator = before;
       }
+    } else if (/^エンド\s*[:：]/.test(g)) {
+      // 「運用会社 内部利用（エンド：利用企業）」
+      out.company = g.replace(/^エンド\s*[:：]\s*/, '').trim();
+      out.operator = 'pending';
     } else if (/^(経由|代理店)\s*[:：]/.test(g)) {
       out.agencyHint = g.replace(/^(経由|代理店)\s*[:：]\s*/, '').trim();
     } else if (/再販/.test(g)) {
@@ -170,7 +485,7 @@ function parseCompanyCell(raw, findAgency) {
   });
 
   // かっこの外の「Ｘ 内部利用：Ｙ」（古い形式）
-  var outside = s.match(/^(.*?)\s*内部利用\s*[:：]\s*(.+)$/);
+  var outside = s.match(/^(.*?)\s*内部利用\s*(?:エンド)?\s*[:：]\s*(.+)$/);
   if (outside) {
     out.operator = firstCompanyToken_(outside[1]);
     out.company = firstCompanyToken_(outside[2]);
@@ -191,7 +506,7 @@ function parseCompanyCell(raw, findAgency) {
 function firstCompanyToken_(s) {
   var t = cleanText(s).replace(/(株式会社)+/g, '株式会社')
     .replace(/^(株式会社|有限会社|合同会社)\s+/, '$1')
-    .split(/[\/／]/)[0].trim();
+    .split(/[\/／※]/)[0].trim();
   if (!t) return '';
   var m = t.match(LEGAL_FORM_RE);
   if (m) {
@@ -211,7 +526,9 @@ function finish_(out) {
   if (out.operator === 'pending') out.operator = '';
   out.company = cleanText(out.company)
     .replace(/(株式会社)+/g, '株式会社')
-    .replace(/^(株式会社|有限会社|合同会社)\s+/, '$1');
+    .replace(/^(株式会社|有限会社|合同会社)\s+/, '$1')
+    .split(/[\/／※]/)[0].replace(/\s*内部利用$/, '').trim();
+  if (!nameKey(out.company)) out.company = ''; // 「株式会社」だけ、などは読めないものとして扱う
   out.operator = cleanText(out.operator);
   return out;
 }
@@ -322,6 +639,140 @@ function importOrders() {
   });
 }
 
+// ===== PeriodParse.js =====
+/**
+ * 契約期間の読み取り（純粋関数）。
+ * 請求シートの会社名欄・Zoho 取引先の「契約内容」に自由に書かれた期間を拾う。要件定義 §19.2。
+ *
+ * 拾える書き方の例：
+ *   2026/12/1～2027/5/31、26/10/8~27/10/2、26/9/29~12/27（終わりの年の省略）、
+ *   2026/11/13〜2026/12/12、26/4/16~27/1/15、2026/09/04～2026/10/3
+ */
+
+var RANGE_SEP_ = '\\s*[～〜~\\-−–]\\s*';
+var DATE_PART_ = '(\\d{2,4}/\\d{1,2}/\\d{1,2}|\\d{1,2}/\\d{1,2})';
+// 始まり ～ (終わりの日付 | Nヶ月 | なし)
+var PERIOD_RE_ = new RegExp('(?<!\\d)(?<!\\d/)' + DATE_PART_ + RANGE_SEP_ +
+  '(?:' + DATE_PART_ + '|(\\d{1,2})\\s*[ヶかカケヵ]月|)', 'g');
+
+/** 'yyyy-mm-dd' にそろえる。 */
+function ymd_(y, m, d) {
+  return y + '-' + ('0' + m).slice(-2) + '-' + ('0' + d).slice(-2);
+}
+
+/**
+ * 1つの日付を読む。年がなければ refYear を使う（refYear もなければ読めない）。
+ * 2桁の年は 2000 年代とみなす。
+ * @return {?{y:number,m:number,d:number,noYear:boolean}}
+ */
+function readDate_(s, refYear) {
+  var p = String(s).split('/').map(Number);
+  var y, m, d, noYear = false;
+  if (p.length === 3) { y = p[0]; m = p[1]; d = p[2]; if (y < 100) y += 2000; }
+  else if (p.length === 2) { y = refYear || 0; m = p[0]; d = p[1]; noYear = true; }
+  else return null;
+  if (!(m >= 1 && m <= 12 && d >= 1 && d <= 31)) return null;
+  if (y && !(y >= 2000 && y < 2100)) return null;
+  return { y: y, m: m, d: d, noYear: noYear };
+}
+
+/** 始まりの日から N か月の最終日（2026/3/9 から3か月 → 2026/6/8）。 */
+function addMonthsEnd_(a, n) {
+  var dt = new Date(Date.UTC(a.y, a.m - 1 + n, a.d - 1));
+  return ymd_(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+}
+
+/**
+ * 文中の期間をすべて拾う。
+ * @param {string} text
+ * @param {number=} refYear 年が1つも書かれていないときに使う年（Zoho の請求開始月など）
+ * @return {Array<{start:string,end:string}>} 'yyyy-mm-dd'。終わりが書かれていなければ end は ''。
+ */
+function findPeriods(text, refYear) {
+  // ①②… は NFKC で数字になり日付とくっつくので、先に空白にする
+  var t = cleanText(String(text == null ? '' : text).replace(/[\u2460-\u2473\u3251-\u325F]/g, ' '));
+  var out = [], m;
+  PERIOD_RE_.lastIndex = 0;
+  while ((m = PERIOD_RE_.exec(t)) !== null) {
+    var a = readDate_(m[1], null);
+    var b = m[2] ? readDate_(m[2], null) : null;
+    if (!a) continue;
+    // 年の補い：片方にだけ年があればそちらから、どちらにもなければ refYear から
+    if (a.noYear) {
+      if (b && !b.noYear) {
+        a.y = (a.m > b.m) ? b.y - 1 : b.y;
+        // 「5/12~27/7/11 14ヶ月」のように後ろに月数があれば、それに合う年を選ぶ
+        var dur = t.slice(PERIOD_RE_.lastIndex).match(/^\s*(\d{1,2})\s*[ヶかカケヵ]月/);
+        if (dur) {
+          var n = Number(dur[1]), best = a.y, bestGap = 99;
+          [b.y, b.y - 1, b.y - 2].forEach(function (y) {
+            var gap = Math.abs((b.y - y) * 12 + (b.m - a.m) - n);
+            if (gap < bestGap) { bestGap = gap; best = y; }
+          });
+          a.y = best;
+        }
+      }
+      else if (refYear) a.y = refYear;
+      else continue;
+    }
+    var start = ymd_(a.y, a.m, a.d), end = '';
+    if (b) {
+      if (b.noYear) b.y = (b.m < a.m || (b.m === a.m && b.d < a.d)) ? a.y + 1 : a.y;
+      end = ymd_(b.y, b.m, b.d);
+      if (end < start) continue;
+    } else if (m[3]) {
+      end = addMonthsEnd_(a, Number(m[3]));
+    } else if (!/[～〜~]\s*$/.test(m[0])) {
+      continue; // 「1/2-3」のような区切りではないハイフン
+    }
+    out.push({ start: start, end: end });
+  }
+  return out;
+}
+
+/** いちばん遅い終わりの日。なければ ''。 */
+function latestEnd(periods) {
+  return periods.reduce(function (acc, p) { return p.end > acc ? p.end : acc; }, '');
+}
+
+/** いちばん早い始まりの日。なければ ''。 */
+function earliestStart(periods) {
+  return periods.reduce(function (acc, p) { return !acc || p.start < acc ? p.start : acc; }, '');
+}
+
+/**
+ * 自動更新の記載。最後に書かれたものを採る（延長のたびに書き足されるため）。
+ * @return {?boolean} あり=true、なし=false、記載なし=null
+ */
+function autoRenewOf(text) {
+  var t = cleanText(text), last = null, m;
+  var re = /自動更新\s*(あり|有り|有|なし|無し|無)/g;
+  while ((m = re.exec(t)) !== null) last = /^(あり|有り|有)$/.test(m[1]);
+  return last;
+}
+
+/**
+ * 単独の日付セルを 'yyyy-mm-dd' にする（請求シートの「契約満了日」など）。
+ * Date でも文字列（2027/3/31、27/3/31、2027-03-31）でも受ける。読めなければ ''。
+ */
+function normalizeDateCell(v, tz) {
+  if (v === '' || v == null) return '';
+  if (Object.prototype.toString.call(v) === '[object Date]') {
+    if (isNaN(v.getTime())) return '';
+    if (typeof Utilities !== 'undefined') return Utilities.formatDate(v, tz || 'Asia/Tokyo', 'yyyy-MM-dd');
+    return ymd_(v.getFullYear(), v.getMonth() + 1, v.getDate());
+  }
+  var s = cleanText(v).replace(/-/g, '/');
+  var d = readDate_(s.split(/\s/)[0], null);
+  return d ? ymd_(d.y, d.m, d.d) : '';
+}
+
+/** 'yyyy-mm-dd' 同士の日数の差（b - a）。 */
+function daysBetween(a, b) {
+  var pa = a.split('-').map(Number), pb = b.split('-').map(Number);
+  return Math.round((Date.UTC(pb[0], pb[1] - 1, pb[2]) - Date.UTC(pa[0], pa[1] - 1, pa[2])) / 86400000);
+}
+
 // ===== Repo.js =====
 /**
  * データの読み書きを1か所にまとめる（§12.2）。
@@ -369,4 +820,101 @@ function withLock_(fn) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(30 * 1000)) throw new Error('ほかの処理が動いているため中止しました');
   try { return fn(); } finally { lock.releaseLock(); }
+}
+
+// ===== Zoho.js =====
+/**
+ * 手順3：Zoho の取引先 CSV を読み、CSボードの「データ_Zoho取引先」に書き出す。
+ * CSV は設定_全般の「Zoho取込フォルダID」のフォルダに置いてもらう（§19.5）。Zoho には書き込まない。
+ * 取り込む列は §19.4 のとおり。氏名・電話などはそもそも取引先の CSV に含めない。
+ */
+
+var ZOHO_ACCOUNT_HEADER = [
+  '取引先番号 (account_no)', 'データID (record_id)', '会社 (company)', '照合キー (company_key)',
+  'RPAステータス (rpa_status)', '代理店番号 (agency_id)', '代理店 (agency)', '経由の記入 (via_raw)',
+  '利用媒体 (media)', '請求開始月 (billing_start)', '始まり (start)', '満了日 (end)',
+  '自動更新 (auto_renew)', '期間の数 (period_count)', '契約内容 (contract_text)', '確認が要る (flags)'
+];
+
+/** 見出しで列を探す。取引先の CSV かどうかの判定にも使う。 */
+function zohoAccountColumns_(header) {
+  var cols = {
+    recordId: findColumn(header, /^データID$/),
+    no: findColumn(header, /^取引先番号$/),
+    name: findColumn(header, /^取引先名$/),
+    status: findColumn(header, /^RPAステータス$/),
+    via: findColumn(header, /^経由$/),
+    contract: findColumn(header, /^契約内容$/),
+    media: findColumn(header, /^利用媒体$/),
+    billingStart: findColumn(header, /^請求開始月$/)
+  };
+  var ok = cols.no >= 0 && cols.name >= 0 && cols.contract >= 0 && cols.status >= 0;
+  return ok ? cols : null;
+}
+
+/** Zoho 取引先の1行を読み替える（純粋関数）。 */
+function zohoAccountRecord(r, cols, find) {
+  var get = function (k) { return cols[k] >= 0 ? r[cols[k]] : ''; };
+  var p = parseCompanyCell(get('name'), find);
+  var viaRaw = cleanText(get('via'));
+  var agency = find(viaRaw) || (p.agencyHint && find(p.agencyHint)) || null;
+  var billingStart = normalizeDateCell(get('billingStart'));
+  var refYear = billingStart ? Number(billingStart.slice(0, 4)) : null;
+  var text = String(get('contract') || '');
+  var periods = findPeriods(text, refYear);
+  var end = latestEnd(periods);
+  var renew = autoRenewOf(text);
+  var status = cleanText(get('status'));
+
+  var flags = [];
+  if (!p.company) flags.push('会社名が読めない');
+  if (viaRaw && !agency) flags.push('代理店が特定できない（記入：' + viaRaw + '）');
+  if (status === '稼働中' && !periods.length) flags.push('契約内容から期間が読めない');
+  else if (status === '稼働中' && !end) flags.push('契約内容に終わりの日がない');
+
+  return [
+    cleanText(get('no')), cleanText(get('recordId')), p.company, nameKey(p.company), status,
+    agency ? agency.id : (viaRaw ? '' : 'DIRECT'), agency ? agency.name : (viaRaw ? '' : '直販'), viaRaw,
+    cleanText(get('media')), billingStart, earliestStart(periods), end,
+    renew === null ? '' : (renew ? 'あり' : 'なし'), periods.length, cleanText(text), flags.join('、')
+  ];
+}
+
+/** フォルダの中で、いちばん新しい取引先の CSV を探す。 */
+function latestZohoAccountCsv_(folderId) {
+  var files = DriveApp.getFolderById(folderId).getFiles();
+  var best = null;
+  while (files.hasNext()) {
+    var f = files.next();
+    var name = f.getName();
+    if (!/\.csv$/i.test(name) && f.getMimeType() !== 'text/csv') continue;
+    if (best && f.getLastUpdated() <= best.updated) continue;
+    var rows = Utilities.parseCsv(f.getBlob().getDataAsString('UTF-8').replace(/^﻿/, ''));
+    var cols = rows.length ? zohoAccountColumns_(rows[0]) : null;
+    if (cols) best = { file: f, rows: rows, cols: cols, updated: f.getLastUpdated() };
+  }
+  return best;
+}
+
+function importZohoAccounts() {
+  return withLock_(function () {
+    var settings = getGeneralSettings();
+    var folderId = requireSetting_(settings, 'Zoho取込フォルダID');
+    var found = latestZohoAccountCsv_(folderId);
+    if (!found) {
+      var none = 'Zoho取込フォルダに取引先の CSV がありません（見出しに「取引先番号」「契約内容」がある CSV を置いてください）';
+      log_('Zoho取引先の読み取り', '確認', 0, none);
+      return none;
+    }
+    var agencies = getAgencyIndex();
+    var find = function (t) { return lookupAgency(agencies, t); };
+    var out = found.rows.slice(1).filter(function (r) { return r.join('').trim(); })
+      .map(function (r) { return zohoAccountRecord(r, found.cols, find); });
+
+    replaceDataTab_(SHEETS.ZOHO_ACCOUNTS, ZOHO_ACCOUNT_HEADER, out);
+    var flagged = out.filter(function (r) { return r[15]; }).length;
+    var msg = 'Zoho取引先 ' + out.length + '件を読み取り（' + found.file.getName() + '、確認が要る ' + flagged + '件）';
+    log_('Zoho取引先の読み取り', flagged ? '確認' : 'OK', out.length, msg);
+    return msg;
+  });
 }

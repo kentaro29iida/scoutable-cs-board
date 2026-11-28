@@ -7,7 +7,10 @@ var SHEETS = {
   MEMBERS: '設定_メンバー',
   AGENCIES: '設定_代理店',
   LOG: '処理ログ',
-  ORDERS: 'データ_受注'
+  ORDERS: 'データ_受注',
+  BILLING: 'データ_請求',
+  ZOHO_ACCOUNTS: 'データ_Zoho取引先',
+  CONTRACTS: 'データ_契約'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */

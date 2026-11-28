@@ -16,18 +16,22 @@ var LEGAL_FORM_RE = /(株式会社|有限会社|合同会社|一般社団法人|
 function parseCompanyCell(raw, findAgency) {
   findAgency = findAgency || function () { return null; };
   var out = { company: '', operator: '', agencyHint: '', subAgency: '',
-              forAgent: false, added: false, selfUse: false, resale: false, notes: [] };
-  var s = cleanText(raw);
+              forAgent: false, added: false, selfUse: false, resale: false, successFee: false, notes: [] };
+  // (株)(有) はかっことして扱わないよう、先に法人格の言葉に戻す
+  var s = cleanText(raw).replace(/\(株\)/g, '株式会社').replace(/\(有\)/g, '有限会社');
 
   if (/\[for ?AG\]|\(for ?AGENT\)|forエージェント/i.test(s)) out.forAgent = true;
   if (/^\[追加\]/.test(s)) out.added = true;
-  s = s.replace(/\[for ?AG\]|\(for ?AGENT\)|^\[追加\]/gi, '').replace(ORDER_MARKS_RE, '').trim();
+  if (/^\[成果報酬\]/.test(s)) out.successFee = true;
+  s = s.replace(/\[for ?AG\]|\(for ?AGENT\)|^\[追加\]|^\[成果報酬\]/gi, '').replace(ORDER_MARKS_RE, '').trim();
 
   // かっこの中身を取り出して意味ごとに振り分ける
   var groups = [];
-  s = s.replace(/\(([^()]*)\)/g, function (_, inner) { groups.push(inner.trim()); return ' '; });
+  var take = function (_, inner) { groups.push(inner.trim()); return ' '; };
+  // 「（無（直販））」のような二重のかっこは内側から順に外す
+  for (var guard = 0; guard < 5 && /\([^()]*\)/.test(s); guard++) s = s.replace(/\(([^()]*)\)/g, take);
   // 閉じかっこが欠けた末尾の「(…」も拾う
-  s = s.replace(/\(([^()]*)$/, function (_, inner) { groups.push(inner.trim()); return ' '; });
+  s = s.replace(/\(([^()]*)$/, take);
 
   groups.forEach(function (g) {
     if (/内部利用/.test(g)) {
@@ -46,6 +50,10 @@ function parseCompanyCell(raw, findAgency) {
         // 「利用企業（代理店/内部利用）」：かっこの外が利用企業、運用は代理店
         out.operator = before;
       }
+    } else if (/^エンド\s*[:：]/.test(g)) {
+      // 「運用会社 内部利用（エンド：利用企業）」
+      out.company = g.replace(/^エンド\s*[:：]\s*/, '').trim();
+      out.operator = 'pending';
     } else if (/^(経由|代理店)\s*[:：]/.test(g)) {
       out.agencyHint = g.replace(/^(経由|代理店)\s*[:：]\s*/, '').trim();
     } else if (/再販/.test(g)) {
@@ -65,7 +73,7 @@ function parseCompanyCell(raw, findAgency) {
   });
 
   // かっこの外の「Ｘ 内部利用：Ｙ」（古い形式）
-  var outside = s.match(/^(.*?)\s*内部利用\s*[:：]\s*(.+)$/);
+  var outside = s.match(/^(.*?)\s*内部利用\s*(?:エンド)?\s*[:：]\s*(.+)$/);
   if (outside) {
     out.operator = firstCompanyToken_(outside[1]);
     out.company = firstCompanyToken_(outside[2]);
@@ -86,7 +94,7 @@ function parseCompanyCell(raw, findAgency) {
 function firstCompanyToken_(s) {
   var t = cleanText(s).replace(/(株式会社)+/g, '株式会社')
     .replace(/^(株式会社|有限会社|合同会社)\s+/, '$1')
-    .split(/[\/／]/)[0].trim();
+    .split(/[\/／※]/)[0].trim();
   if (!t) return '';
   var m = t.match(LEGAL_FORM_RE);
   if (m) {
@@ -106,7 +114,9 @@ function finish_(out) {
   if (out.operator === 'pending') out.operator = '';
   out.company = cleanText(out.company)
     .replace(/(株式会社)+/g, '株式会社')
-    .replace(/^(株式会社|有限会社|合同会社)\s+/, '$1');
+    .replace(/^(株式会社|有限会社|合同会社)\s+/, '$1')
+    .split(/[\/／※]/)[0].replace(/\s*内部利用$/, '').trim();
+  if (!nameKey(out.company)) out.company = ''; // 「株式会社」だけ、などは読めないものとして扱う
   out.operator = cleanText(out.operator);
   return out;
 }

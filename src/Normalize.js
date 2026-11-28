@@ -47,3 +47,14 @@ function nameKey(s) {
     .replace(/[\s・.,、。'"「」『』]/g, '')
     .toLowerCase();
 }
+
+/**
+ * 見出し行から列の位置を探す（0 始まり。なければ -1）。
+ * 既存シートの列は動くことがあるので、位置ではなく見出しの言葉で探す。
+ */
+function findColumn(header, pattern) {
+  for (var i = 0; i < header.length; i++) {
+    if (pattern.test(cleanText(header[i]))) return i;
+  }
+  return -1;
+}
