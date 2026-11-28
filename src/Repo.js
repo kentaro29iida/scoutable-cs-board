@@ -17,6 +17,11 @@ function readTable_(sheetName) {
     .filter(function (r) { return String(r[0]).trim() !== ''; });
 }
 
+/** CSボードにそのタブがあるか。 */
+function hasTab_(sheetName) {
+  return !!board_().getSheetByName(sheetName);
+}
+
 /** 既存シートを読み取り専用で読む（書き込み用の関数は用意しない）。 */
 function readExternalRange_(spreadsheetId, a1) {
   return SpreadsheetApp.openById(spreadsheetId).getRange(a1).getValues();

@@ -69,3 +69,9 @@ test('Zoho は稼働中なのに請求シートに契約中の印がない', () 
   assert.match(by.w.flags, /請求シートに契約中の印がない/);
   assert.match(by.x.flags, /請求シートにない/);
 });
+
+test('Zoho がまだ読めていなければ「Zoho に取引先がない」は出さない', () => {
+  const out = build([], [B({ company_key: 'y', company: 'Y社', active_mark: '✔', billing_id: 'B-00005', end: '2027-01-31' })], []);
+  assert.strictEqual(out.length, 1);
+  assert.doesNotMatch(C(out[0]).flags, /Zoho/);
+});

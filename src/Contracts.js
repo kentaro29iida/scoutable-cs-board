@@ -43,6 +43,7 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
   var B = function (k) { return colOf_(BILLING_HEADER, k); };
   var Z = function (k) { return colOf_(ZOHO_ACCOUNT_HEADER, k); };
   var by = {}, pendingMarks = {};
+  var hasZoho = zoho.length > 0; // Zoho の CSV がまだ読めていなければ、Zoho がらみの確認は出さない
   var get = function (key, name) {
     if (!by[key]) {
       by[key] = { key: key, name: name, agency: '', orderEnd: '', lastOrder: '', orderRenew: null,
@@ -133,7 +134,7 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
     if (c.zohoStatus === '稼働中' && !c.billingActive) {
       flags.push(marks.length ? 'Zoho は稼働中なのに請求シートに契約中の印がない' : 'Zoho は稼働中なのに請求シートにない');
     }
-    if (!c.zohoStatus) flags.push('Zoho に取引先がない');
+    if (hasZoho && !c.zohoStatus) flags.push('Zoho に取引先がない');
 
     out.push([
       key, c.name, c.agency, bucket, end, days, renew, c.orderEnd, c.lastOrder,
@@ -153,8 +154,9 @@ function buildContractsTab() {
     var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
     var toYmd = function (v) { return normalizeDateCell(v, tz); };
 
-    var out = buildContracts(readTable_(SHEETS.ORDERS), readTable_(SHEETS.BILLING),
-      readTable_(SHEETS.ZOHO_ACCOUNTS), today, soon, toYmd);
+    var read = function (name) { return hasTab_(name) ? readTable_(name) : []; };
+    var zoho = read(SHEETS.ZOHO_ACCOUNTS);
+    var out = buildContracts(read(SHEETS.ORDERS), read(SHEETS.BILLING), zoho, today, soon, toYmd);
     replaceDataTab_(SHEETS.CONTRACTS, CONTRACT_HEADER, out);
 
     var count = {};
@@ -163,7 +165,8 @@ function buildContractsTab() {
       var b = CONTRACT_BUCKET[k].replace('{n}', soon); return b + ' ' + (count[b] || 0);
     });
     var flagged = out.filter(function (r) { return r[15]; }).length;
-    var msg = '契約中 ' + out.length + '社（' + parts.join('、') + '。確認が要る ' + flagged + '社）';
+    var msg = '契約中 ' + out.length + '社（' + parts.join('、') + '。確認が要る ' + flagged + '社）' +
+      (zoho.length ? '' : '。Zoho の CSV がまだないので、受注と請求だけでまとめた');
     log_('契約のまとめ', flagged ? '確認' : 'OK', out.length, msg);
     return msg;
   });
