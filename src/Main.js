@@ -1,6 +1,20 @@
 /**
- * スプレッドシートを開いたときにメニューを出す。手で動かす入口。
+ * スプレッドシートのメニューと、手で動かす入口。
+ * Apps Script のエディタで「実行」するときは、関数の選択欄で runAll を選ぶ（いちばん上にある）。
+ * menu〜 の関数はスプレッドシートのメニューから動かす（エディタからはアラートが出せず失敗する）。
  */
+
+/** 受注 → 請求 → Zoho → 契約のまとめ、を順に動かす。途中で失敗しても残りは続ける。 */
+function runAll() {
+  return [
+    runStep_('受注シートの読み取り', importOrders),
+    runStep_('請求シートの読み取り', importBilling),
+    runStep_('Zoho取引先の読み取り', importZohoAccounts),
+    runStep_('契約のまとめ', buildContractsTab)
+  ].map(function (r) { console.log(r.message); return r.message; });
+}
+
+/** スプレッドシートを開いたときにメニューを出す。 */
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('CSボード')
@@ -42,16 +56,6 @@ function runStep_(job, fn) {
     try { log_(job, '失敗', 0, msg); } catch (ignore) { /* 処理ログに書けなくてもアラートは出す */ }
     return { ok: false, message: msg };
   }
-}
-
-/** 受注 → 請求 → Zoho → 契約のまとめ、を順に動かす。途中で失敗しても残りは続ける。 */
-function runAll() {
-  return [
-    runStep_('受注シートの読み取り', importOrders),
-    runStep_('請求シートの読み取り', importBilling),
-    runStep_('Zoho取引先の読み取り', importZohoAccounts),
-    runStep_('契約のまとめ', buildContractsTab)
-  ].map(function (r) { return r.message; });
 }
 
 function menuRunAll() {
