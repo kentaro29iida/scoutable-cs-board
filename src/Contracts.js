@@ -8,8 +8,17 @@ var CONTRACT_HEADER = [
   '照合キー (company_key)', '会社 (company)', '代理店 (agency)', '区分 (bucket)', '満了日 (end)',
   '残り日数 (days_left)', '自動更新 (auto_renew)', '受注の満了日 (order_end)', '最後の受注日 (last_order)',
   '請求の満了日 (billing_end)', '請求ID (billing_ids)', 'Zohoの状態 (zoho_status)', 'Zohoの満了日 (zoho_end)',
-  '取引先番号 (account_no)', 'どこで契約中か (sources)', '確認が要る (flags)'
+  '取引先番号 (account_no)', 'どこで契約中か (sources)', '確認が要る (flags)',
+  '段階 (stage)', '次の開始日 (next_start)', '段階の根拠 (stage_reason)'
 ];
+
+/** 契約中の画面の列（§20.5）。稼働中のうち「対応中」と「終了予定」はメールの取り込み（手順5〜）で分ける。 */
+var CONTRACT_STAGE = {
+  PREPARING: '開始準備',
+  ACTIVE: '稼働中',
+  EXPIRING: '満了まで{n}日以内',
+  CHECK: '契約の状態を確認'
+};
 
 var CONTRACT_BUCKET = {
   SOON: '満了まで{n}日以内', // {n} は設定_全般の「満了が近いとみなす日数」
@@ -46,7 +55,7 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
   var hasZoho = zoho.length > 0; // Zoho の CSV がまだ読めていなければ、Zoho がらみの確認は出さない
   var get = function (key, name) {
     if (!by[key]) {
-      by[key] = { key: key, name: name, agency: '', orderEnd: '', lastOrder: '', orderRenew: null,
+      by[key] = { key: key, name: name, agency: '', orderEnd: '', lastOrder: '', orderRenew: null, nextStart: '', nextStartKind: '',
                   billingEnd: '', billingStart: '', billingIds: [], billingActive: false, billingMarks: [],
                   zohoStatus: '', zohoEnd: '', zohoRenew: '', accountNo: [] };
     }
@@ -65,6 +74,8 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
       c.orderRenew = ar === 'TRUE' ? true : (ar === 'FALSE' ? false : c.orderRenew);
     }
     c.orderEnd = maxStr_(c.orderEnd, toYmd(r[O('end')]));
+    var st = toYmd(r[O('start')]);
+    if (st && st >= today && (!c.nextStart || st < c.nextStart)) { c.nextStart = st; c.nextStartKind = r[O('kind')]; }
   });
 
   billing.forEach(function (r) {
@@ -136,10 +147,21 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
     }
     if (hasZoho && !c.zohoStatus) flags.push('Zoho に取引先がない');
 
+    var stage, stageWhy;
+    if (c.nextStart) {
+      stage = CONTRACT_STAGE.PREPARING; stageWhy = c.nextStartKind + 'の開始 ' + c.nextStart + '（受注シート）';
+    } else if (bucket === CONTRACT_BUCKET.SOON.replace('{n}', soonDays)) {
+      stage = CONTRACT_STAGE.EXPIRING.replace('{n}', soonDays); stageWhy = '満了 ' + end;
+    } else if (bucket === CONTRACT_BUCKET.EXPIRED || bucket === CONTRACT_BUCKET.UNKNOWN) {
+      stage = CONTRACT_STAGE.CHECK; stageWhy = bucket;
+    } else {
+      stage = CONTRACT_STAGE.ACTIVE; stageWhy = end ? '満了 ' + end : '';
+    }
+
     out.push([
       key, c.name, c.agency, bucket, end, days, renew, c.orderEnd, c.lastOrder,
       c.billingEnd, c.billingIds.join('、'), c.zohoStatus, c.zohoEnd, c.accountNo.join('、'),
-      sources.join('・'), flags.join('、')
+      sources.join('・'), flags.join('、'), stage, c.nextStart, stageWhy
     ]);
   });
   out.sort(function (a, b) { return String(a[4] || '9999').localeCompare(String(b[4] || '9999')); });
@@ -165,8 +187,11 @@ function buildContractsTab() {
       var b = CONTRACT_BUCKET[k].replace('{n}', soon); return b + ' ' + (count[b] || 0);
     });
     var flagged = out.filter(function (r) { return r[15]; }).length;
+    var stages = {};
+    out.forEach(function (r) { stages[r[16]] = (stages[r[16]] || 0) + 1; });
     var msg = '契約中 ' + out.length + '社（' + parts.join('、') + '。確認が要る ' + flagged + '社）' +
-      (zoho.length ? '' : '。Zoho の CSV がまだないので、受注と請求だけでまとめた');
+      (zoho.length ? '' : '。Zoho の CSV がまだないので、受注と請求だけでまとめた') +
+      '。段階：' + Object.keys(stages).map(function (k) { return k + ' ' + stages[k]; }).join('、');
     log_('契約のまとめ', flagged ? '確認' : 'OK', out.length, msg);
     return msg;
   });

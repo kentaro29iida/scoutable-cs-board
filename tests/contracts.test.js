@@ -75,3 +75,19 @@ test('Zoho がまだ読めていなければ「Zoho に取引先がない」は�
   assert.strictEqual(out.length, 1);
   assert.doesNotMatch(C(out[0]).flags, /Zoho/);
 });
+
+test('段階：開始前の受注は開始準備、30日以内は満了、期限切れは確認', () => {
+  const out = build(
+    [O({ company_key: 'p', company: 'P社', kind: '本契約', order_date: '2026/11/20', start: '2026/12/01', end: '2027/05/31' })],
+    [],
+    [Z({ company_key: 'q', company: 'Q社', rpa_status: '稼働中', end: '2026-12-15' }),
+     Z({ company_key: 'r', company: 'R社', rpa_status: '稼働中', end: '2026-10-31', auto_renew: 'なし' }),
+     Z({ company_key: 's', company: 'S社', rpa_status: '稼働中', end: '2027-06-30' })]
+  );
+  const by = Object.fromEntries(out.map((r) => [r[0], C(r)]));
+  assert.strictEqual(by.p.stage, '開始準備');
+  assert.strictEqual(by.p.next_start, '2026-12-01');
+  assert.strictEqual(by.q.stage, '満了まで30日以内');
+  assert.strictEqual(by.r.stage, '契約の状態を確認');
+  assert.strictEqual(by.s.stage, '稼働中');
+});

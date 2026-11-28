@@ -6,13 +6,15 @@
  * menu〜 の関数はスプレッドシートのメニューから動かす（エディタからはアラートが出せず失敗する）。
  */
 
-/** 受注 → 請求 → Zoho → 契約のまとめ、を順に動かす。途中で失敗しても残りは続ける。 */
+/** 受注 → 請求 → Zoho（取引先・商談）→ 契約のまとめ → ヨミ、を順に動かす。途中で失敗しても残りは続ける。 */
 function runAll() {
   return [
     runStep_('受注シートの読み取り', importOrders),
     runStep_('請求シートの読み取り', importBilling),
     runStep_('Zoho取引先の読み取り', importZohoAccounts),
-    runStep_('契約のまとめ', buildContractsTab)
+    runStep_('Zoho商談の読み取り', importZohoDeals),
+    runStep_('契約のまとめ', buildContractsTab),
+    runStep_('ヨミの判定', buildYomiTab)
   ].map(function (r) { console.log(r.message); return r.message; });
 }
 
@@ -23,7 +25,9 @@ function onOpen() {
     .addItem('受注シートを読み取る', 'menuImportOrders')
     .addItem('請求シートを読み取る', 'menuImportBilling')
     .addItem('Zoho取引先のCSVを読み取る', 'menuImportZohoAccounts')
-    .addItem('契約をまとめる（満了日）', 'menuBuildContracts')
+    .addItem('Zoho商談のCSVを読み取る', 'menuImportZohoDeals')
+    .addItem('契約をまとめる（満了日・段階）', 'menuBuildContracts')
+    .addItem('ヨミを判定する', 'menuBuildYomi')
     .addSeparator()
     .addItem('ぜんぶ読み直す', 'menuRunAll')
     .addToUi();
@@ -62,6 +66,14 @@ function runStep_(job, fn) {
 
 function menuRunAll() {
   SpreadsheetApp.getUi().alert(runAll().join('\n'));
+}
+
+function menuImportZohoDeals() {
+  SpreadsheetApp.getUi().alert(runStep_('Zoho商談の読み取り', importZohoDeals).message);
+}
+
+function menuBuildYomi() {
+  SpreadsheetApp.getUi().alert(runStep_('ヨミの判定', buildYomiTab).message);
 }
 
 // ===== Billing.js =====
@@ -172,7 +184,9 @@ var SHEETS = {
   ORDERS: 'データ_受注',
   BILLING: 'データ_請求',
   ZOHO_ACCOUNTS: 'データ_Zoho取引先',
-  CONTRACTS: 'データ_契約'
+  CONTRACTS: 'データ_契約',
+  ZOHO_DEALS: 'データ_Zoho商談',
+  YOMI: 'データ_ヨミ'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */
@@ -209,8 +223,17 @@ var CONTRACT_HEADER = [
   '照合キー (company_key)', '会社 (company)', '代理店 (agency)', '区分 (bucket)', '満了日 (end)',
   '残り日数 (days_left)', '自動更新 (auto_renew)', '受注の満了日 (order_end)', '最後の受注日 (last_order)',
   '請求の満了日 (billing_end)', '請求ID (billing_ids)', 'Zohoの状態 (zoho_status)', 'Zohoの満了日 (zoho_end)',
-  '取引先番号 (account_no)', 'どこで契約中か (sources)', '確認が要る (flags)'
+  '取引先番号 (account_no)', 'どこで契約中か (sources)', '確認が要る (flags)',
+  '段階 (stage)', '次の開始日 (next_start)', '段階の根拠 (stage_reason)'
 ];
+
+/** 契約中の画面の列（§20.5）。稼働中のうち「対応中」と「終了予定」はメールの取り込み（手順5〜）で分ける。 */
+var CONTRACT_STAGE = {
+  PREPARING: '開始準備',
+  ACTIVE: '稼働中',
+  EXPIRING: '満了まで{n}日以内',
+  CHECK: '契約の状態を確認'
+};
 
 var CONTRACT_BUCKET = {
   SOON: '満了まで{n}日以内', // {n} は設定_全般の「満了が近いとみなす日数」
@@ -247,7 +270,7 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
   var hasZoho = zoho.length > 0; // Zoho の CSV がまだ読めていなければ、Zoho がらみの確認は出さない
   var get = function (key, name) {
     if (!by[key]) {
-      by[key] = { key: key, name: name, agency: '', orderEnd: '', lastOrder: '', orderRenew: null,
+      by[key] = { key: key, name: name, agency: '', orderEnd: '', lastOrder: '', orderRenew: null, nextStart: '', nextStartKind: '',
                   billingEnd: '', billingStart: '', billingIds: [], billingActive: false, billingMarks: [],
                   zohoStatus: '', zohoEnd: '', zohoRenew: '', accountNo: [] };
     }
@@ -266,6 +289,8 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
       c.orderRenew = ar === 'TRUE' ? true : (ar === 'FALSE' ? false : c.orderRenew);
     }
     c.orderEnd = maxStr_(c.orderEnd, toYmd(r[O('end')]));
+    var st = toYmd(r[O('start')]);
+    if (st && st >= today && (!c.nextStart || st < c.nextStart)) { c.nextStart = st; c.nextStartKind = r[O('kind')]; }
   });
 
   billing.forEach(function (r) {
@@ -337,10 +362,21 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
     }
     if (hasZoho && !c.zohoStatus) flags.push('Zoho に取引先がない');
 
+    var stage, stageWhy;
+    if (c.nextStart) {
+      stage = CONTRACT_STAGE.PREPARING; stageWhy = c.nextStartKind + 'の開始 ' + c.nextStart + '（受注シート）';
+    } else if (bucket === CONTRACT_BUCKET.SOON.replace('{n}', soonDays)) {
+      stage = CONTRACT_STAGE.EXPIRING.replace('{n}', soonDays); stageWhy = '満了 ' + end;
+    } else if (bucket === CONTRACT_BUCKET.EXPIRED || bucket === CONTRACT_BUCKET.UNKNOWN) {
+      stage = CONTRACT_STAGE.CHECK; stageWhy = bucket;
+    } else {
+      stage = CONTRACT_STAGE.ACTIVE; stageWhy = end ? '満了 ' + end : '';
+    }
+
     out.push([
       key, c.name, c.agency, bucket, end, days, renew, c.orderEnd, c.lastOrder,
       c.billingEnd, c.billingIds.join('、'), c.zohoStatus, c.zohoEnd, c.accountNo.join('、'),
-      sources.join('・'), flags.join('、')
+      sources.join('・'), flags.join('、'), stage, c.nextStart, stageWhy
     ]);
   });
   out.sort(function (a, b) { return String(a[4] || '9999').localeCompare(String(b[4] || '9999')); });
@@ -366,8 +402,11 @@ function buildContractsTab() {
       var b = CONTRACT_BUCKET[k].replace('{n}', soon); return b + ' ' + (count[b] || 0);
     });
     var flagged = out.filter(function (r) { return r[15]; }).length;
+    var stages = {};
+    out.forEach(function (r) { stages[r[16]] = (stages[r[16]] || 0) + 1; });
     var msg = '契約中 ' + out.length + '社（' + parts.join('、') + '。確認が要る ' + flagged + '社）' +
-      (zoho.length ? '' : '。Zoho の CSV がまだないので、受注と請求だけでまとめた');
+      (zoho.length ? '' : '。Zoho の CSV がまだないので、受注と請求だけでまとめた') +
+      '。段階：' + Object.keys(stages).map(function (k) { return k + ' ' + stages[k]; }).join('、');
     log_('契約のまとめ', flagged ? '確認' : 'OK', out.length, msg);
     return msg;
   });
@@ -682,7 +721,7 @@ var PERIOD_RE_ = new RegExp('(?<!\\d)(?<!\\d/)' + DATE_PART_ + RANGE_SEP_ +
   '(?:' + DATE_PART_ + '|(\\d{1,2})\\s*[ヶかカケヵ]月|)', 'g');
 
 /** 'yyyy-mm-dd' にそろえる。 */
-function ymd_(y, m, d) {
+function formatYmd(y, m, d) {
   return y + '-' + ('0' + m).slice(-2) + '-' + ('0' + d).slice(-2);
 }
 
@@ -705,7 +744,7 @@ function readDate_(s, refYear) {
 /** 始まりの日から N か月の最終日（2026/3/9 から3か月 → 2026/6/8）。 */
 function addMonthsEnd_(a, n) {
   var dt = new Date(Date.UTC(a.y, a.m - 1 + n, a.d - 1));
-  return ymd_(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+  return formatYmd(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
 }
 
 /**
@@ -741,10 +780,10 @@ function findPeriods(text, refYear) {
       else if (refYear) a.y = refYear;
       else continue;
     }
-    var start = ymd_(a.y, a.m, a.d), end = '';
+    var start = formatYmd(a.y, a.m, a.d), end = '';
     if (b) {
       if (b.noYear) b.y = (b.m < a.m || (b.m === a.m && b.d < a.d)) ? a.y + 1 : a.y;
-      end = ymd_(b.y, b.m, b.d);
+      end = formatYmd(b.y, b.m, b.d);
       if (end < start) continue;
     } else if (m[3]) {
       end = addMonthsEnd_(a, Number(m[3]));
@@ -786,11 +825,11 @@ function normalizeDateCell(v, tz) {
   if (Object.prototype.toString.call(v) === '[object Date]') {
     if (isNaN(v.getTime())) return '';
     if (typeof Utilities !== 'undefined') return Utilities.formatDate(v, tz || 'Asia/Tokyo', 'yyyy-MM-dd');
-    return ymd_(v.getFullYear(), v.getMonth() + 1, v.getDate());
+    return formatYmd(v.getFullYear(), v.getMonth() + 1, v.getDate());
   }
   var s = cleanText(v).replace(/-/g, '/');
   var d = readDate_(s.split(/\s/)[0], null);
-  return d ? ymd_(d.y, d.m, d.d) : '';
+  return d ? formatYmd(d.y, d.m, d.d) : '';
 }
 
 /** 'yyyy-mm-dd' 同士の日数の差（b - a）。 */
@@ -853,6 +892,291 @@ function withLock_(fn) {
   try { return fn(); } finally { lock.releaseLock(); }
 }
 
+// ===== ScheduleParse.js =====
+/**
+ * トライアルの日程の読み取り（純粋関数）。要件定義 §19.4・§20.4。
+ * Zoho 商談の「次のステップ」・商談名、受注シートの「トライアルの情報」から、日付だけを抜き出す。
+ * 本文そのものは CSボードに残さない（§19.4：次のステップは原則取り込まない）。
+ *
+ * 拾う書き方の例：
+ *   TR11/6～11/12、11/26～12/2、トライアル・09月17日（木）～10月16日（金）、Tr7/6-7/12
+ *   オンボ11/5、10/14トライアルオンボ、1/7オンボ、※1/7：オンボーディング予定
+ *   8/16トライアル終了、前回連絡11/27、1/8~利用開始、開始希望日：2026/11/05、12/4（金）～
+ */
+
+var SCHED_DATE_ = '((?:\\d{2,4}/)?\\d{1,2}/\\d{1,2})';
+
+/** 年のない日付は、基準日にいちばん近い年にする（90日より先は選びにくくする）。年つきはそのまま。 */
+function resolveNear_(s, refYmd) {
+  var p = s.split('/').map(Number);
+  if (p.length === 3) {
+    var y = p[0] < 100 ? p[0] + 2000 : p[0];
+    return validYmd_(y, p[1], p[2]);
+  }
+  var ry = Number(refYmd.slice(0, 4)), best = '', bestGap = Infinity;
+  [ry - 1, ry, ry + 1].forEach(function (y) {
+    var c = validYmd_(y, p[0], p[1]);
+    if (!c) return;
+    // 商談のメモは過去の出来事が多いので、90日より先の候補は選びにくくする
+    var diff = daysBetween(refYmd, c);
+    var gap = diff > 90 ? diff * 3 : Math.abs(diff);
+    if (gap < bestGap) { bestGap = gap; best = c; }
+  });
+  return best;
+}
+
+function validYmd_(y, m, d) {
+  if (!(m >= 1 && m <= 12 && d >= 1 && d <= 31 && y >= 2000 && y < 2100)) return '';
+  return formatYmd(y, m, d);
+}
+
+/** 終わりの日を始まりより後になるように合わせる（年をまたぐ 12/28～1/3 など）。 */
+function after_(endS, startYmd) {
+  var p = endS.split('/').map(Number);
+  if (p.length === 3) return resolveNear_(endS, startYmd);
+  var y = Number(startYmd.slice(0, 4));
+  var e = validYmd_(y, p[0], p[1]);
+  if (e && e < startYmd) e = validYmd_(y + 1, p[0], p[1]);
+  return e;
+}
+
+/** 比べやすい形にそろえる（全角・丸数字・「9月17日」・曜日のかっこ）。 */
+function normalizeScheduleText_(text) {
+  return cleanText(String(text == null ? '' : text).replace(/[①-⑳㉑-㉟]/g, ' '))
+    .replace(/(\d{1,2})\s*月\s*(\d{1,2})\s*日/g, '$1/$2')
+    .replace(/\(\s*[月火水木金土日](?:曜日?)?\s*\)/g, '');
+}
+
+function lastMatch_(t, re) {
+  var m, last = null;
+  re.lastIndex = 0;
+  while ((m = re.exec(t)) !== null) last = m;
+  return last;
+}
+
+/**
+ * 日程を抜き出す。
+ * @param {string} text 次のステップ・商談名・トライアルの情報など
+ * @param {string} refYmd 年を補うときの基準日（商談の更新日や受注日）
+ * @return {{trialStart:string, trialEnd:string, onbo:string, lastContact:string}}
+ */
+function extractSchedule(text, refYmd) {
+  var t = normalizeScheduleText_(text);
+  var out = { trialStart: '', trialEnd: '', onbo: '', lastContact: '' };
+  if (!t || !refYmd) return out;
+  var m;
+
+  // 前回連絡（先に取り出して、ほかの日付と取り違えないよう消す）
+  m = lastMatch_(t, new RegExp('前回連絡\\s*[:：]?\\s*' + SCHED_DATE_, 'g'));
+  if (m) out.lastContact = resolveNear_(m[1], refYmd);
+  t = t.replace(new RegExp('前回連絡\\s*[:：]?\\s*' + SCHED_DATE_, 'g'), ' ');
+
+  // オンボ
+  m = lastMatch_(t, new RegExp('(?:' + SCHED_DATE_ + '\\s*[:：]?\\s*(?:トライアル)?\\s*オンボ|オンボ(?:ーディング)?(?:予定|日)?\\s*[:：]?\\s*' + SCHED_DATE_ + ')', 'g'));
+  if (m) out.onbo = resolveNear_(m[1] || m[2], refYmd);
+  t = t.replace(new RegExp(SCHED_DATE_ + '\\s*[:：]?\\s*(?:トライアル)?\\s*オンボ(?:ーディング)?(?:予定)?|オンボ(?:ーディング)?(?:予定|日)?\\s*[:：]?\\s*' + SCHED_DATE_, 'g'), ' ');
+
+  // 期間（最後に書かれたものを今のトライアルとみなす）
+  m = lastMatch_(t, new RegExp('(?<![\\d/])' + SCHED_DATE_ + '\\s*(?:[～〜~\\-−–]|から)\\s*' + SCHED_DATE_ + '(?![\\d/])', 'g'));
+  if (m) {
+    var s = resolveNear_(m[1], refYmd);
+    var e = s ? after_(m[2], s) : '';
+    if (s && e && daysBetween(s, e) <= 62) { out.trialStart = s; out.trialEnd = e; }
+  }
+
+  // 「8/16トライアル終了」
+  if (!out.trialEnd) {
+    m = lastMatch_(t, new RegExp(SCHED_DATE_ + '\\s*(?:に)?\\s*(?:トライアル|TR)\\s*終了', 'gi'));
+    if (m) out.trialEnd = resolveNear_(m[1], refYmd);
+  }
+
+  // 始まりだけ（「1/8~利用開始」「開始希望日：2026/11/05」「TR12/2から」「12/4～」）
+  if (!out.trialStart) {
+    m = t.match(new RegExp('(?:開始希望日|利用開始希望日|開始日|開始希望)\\s*[:：]?\\s*' + SCHED_DATE_)) ||
+        t.match(new RegExp(SCHED_DATE_ + '\\s*[～〜~]?\\s*(?:から)?\\s*(?:の)?\\s*(?:利用)?開始')) ||
+        t.match(new RegExp('(?:TR|トライアル)\\s*' + SCHED_DATE_ + '\\s*(?:から|[～〜~])', 'i')) ||
+        t.match(new RegExp('(?<![\\d/])' + SCHED_DATE_ + '\\s*[～〜~](?!\\s*\\d)'));
+    if (m) out.trialStart = resolveNear_(m[1], refYmd);
+  }
+  return out;
+}
+
+// ===== Yomi.js =====
+/**
+ * 手順4：ヨミ（トライアルのお客様）の段階を判定し、CSボードの「データ_ヨミ」に書き出す（§20.4）。
+ * 材料は受注シート（トライアルの受注・本契約の受注・トライアルの情報）と Zoho 商談（ステージ・日程）。
+ * メールと決定報告Chat からの補正は手順5以降で足す。判定の根拠は全件に残す。
+ */
+
+var YOMI_STAGE = {
+  APPLIED: '申込受付',
+  ONBO_PLAN: 'オンボ調整中',
+  ONBO_DONE: 'オンボ実施中',
+  TRIAL: '稼働中（トライアル）',
+  DECIDING: '本契約判断中'
+};
+
+var YOMI_HEADER = [
+  '照合キー (company_key)', '会社 (company)', '代理店 (agency)', '媒体 (media)', '段階 (stage)',
+  '止まっている (stuck)', '受注日 (order_date)', 'トライアル開始 (trial_start)', 'トライアル終了 (trial_end)',
+  'オンボ日 (onbo)', '前回連絡 (last_contact)', '最後の動き (last_event)', 'Zohoのステージ (zoho_stage)',
+  'Zohoの更新日 (zoho_updated)', '判定の根拠 (reason)', '受注シートの行 (order_row)'
+];
+
+/** 失注・正式受注などで、ヨミから外れる Zoho のステージ。 */
+var ZOHO_LOST_STAGES = ['失注', '競合選択による失注'];
+
+/** トライアルの最中・判断中とみなす Zoho のステージ（受注シートにない商談を拾うとき）。 */
+var ZOHO_TRIAL_STAGES = ['トライアル受注', '口頭受注'];
+
+/**
+ * ヨミの段階を判定する（純粋関数）。
+ * @param {Array<Array>} orders データ_受注の行
+ * @param {Array<Array>} deals データ_Zoho商談の行
+ * @param {string} today 'yyyy-mm-dd'
+ * @param {{trialDays:number, stuckDays:number, zohoOnlyDays:number}} opt
+ * @param {function(*):string} toYmd
+ * @return {{rows:Array<Array>, moved:number, lost:number}}
+ */
+function buildYomi(orders, deals, today, opt, toYmd) {
+  var O = function (k) { return colOf_(ORDER_HEADER, k); };
+  var D = function (k) { return colOf_(ZOHO_DEAL_HEADER, k); };
+
+  // 会社ごとの最新のトライアル受注と、本契約・延長の受注日
+  var trials = {}, paid = {};
+  orders.forEach(function (r) {
+    var key = String(r[O('company_key')] || '');
+    if (!key) return;
+    var date = toYmd(r[O('order_date')]);
+    if (r[O('kind')] === 'トライアル') {
+      if (!trials[key] || date >= trials[key].date) trials[key] = { date: date, row: r };
+    } else {
+      (paid[key] = paid[key] || []).push(date);
+    }
+  });
+
+  // 会社ごとに、いちばん新しく更新された商談
+  var dealBy = {};
+  deals.forEach(function (r) {
+    var key = String(r[D('company_key')] || '');
+    if (!key) return;
+    var up = toYmd(r[D('updated')]);
+    if (!dealBy[key] || up > dealBy[key].updated) dealBy[key] = { updated: up, row: r };
+  });
+
+  // 受注シートにトライアルがないのに、Zoho ではトライアル中の商談（9月より前の受注など）も拾う
+  Object.keys(dealBy).forEach(function (key) {
+    if (trials[key]) return;
+    var d = dealBy[key];
+    var name = String(d.row[D('deal_name')]);
+    if (ZOHO_TRIAL_STAGES.indexOf(String(d.row[D('stage')])) < 0) return;
+    if (/for\s*(エージェント|AG)/i.test(name)) return;
+    // 日付のない商談は判断できないので拾わない。トライアルの日付が直近 zohoOnlyDays 日以内のものだけ
+    var since = toYmd(d.row[D('trial_start')]);
+    var last = toYmd(d.row[D('trial_end')]) || since;
+    if (!last || daysBetween(last, today) > opt.zohoOnlyDays) return;
+    trials[key] = { date: since || last, row: null, zohoOnly: true, deal: d.row };
+  });
+
+  var rows = [], moved = 0, lost = 0;
+  Object.keys(trials).forEach(function (key) {
+    var t = trials[key], r = t.row || [];
+    // 本契約・延長の受注がトライアルより後にあれば、契約中へ移っている
+    if ((paid[key] || []).some(function (d) { return d >= t.date; })) { moved++; return; }
+
+    var deal = t.zohoOnly ? t.deal : (dealBy[key] && dealBy[key].updated >= t.date ? dealBy[key].row : null);
+    var stage = deal ? String(deal[D('stage')]) : '';
+    if (ZOHO_LOST_STAGES.indexOf(stage) >= 0) { lost++; return; }
+
+    // 日程：Zoho の商談を優先し、なければ受注シートのトライアルの情報から
+    var fromOrder = t.zohoOnly ? extractSchedule('', t.date) : extractSchedule(r[O('trial_info')], t.date);
+    var pick = function (k, orderValue) { return (deal && toYmd(deal[D(k)])) || orderValue || ''; };
+    var trialStart = pick('trial_start', toYmd(r[O('start')]) || fromOrder.trialStart);
+    var trialEnd = pick('trial_end', toYmd(r[O('end')]) || fromOrder.trialEnd);
+    var onbo = pick('onbo', fromOrder.onbo);
+    var lastContact = deal ? toYmd(deal[D('last_contact')]) : '';
+    if (!trialStart && trialEnd) {
+      trialStart = addDays_(trialEnd, -(opt.trialDays - 1)); // 「12/2トライアル終了」だけのときは日数から逆算
+    }
+    if (trialStart && !trialEnd) {
+      trialEnd = addDays_(trialStart, opt.trialDays - 1); // 終わりの記載がなければトライアルの日数から
+    }
+
+    var st, why = [];
+    if (stage === '口頭受注' || stage === '正式受注') {
+      st = YOMI_STAGE.DECIDING;
+      why.push('Zoho が' + stage + (stage === '正式受注' ? '（受注シートに本契約がまだない）' : ''));
+    } else if (trialEnd && trialEnd < today) {
+      st = YOMI_STAGE.DECIDING; why.push('トライアル終了 ' + trialEnd + ' を過ぎた');
+    } else if (trialStart && trialStart <= today) {
+      st = YOMI_STAGE.TRIAL; why.push('トライアル ' + trialStart + '〜' + (trialEnd || ''));
+    } else if (onbo) {
+      // オンボの日が決まったら「実施中」（モックの分け方）。開始日の前まで
+      st = YOMI_STAGE.ONBO_DONE; why.push('オンボ ' + onbo + (onbo <= today ? ' 実施済み' : ' 予定') + '、開始前');
+    } else if (trialStart) {
+      st = YOMI_STAGE.ONBO_PLAN; why.push('開始予定 ' + trialStart + '、オンボの日は未定');
+    } else {
+      st = YOMI_STAGE.APPLIED; why.push('日程の記載なし');
+    }
+    why.push(t.zohoOnly ? '出どころ：Zoho 商談のみ（受注シートにトライアルの行がない）' :
+      deal ? '出どころ：受注シート＋Zoho 商談' + (stage ? '（' + stage + '）' : '') : '出どころ：受注シート');
+
+    // 最後の動き：受注日・オンボ・開始・終了・前回連絡のうち、今日までで一番新しいもの
+    var lastEvent = [t.date, onbo, trialStart, trialEnd, lastContact].reduce(function (acc, d) {
+      return d && d <= today && d > acc ? d : acc;
+    }, '');
+    // 止まっている：最後の動きから stuckDays 日を超え、この先の予定（オンボ・開始・終了）もない
+    var hasPlan = [onbo, trialStart, trialEnd].some(function (d) { return d && d > today; });
+    var stuck = !!lastEvent && daysBetween(lastEvent, today) > opt.stuckDays && !hasPlan;
+
+    rows.push([
+      key, t.zohoOnly ? deal[D('company')] : r[O('company')], t.zohoOnly ? '' : r[O('agency')],
+      t.zohoOnly ? '' : r[O('media')], st, stuck ? '止まっている' : '',
+      t.zohoOnly ? '' : t.date, trialStart, trialEnd, onbo, lastContact, lastEvent, stage,
+      deal ? toYmd(deal[D('updated')]) : '', why.join('。'), t.zohoOnly ? '' : r[O('row')]
+    ]);
+  });
+
+  var order = [YOMI_STAGE.APPLIED, YOMI_STAGE.ONBO_PLAN, YOMI_STAGE.ONBO_DONE, YOMI_STAGE.TRIAL, YOMI_STAGE.DECIDING];
+  rows.sort(function (a, b) {
+    return order.indexOf(a[4]) - order.indexOf(b[4]) || String(a[6]).localeCompare(String(b[6]));
+  });
+  return { rows: rows, moved: moved, lost: lost };
+}
+
+/** 'yyyy-mm-dd' に日数を足す。 */
+function addDays_(ymd, n) {
+  var p = ymd.split('-').map(Number);
+  var dt = new Date(Date.UTC(p[0], p[1] - 1, p[2] + n));
+  return formatYmd(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+}
+
+function buildYomiTab() {
+  return withLock_(function () {
+    var settings = getGeneralSettings();
+    var tz = String(settings['タイムゾーン'] || 'Asia/Tokyo').trim();
+    var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+    var opt = {
+      trialDays: Number(settings['トライアルの日数'] || 7),
+      stuckDays: Number(settings['ヨミで止まっているとみなす日数'] || 7),
+      zohoOnlyDays: Number(settings['Zohoだけのトライアルを拾う日数'] || 90)
+    };
+    var read = function (name) { return hasTab_(name) ? readTable_(name) : []; };
+    var res = buildYomi(read(SHEETS.ORDERS), read(SHEETS.ZOHO_DEALS), today, opt,
+      function (v) { return normalizeDateCell(v, tz); });
+    replaceDataTab_(SHEETS.YOMI, YOMI_HEADER, res.rows);
+
+    var count = {};
+    res.rows.forEach(function (r) { count[r[4]] = (count[r[4]] || 0) + 1; });
+    var stuck = res.rows.filter(function (r) { return r[5]; }).length;
+    var parts = Object.keys(YOMI_STAGE).map(function (k) { return YOMI_STAGE[k] + ' ' + (count[YOMI_STAGE[k]] || 0); });
+    var msg = 'ヨミ ' + res.rows.length + '社（' + parts.join('、') + '。止まっている ' + stuck + '社）。' +
+      '本契約に移った ' + res.moved + '社・Zoho で失注 ' + res.lost + '社は外した';
+    log_('ヨミの判定', 'OK', res.rows.length, msg);
+    return msg;
+  });
+}
+
 // ===== Zoho.js =====
 /**
  * 手順3：Zoho の取引先 CSV を読み、CSボードの「データ_Zoho取引先」に書き出す。
@@ -911,17 +1235,19 @@ function zohoAccountRecord(r, cols, find) {
   ];
 }
 
-/** フォルダの中で、いちばん新しい取引先の CSV を探す。 */
-function latestZohoAccountCsv_(folderId) {
+/**
+ * フォルダの中で、見出しが colsFn に合ういちばん新しい CSV を探す（取引先・商談の見分けは見出しで行う）。
+ * @return {?{file:File, rows:Array<Array<string>>, cols:Object, updated:Date}}
+ */
+function latestZohoCsv_(folderId, colsFn) {
   var files = DriveApp.getFolderById(folderId).getFiles();
   var best = null;
   while (files.hasNext()) {
     var f = files.next();
-    var name = f.getName();
-    if (!/\.csv$/i.test(name) && f.getMimeType() !== 'text/csv') continue;
+    if (!/\.csv$/i.test(f.getName()) && f.getMimeType() !== 'text/csv') continue;
     if (best && f.getLastUpdated() <= best.updated) continue;
-    var rows = Utilities.parseCsv(f.getBlob().getDataAsString('UTF-8').replace(/^﻿/, ''));
-    var cols = rows.length ? zohoAccountColumns_(rows[0]) : null;
+    var rows = Utilities.parseCsv(f.getBlob().getDataAsString('UTF-8').replace(/^\uFEFF/, ''));
+    var cols = rows.length ? colsFn(rows[0]) : null;
     if (cols) best = { file: f, rows: rows, cols: cols, updated: f.getLastUpdated() };
   }
   return best;
@@ -931,7 +1257,7 @@ function importZohoAccounts() {
   return withLock_(function () {
     var settings = getGeneralSettings();
     var folderId = requireSetting_(settings, 'Zoho取込フォルダID');
-    var found = latestZohoAccountCsv_(folderId);
+    var found = latestZohoCsv_(folderId, zohoAccountColumns_);
     if (!found) {
       var none = 'Zoho取込フォルダに取引先の CSV がありません（見出しに「取引先番号」「契約内容」がある CSV を置いてください）';
       log_('Zoho取引先の読み取り', '確認', 0, none);
@@ -946,6 +1272,67 @@ function importZohoAccounts() {
     var flagged = out.filter(function (r) { return r[15]; }).length;
     var msg = 'Zoho取引先 ' + out.length + '件を読み取り（' + found.file.getName() + '、確認が要る ' + flagged + '件）';
     log_('Zoho取引先の読み取り', flagged ? '確認' : 'OK', out.length, msg);
+    return msg;
+  });
+}
+
+// ---- 商談（手順4で使う） ----
+
+var ZOHO_DEAL_HEADER = [
+  'データID (record_id)', '会社 (company)', '照合キー (company_key)', 'ステージ (stage)',
+  '完了予定日 (close_date)', '更新日 (updated)', '担当 (owner)', 'トライアル開始 (trial_start)',
+  'トライアル終了 (trial_end)', 'オンボ日 (onbo)', '前回連絡 (last_contact)', '商談名 (deal_name)'
+];
+
+function zohoDealColumns_(header) {
+  var cols = {
+    recordId: findColumn(header, /^データID$/),
+    name: findColumn(header, /^商談名$/),
+    account: findColumn(header, /^取引先名$/),
+    stage: findColumn(header, /^ステージ$/),
+    close: findColumn(header, /^完了予定日$/),
+    owner: findColumn(header, /^商談の担当者$/),
+    updated: findColumn(header, /^更新日時$/),
+    next: findColumn(header, /^次のステップ$/)
+  };
+  return (cols.stage >= 0 && cols.account >= 0 && cols.updated >= 0) ? cols : null;
+}
+
+/**
+ * Zoho 商談の1行を読み替える（純粋関数）。
+ * 「次のステップ」は日付だけを抜き出し、本文は返さない（§19.4）。
+ */
+function zohoDealRecord(r, cols) {
+  var get = function (k) { return cols[k] >= 0 ? r[cols[k]] : ''; };
+  var company = parseCompanyCell(get('account')).company;
+  var updated = normalizeDateCell(String(get('updated')).split(/[ T]/)[0]);
+  var ref = updated || normalizeDateCell(get('close'));
+  // 次のステップを優先し、なければ商談名の「Tr9/19-9/25」から
+  var a = extractSchedule(get('next'), ref);
+  var b = extractSchedule(get('name'), ref);
+  return [
+    cleanText(get('recordId')), company, nameKey(company), cleanText(get('stage')),
+    normalizeDateCell(get('close')), updated, cleanText(get('owner')),
+    a.trialStart || b.trialStart, a.trialEnd || b.trialEnd, a.onbo || b.onbo, a.lastContact,
+    cleanText(get('name'))
+  ];
+}
+
+function importZohoDeals() {
+  return withLock_(function () {
+    var settings = getGeneralSettings();
+    var folderId = requireSetting_(settings, 'Zoho取込フォルダID');
+    var found = latestZohoCsv_(folderId, zohoDealColumns_);
+    if (!found) {
+      var none = 'Zoho取込フォルダに商談の CSV がありません（見出しに「ステージ」「取引先名」「更新日時」がある CSV を置いてください）';
+      log_('Zoho商談の読み取り', '確認', 0, none);
+      return none;
+    }
+    var out = found.rows.slice(1).filter(function (r) { return r.join('').trim(); })
+      .map(function (r) { return zohoDealRecord(r, found.cols); });
+    replaceDataTab_(SHEETS.ZOHO_DEALS, ZOHO_DEAL_HEADER, out);
+    var msg = 'Zoho商談 ' + out.length + '件を読み取り（' + found.file.getName() + '）';
+    log_('Zoho商談の読み取り', 'OK', out.length, msg);
     return msg;
   });
 }

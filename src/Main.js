@@ -4,13 +4,15 @@
  * menu〜 の関数はスプレッドシートのメニューから動かす（エディタからはアラートが出せず失敗する）。
  */
 
-/** 受注 → 請求 → Zoho → 契約のまとめ、を順に動かす。途中で失敗しても残りは続ける。 */
+/** 受注 → 請求 → Zoho（取引先・商談）→ 契約のまとめ → ヨミ、を順に動かす。途中で失敗しても残りは続ける。 */
 function runAll() {
   return [
     runStep_('受注シートの読み取り', importOrders),
     runStep_('請求シートの読み取り', importBilling),
     runStep_('Zoho取引先の読み取り', importZohoAccounts),
-    runStep_('契約のまとめ', buildContractsTab)
+    runStep_('Zoho商談の読み取り', importZohoDeals),
+    runStep_('契約のまとめ', buildContractsTab),
+    runStep_('ヨミの判定', buildYomiTab)
   ].map(function (r) { console.log(r.message); return r.message; });
 }
 
@@ -21,7 +23,9 @@ function onOpen() {
     .addItem('受注シートを読み取る', 'menuImportOrders')
     .addItem('請求シートを読み取る', 'menuImportBilling')
     .addItem('Zoho取引先のCSVを読み取る', 'menuImportZohoAccounts')
-    .addItem('契約をまとめる（満了日）', 'menuBuildContracts')
+    .addItem('Zoho商談のCSVを読み取る', 'menuImportZohoDeals')
+    .addItem('契約をまとめる（満了日・段階）', 'menuBuildContracts')
+    .addItem('ヨミを判定する', 'menuBuildYomi')
     .addSeparator()
     .addItem('ぜんぶ読み直す', 'menuRunAll')
     .addToUi();
@@ -60,4 +64,12 @@ function runStep_(job, fn) {
 
 function menuRunAll() {
   SpreadsheetApp.getUi().alert(runAll().join('\n'));
+}
+
+function menuImportZohoDeals() {
+  SpreadsheetApp.getUi().alert(runStep_('Zoho商談の読み取り', importZohoDeals).message);
+}
+
+function menuBuildYomi() {
+  SpreadsheetApp.getUi().alert(runStep_('ヨミの判定', buildYomiTab).message);
 }

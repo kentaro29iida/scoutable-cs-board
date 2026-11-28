@@ -10,7 +10,9 @@ var SHEETS = {
   ORDERS: 'データ_受注',
   BILLING: 'データ_請求',
   ZOHO_ACCOUNTS: 'データ_Zoho取引先',
-  CONTRACTS: 'データ_契約'
+  CONTRACTS: 'データ_契約',
+  ZOHO_DEALS: 'データ_Zoho商談',
+  YOMI: 'データ_ヨミ'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */

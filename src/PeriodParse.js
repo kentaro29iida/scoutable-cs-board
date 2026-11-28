@@ -14,7 +14,7 @@ var PERIOD_RE_ = new RegExp('(?<!\\d)(?<!\\d/)' + DATE_PART_ + RANGE_SEP_ +
   '(?:' + DATE_PART_ + '|(\\d{1,2})\\s*[ヶかカケヵ]月|)', 'g');
 
 /** 'yyyy-mm-dd' にそろえる。 */
-function ymd_(y, m, d) {
+function formatYmd(y, m, d) {
   return y + '-' + ('0' + m).slice(-2) + '-' + ('0' + d).slice(-2);
 }
 
@@ -37,7 +37,7 @@ function readDate_(s, refYear) {
 /** 始まりの日から N か月の最終日（2026/3/9 から3か月 → 2026/6/8）。 */
 function addMonthsEnd_(a, n) {
   var dt = new Date(Date.UTC(a.y, a.m - 1 + n, a.d - 1));
-  return ymd_(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+  return formatYmd(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
 }
 
 /**
@@ -73,10 +73,10 @@ function findPeriods(text, refYear) {
       else if (refYear) a.y = refYear;
       else continue;
     }
-    var start = ymd_(a.y, a.m, a.d), end = '';
+    var start = formatYmd(a.y, a.m, a.d), end = '';
     if (b) {
       if (b.noYear) b.y = (b.m < a.m || (b.m === a.m && b.d < a.d)) ? a.y + 1 : a.y;
-      end = ymd_(b.y, b.m, b.d);
+      end = formatYmd(b.y, b.m, b.d);
       if (end < start) continue;
     } else if (m[3]) {
       end = addMonthsEnd_(a, Number(m[3]));
@@ -118,11 +118,11 @@ function normalizeDateCell(v, tz) {
   if (Object.prototype.toString.call(v) === '[object Date]') {
     if (isNaN(v.getTime())) return '';
     if (typeof Utilities !== 'undefined') return Utilities.formatDate(v, tz || 'Asia/Tokyo', 'yyyy-MM-dd');
-    return ymd_(v.getFullYear(), v.getMonth() + 1, v.getDate());
+    return formatYmd(v.getFullYear(), v.getMonth() + 1, v.getDate());
   }
   var s = cleanText(v).replace(/-/g, '/');
   var d = readDate_(s.split(/\s/)[0], null);
-  return d ? ymd_(d.y, d.m, d.d) : '';
+  return d ? formatYmd(d.y, d.m, d.d) : '';
 }
 
 /** 'yyyy-mm-dd' 同士の日数の差（b - a）。 */
