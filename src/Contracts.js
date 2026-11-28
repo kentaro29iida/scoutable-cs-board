@@ -29,7 +29,7 @@ var CONTRACT_BUCKET = {
 };
 
 /** 見出し（'日本語 (key)'）の key で位置を引く。 */
-function colOf_(header, key) {
+function headerIndex(header, key) {
   for (var i = 0; i < header.length; i++) {
     if (header[i].indexOf('(' + key + ')') >= 0) return i;
   }
@@ -48,9 +48,9 @@ function maxStr_(a, b) { return (b && b > a) ? b : a; }
  * @param {function(*):string} toYmd 日付のセルを 'yyyy-mm-dd' にする関数
  */
 function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
-  var O = function (k) { return colOf_(ORDER_HEADER, k); };
-  var B = function (k) { return colOf_(BILLING_HEADER, k); };
-  var Z = function (k) { return colOf_(ZOHO_ACCOUNT_HEADER, k); };
+  var O = function (k) { return headerIndex(ORDER_HEADER, k); };
+  var B = function (k) { return headerIndex(BILLING_HEADER, k); };
+  var Z = function (k) { return headerIndex(ZOHO_ACCOUNT_HEADER, k); };
   var by = {}, pendingMarks = {};
   var hasZoho = zoho.length > 0; // Zoho の CSV がまだ読めていなければ、Zoho がらみの確認は出さない
   var get = function (key, name) {

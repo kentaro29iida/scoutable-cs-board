@@ -1,0 +1,211 @@
+/**
+ * メールの読み替え（純粋関数）。要件定義 §4.4・§17.1・§18.1。
+ * Gmail から取ったヘッダーと本文を、CSボードで扱う形（送信元の区分・除外の理由・最新部分の抜粋）にする。
+ * 振り分け（CS／セールス／要確認）は手順6、状態の自動更新は手順7で足す。
+ */
+
+var SENDER_KIND = {
+  CS: 'CS',
+  SALES: 'セールス',
+  INTERNAL: '社内',
+  EXTERNAL: '外部',
+  AUTO: '自動'
+};
+
+/**
+ * 「名前 <a@b.jp>, c@d.jp」を [{name, email, domain}] にする。
+ * かっこの中のカンマ（"山田, 太郎" <x@y>）では区切らない。
+ */
+function parseAddressList(s) {
+  var t = String(s == null ? '' : s);
+  var parts = [], cur = '', quote = false, angle = 0;
+  for (var i = 0; i < t.length; i++) {
+    var ch = t.charAt(i);
+    if (ch === '"') quote = !quote;
+    if (ch === '<') angle++;
+    if (ch === '>') angle = Math.max(0, angle - 1);
+    if (ch === ',' && !quote && !angle) { parts.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  parts.push(cur);
+  return parts.map(function (p) {
+    p = p.trim();
+    if (!p) return null;
+    var m = p.match(/^(.*)<([^<>]+)>\s*$/);
+    var email = (m ? m[2] : p).trim().toLowerCase();
+    if (email.indexOf('@') < 0) return null;
+    var name = m ? m[1].trim().replace(/^"(.*)"$/, '$1').trim() : '';
+    return { name: name, email: email, domain: email.split('@')[1] };
+  }).filter(function (x) { return x; });
+}
+
+/**
+ * 本当の送信元を決める。Google グループ経由のメールは、送信元が「'山田' via グループ名 <group@…>」に
+ * 書き換えられるので、X-Original-Sender（なければ Reply-To）を使う。
+ * @param {{name,email,domain}} from From ヘッダーを分解したもの
+ * @param {string} originalSender X-Original-Sender ヘッダー
+ * @param {string} replyTo Reply-To ヘッダー
+ * @param {{csGroups:string[], salesGroups:string[]}} ctx
+ */
+function resolveSender(from, originalSender, replyTo, ctx) {
+  var groups = ctx.csGroups.concat(ctx.salesGroups);
+  if (!from || groups.indexOf(from.email) < 0) return from;
+  var orig = parseAddressList(originalSender)[0];
+  if (orig && orig.email !== from.email) {
+    return { name: from.name.replace(/^'?(.*?)'?\s+via\s+.*$/i, '$1'), email: orig.email, domain: orig.domain };
+  }
+  if (/\svia\s/i.test(from.name)) {
+    var rt = parseAddressList(replyTo).filter(function (a) { return groups.indexOf(a.email) < 0; })[0];
+    if (rt) return { name: from.name.replace(/^'?(.*?)'?\s+via\s+.*$/i, '$1'), email: rt.email, domain: rt.domain };
+  }
+  return from;
+}
+
+/**
+ * 送信元の区分を決める。
+ * @param {string} email
+ * @param {{members:Object<string,string>, csGroups:string[], salesGroups:string[], internalDomains:string[]}} ctx
+ *   members はメールアドレス → 立場（CS／セールス／管理者／見るだけ）
+ */
+function senderKind(email, ctx) {
+  var e = String(email || '').toLowerCase();
+  var domain = e.split('@')[1] || '';
+  if (ctx.csGroups.indexOf(e) >= 0) return SENDER_KIND.CS;
+  if (ctx.salesGroups.indexOf(e) >= 0) return SENDER_KIND.SALES;
+  var role = ctx.members[e];
+  if (role === 'CS') return SENDER_KIND.CS;
+  if (role === 'セールス') return SENDER_KIND.SALES;
+  if (ctx.internalDomains.indexOf(domain) >= 0) return SENDER_KIND.INTERNAL;
+  if (/^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounce|notification|notifications?-noreply)[@+.\-]/i.test(e)) {
+    return SENDER_KIND.AUTO;
+  }
+  return SENDER_KIND.EXTERNAL;
+}
+
+/**
+ * 設定_除外のルールに当てる。当たれば理由、当たらなければ ''。
+ * rules は [{kind:'送信元'|'件名', value, condition, note}]。
+ * 送信元はアドレスの完全一致か、ドメイン（サブドメインを含む）の一致。件名は含むかどうか。
+ * 追加の条件は「件名に「○○」」の形だけ読む。
+ */
+function exclusionReason(msg, rules) {
+  var from = String(msg.from || '').toLowerCase();
+  var domain = from.split('@')[1] || '';
+  var subject = cleanText(msg.subject);
+  // 一斉送信への返信（Re:・Fwd:）はお客様の依頼のことがあるので、件名のルールは当てない
+  var isReply = /^(re|fw|fwd|返信|転送)\s*[:：]/i.test(subject);
+  for (var i = 0; i < rules.length; i++) {
+    var r = rules[i];
+    var v = cleanText(r.value).toLowerCase();
+    if (!v) continue;
+    var hit = false;
+    if (r.kind === '送信元') {
+      hit = v.indexOf('@') >= 0 ? from === v : (domain === v || domain.slice(-(v.length + 1)) === '.' + v);
+    } else if (r.kind === '件名' && !isReply) {
+      hit = subject.toLowerCase().indexOf(v) >= 0;
+    }
+    if (!hit) continue;
+    var cond = cleanText(r.condition).match(/^件名に「(.+)」$/);
+    if (cond && subject.indexOf(cond[1]) < 0) continue;
+    return cleanText(r.note) || (r.kind + '：' + r.value);
+  }
+  return '';
+}
+
+/** HTML をざっと文字にする（本文が HTML しかないとき用）。 */
+function htmlToText(html) {
+  return String(html || '')
+    .replace(/<(style|script)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|tr|li|h\d)>/gi, '\n')
+    .replace(/<blockquote[\s\S]*?<\/blockquote>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+}
+
+/** 引用（過去のやり取り）が始まる行の目印。 */
+var QUOTE_START_RES_ = [
+  /^>/,
+  /^\d{4}年\d{1,2}月\d{1,2}日\s*[(（].[)）]\s*\d{1,2}:\d{2}/,   // 2026年11月27日(金) 17:29 名前 <a@b>:
+  /<[^<>\s]+@[^<>\s]+>\s*[》)）]?\s*[:：]\s*$/,               // 《"名前" <a@b>》： ／ 名前 <a@b>:
+  /^On .+wrote:\s*$/i,
+  /^\d{4}年\d{1,2}月\d{1,2}日.*(書きました|wrote)\s*[:：]?\s*$/,
+  /^\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}.*(のメッセージ|書きました|wrote)\s*[:：]?\s*$/,
+  /^-{2,}\s*Original Message\s*-{2,}/i,
+  /^-{2,}\s*元のメッセージ\s*-{2,}/,
+  /^-{2,}\s*Forwarded message\s*-{2,}/i,
+  /^(From|差出人|送信者)\s*[:：]\s*.+/i,
+  /^_{10,}\s*$/
+];
+
+/** 署名の区切りとみなす行。 */
+var SIGNATURE_RES_ = [
+  /^--\s*$/,
+  /^[-－━─=＝_＿*＊~〜]{6,}\s*$/
+];
+
+/**
+ * 本文から最新の部分だけを取り出す（引用と署名を落とす）。
+ * 「〇〇様」で始まる宛名の行は残す（誰宛てかの手がかりになるため）。
+ */
+function latestText(body) {
+  var lines = String(body || '').replace(/\r\n?/g, '\n').split('\n');
+  var out = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].replace(/\s+$/, '');
+    var t = line.trim();
+    if (QUOTE_START_RES_.some(function (re) { return re.test(t); })) break;
+    // 署名の区切りは、本文が少しでもあってから（先頭の罫線は飾りのことがある）
+    if (out.join('').trim() && SIGNATURE_RES_.some(function (re) { return re.test(t); })) break;
+    out.push(line);
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** 抜粋：最新部分を1行にまとめて先頭 n 文字。 */
+function makeExcerpt(body, n) {
+  var t = cleanText(latestText(body).replace(/\n+/g, ' '));
+  return t.length > n ? t.slice(0, n).trim() + '…' : t;
+}
+
+/**
+ * メッセージの行（データ_メール）からスレッドの一覧を作る。
+ * @param {Array<Object>} msgs {threadId, date('yyyy-MM-dd HH:mm'), fromEmail, fromName, fromKind,
+ *   subject, groups, excluded, excerpt, externalDomains}
+ * @return {Array<Object>} 日付の新しい順
+ */
+function buildThreads(msgs) {
+  var by = {};
+  msgs.slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); })
+    .forEach(function (m) {
+      var t = by[m.threadId];
+      if (!t) {
+        t = by[m.threadId] = {
+          threadId: m.threadId, subject: m.subject, firstDate: m.date, lastDate: m.date, count: 0,
+          starterKind: m.fromKind, starter: m.fromEmail, lastKind: '', last: '',
+          externalDomains: {}, externalWrote: false, groups: {}, excludedAll: true, excludeReason: '',
+          lastExcerpt: '', lastExternalDate: '', lastMapDate: ''
+        };
+      }
+      t.count++;
+      t.lastDate = m.date;
+      if (m.excluded) { if (!t.excludeReason) t.excludeReason = m.excluded; } else t.excludedAll = false;
+      if (!m.excluded) {
+        t.lastKind = m.fromKind; t.last = m.fromEmail; t.lastExcerpt = m.excerpt;
+        if (m.fromKind === SENDER_KIND.EXTERNAL) { t.externalWrote = true; t.lastExternalDate = m.date; }
+        if (m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES || m.fromKind === SENDER_KIND.INTERNAL) {
+          t.lastMapDate = m.date;
+        }
+      }
+      String(m.externalDomains || '').split(/[、,\s]+/).forEach(function (d) { if (d) t.externalDomains[d] = true; });
+      String(m.groups || '').split(/[、,\s]+/).forEach(function (g) { if (g) t.groups[g] = true; });
+    });
+  return Object.keys(by).map(function (k) {
+    var t = by[k];
+    t.externalDomains = Object.keys(t.externalDomains).join('、');
+    t.groups = Object.keys(t.groups).join('、');
+    t.excludeReason = t.excludedAll ? t.excludeReason : '';
+    return t;
+  }).sort(function (a, b) { return String(b.lastDate).localeCompare(String(a.lastDate)); });
+}

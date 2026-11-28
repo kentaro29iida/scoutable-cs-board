@@ -29,6 +29,8 @@ function onOpen() {
     .addItem('契約をまとめる（満了日・段階）', 'menuBuildContracts')
     .addItem('ヨミを判定する', 'menuBuildYomi')
     .addSeparator()
+    .addItem('メールを取り込む', 'menuImportMail')
+    .addSeparator()
     .addItem('ぜんぶ読み直す', 'menuRunAll')
     .addToUi();
 }
@@ -74,6 +76,10 @@ function menuImportZohoDeals() {
 
 function menuBuildYomi() {
   SpreadsheetApp.getUi().alert(runStep_('ヨミの判定', buildYomiTab).message);
+}
+
+function menuImportMail() {
+  SpreadsheetApp.getUi().alert(runStep_('メールの取り込み', importMail).message);
 }
 
 // ===== Billing.js =====
@@ -186,7 +192,10 @@ var SHEETS = {
   ZOHO_ACCOUNTS: 'データ_Zoho取引先',
   CONTRACTS: 'データ_契約',
   ZOHO_DEALS: 'データ_Zoho商談',
-  YOMI: 'データ_ヨミ'
+  YOMI: 'データ_ヨミ',
+  EXCLUDE: '設定_除外',
+  MAILS: 'データ_メール',
+  THREADS: 'データ_スレッド'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */
@@ -244,7 +253,7 @@ var CONTRACT_BUCKET = {
 };
 
 /** 見出し（'日本語 (key)'）の key で位置を引く。 */
-function colOf_(header, key) {
+function headerIndex(header, key) {
   for (var i = 0; i < header.length; i++) {
     if (header[i].indexOf('(' + key + ')') >= 0) return i;
   }
@@ -263,9 +272,9 @@ function maxStr_(a, b) { return (b && b > a) ? b : a; }
  * @param {function(*):string} toYmd 日付のセルを 'yyyy-mm-dd' にする関数
  */
 function buildContracts(orders, billing, zoho, today, soonDays, toYmd) {
-  var O = function (k) { return colOf_(ORDER_HEADER, k); };
-  var B = function (k) { return colOf_(BILLING_HEADER, k); };
-  var Z = function (k) { return colOf_(ZOHO_ACCOUNT_HEADER, k); };
+  var O = function (k) { return headerIndex(ORDER_HEADER, k); };
+  var B = function (k) { return headerIndex(BILLING_HEADER, k); };
+  var Z = function (k) { return headerIndex(ZOHO_ACCOUNT_HEADER, k); };
   var by = {}, pendingMarks = {};
   var hasZoho = zoho.length > 0; // Zoho の CSV がまだ読めていなければ、Zoho がらみの確認は出さない
   var get = function (key, name) {
@@ -410,6 +419,442 @@ function buildContractsTab() {
     log_('契約のまとめ', flagged ? '確認' : 'OK', out.length, msg);
     return msg;
   });
+}
+
+// ===== Gmail.js =====
+/**
+ * 手順5：cs-board@ の受信箱を読み、CSボードの「データ_メール」「データ_スレッド」に書き出す（§4.4・§17.1）。
+ * cs-board@ は scoutable-sales@・scoutable-cs@ のメンバーなので、両方のコピーが届いている。
+ *
+ * - Gmail は読み取り専用の権限（gmail.readonly）で、Gmail API（拡張サービス）から読む。
+ *   ラベル付け・既読化・送信はしない（できない権限にしてある）。
+ * - 前回の続きから読む。1回の実行は MAIL_TIME_BUDGET_MS で区切り、残りは次の実行で読む。
+ * - 同じメッセージは Gmail のメッセージIDで1回だけ取り込む。
+ */
+
+var MAIL_HEADER = [
+  'メッセージID (message_id)', 'スレッドID (thread_id)', '日時 (date)', '送信元 (from_email)',
+  '送信元の名前 (from_name)', '送信元の区分 (from_kind)', '宛先 (to_cc)', '外部のドメイン (external_domains)',
+  '届いたグループ (groups)', '件名 (subject)', '除外の理由 (excluded)', '添付 (attachments)',
+  '抜粋 (excerpt)', 'Message-ID (rfc_message_id)'
+];
+
+var THREAD_HEADER = [
+  'スレッドID (thread_id)', '件名 (subject)', '最初 (first_date)', '最後 (last_date)', '件数 (count)',
+  '起点の区分 (starter_kind)', '起点 (starter)', '最後の区分 (last_kind)', '最後の送信者 (last)',
+  '外部のドメイン (external_domains)', '外部が書いた (external_wrote)', '届いたグループ (groups)',
+  '除外の理由 (excluded)', '最後の外部の日時 (last_external)', '最後のMAPの日時 (last_map)', '最新の抜粋 (excerpt)'
+];
+
+var MAIL_TIME_BUDGET_MS = 4 * 60 * 1000;
+var MAIL_CURSOR_KEY_ = 'MAIL_CURSOR_MS';
+
+/** 設定から、送信元の区分を決めるための材料を作る。 */
+function mailContext_(settings) {
+  var list = function (key) {
+    return String(settings[key] || '').split(/[,、\s]+/).map(function (s) { return s.trim().toLowerCase(); })
+      .filter(function (s) { return s; });
+  };
+  var members = {};
+  readTable_(SHEETS.MEMBERS).forEach(function (r) {
+    var email = String(r[0] || '').trim().toLowerCase();
+    var active = r[3] === true || String(r[3]).toUpperCase() === 'TRUE';
+    if (email && active) members[email] = String(r[2] || '').trim();
+  });
+  return {
+    members: members,
+    csGroups: list('CSのグループアドレス'),
+    salesGroups: list('セールスのグループアドレス'),
+    internalDomains: list('社内のドメイン')
+  };
+}
+
+function exclusionRules_() {
+  if (!hasTab_(SHEETS.EXCLUDE)) return [];
+  return readTable_(SHEETS.EXCLUDE).map(function (r) {
+    return { kind: String(r[0] || '').trim(), value: String(r[1] || ''), condition: String(r[2] || ''), note: String(r[3] || '') };
+  });
+}
+
+/** Gmail API のヘッダー配列から1つ取り出す。 */
+function header_(headers, name) {
+  var n = name.toLowerCase();
+  for (var i = 0; i < headers.length; i++) {
+    if (String(headers[i].name).toLowerCase() === n) return String(headers[i].value || '');
+  }
+  return '';
+}
+
+/** 本文の1パートを文字にする。ISO-2022-JP などは宣言された文字コードで読み直す。 */
+function decodePart_(part) {
+  var data = part.body && part.body.data;
+  if (!data) return '';
+  var bytes = Utilities.base64DecodeWebSafe(data);
+  var s = Utilities.newBlob(bytes).getDataAsString('UTF-8');
+  if (/\u001b[$(]|�/.test(s)) {
+    var ct = header_(part.headers || [], 'Content-Type');
+    var cs = (ct.match(/charset="?([^";\s]+)"?/i) || [])[1] || (/\u001b[$(]/.test(s) ? 'ISO-2022-JP' : 'Shift_JIS');
+    try { s = Utilities.newBlob(bytes).getDataAsString(cs); } catch (e) { /* 読めなければ UTF-8 のまま */ }
+  }
+  return s;
+}
+
+/** text/plain を優先し、なければ text/html を文字にする。添付の有無も返す。 */
+function bodyOf_(payload) {
+  var plain = '', html = '', attachments = 0;
+  (function walk(p) {
+    if (!p) return;
+    if (p.filename) { attachments++; return; }
+    var type = String(p.mimeType || '').toLowerCase();
+    if (type === 'text/plain' && !plain) plain = decodePart_(p);
+    else if (type === 'text/html' && !html) html = decodePart_(p);
+    (p.parts || []).forEach(walk);
+  })(payload);
+  return { text: plain || htmlToText(html), attachments: attachments };
+}
+
+/** どのグループ宛てに届いたか（To・Cc・List-Id から）。 */
+function groupsOf_(headers, ctx) {
+  var hay = [header_(headers, 'To'), header_(headers, 'Cc'), header_(headers, 'List-Id'),
+             header_(headers, 'X-Original-To')].join(' ').toLowerCase();
+  var out = [];
+  ctx.csGroups.concat(ctx.salesGroups).forEach(function (g) {
+    var p = g.split('@');
+    if (hay.indexOf(g) >= 0 || hay.indexOf(p[0] + '.' + p[1]) >= 0) out.push(g);
+  });
+  return out;
+}
+
+/** Gmail API のメッセージ1件を、データ_メールの1行にする。 */
+function mailRow_(msg, ctx, rules, excerptLen, tz) {
+  var headers = (msg.payload && msg.payload.headers) || [];
+  var from = resolveSender(parseAddressList(header_(headers, 'From'))[0] || { email: '', name: '', domain: '' },
+    header_(headers, 'X-Original-Sender'), header_(headers, 'Reply-To'), ctx);
+  var rcpt = parseAddressList(header_(headers, 'To')).concat(parseAddressList(header_(headers, 'Cc')));
+  var subject = cleanText(header_(headers, 'Subject'));
+  var kind = senderKind(from.email, ctx);
+  var excluded = exclusionReason({ from: from.email, subject: subject }, rules);
+  var external = {};
+  [from].concat(rcpt).forEach(function (a) {
+    if (a.domain && senderKind(a.email, ctx) === SENDER_KIND.EXTERNAL) external[a.domain] = true;
+  });
+  var body = excluded ? { text: '', attachments: 0 } : bodyOf_(msg.payload);
+  var date = Utilities.formatDate(new Date(Number(msg.internalDate)), tz, 'yyyy-MM-dd HH:mm');
+  return [
+    msg.id, msg.threadId, date, from.email, from.name, kind,
+    rcpt.map(function (a) { return a.email; }).join('、'), Object.keys(external).join('、'),
+    groupsOf_(headers, ctx).join('、'), subject, excluded, body.attachments || '',
+    excluded ? '' : makeExcerpt(body.text, excerptLen), header_(headers, 'Message-ID')
+  ];
+}
+
+/** CSボードのタブの末尾に行を足す（タブがなければ見出しつきで作る）。 */
+function appendDataRows_(sheetName, header, rows) {
+  var ss = board_();
+  var sh = ss.getSheetByName(sheetName);
+  if (!sh) {
+    sh = ss.insertSheet(sheetName);
+    sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  if (!rows.length) return;
+  // 日時が勝手に日付型にならないよう、書式を文字にしてから書く
+  var range = sh.getRange(sh.getLastRow() + 1, 1, rows.length, header.length);
+  range.setNumberFormat('@').setValues(safeRows_(rows));
+}
+
+function importMail() {
+  return withLock_(function () {
+    var started = Date.now();
+    var settings = getGeneralSettings();
+    var tz = String(settings['タイムゾーン'] || 'Asia/Tokyo').trim();
+    var excerptLen = Number(settings['メールの抜粋の文字数'] || 200);
+    var ctx = mailContext_(settings);
+    var rules = exclusionRules_();
+
+    var props = PropertiesService.getScriptProperties();
+    var cursor = Number(props.getProperty(MAIL_CURSOR_KEY_) || 0);
+    if (!cursor) {
+      var startDay = normalizeDateCell(requireSetting_(settings, 'メールの取り込み開始日'), tz);
+      cursor = new Date(startDay + 'T00:00:00+09:00').getTime();
+    }
+
+    // 取り込み済みのメッセージID
+    var seen = {};
+    if (hasTab_(SHEETS.MAILS)) readTable_(SHEETS.MAILS).forEach(function (r) { seen[String(r[0])] = true; });
+
+    // 前回の続き（1時間さかのぼって読み、重複は ID で落とす）
+    var q = 'after:' + Math.floor((cursor - 3600 * 1000) / 1000) + ' -in:chats';
+    var ids = [], token = null;
+    do {
+      var res = Gmail.Users.Messages.list('me', { q: q, maxResults: 500, pageToken: token });
+      (res.messages || []).forEach(function (m) { if (!seen[m.id]) ids.push(m.id); });
+      token = res.nextPageToken;
+    } while (token);
+    ids.reverse(); // 一覧は新しい順なので、古い順に読む
+
+    var rows = [], lastMs = cursor, done = true;
+    for (var i = 0; i < ids.length; i++) {
+      if (Date.now() - started > MAIL_TIME_BUDGET_MS) { done = false; break; }
+      var msg = Gmail.Users.Messages.get('me', ids[i], { format: 'full' });
+      if ((msg.labelIds || []).indexOf('DRAFT') >= 0) continue;
+      rows.push(mailRow_(msg, ctx, rules, excerptLen, tz));
+      lastMs = Math.max(lastMs, Number(msg.internalDate));
+    }
+    appendDataRows_(SHEETS.MAILS, MAIL_HEADER, rows);
+    props.setProperty(MAIL_CURSOR_KEY_, String(lastMs));
+
+    var threads = rebuildThreads_(tz);
+    var excluded = rows.filter(function (r) { return r[10]; }).length;
+    var external = rows.filter(function (r) { return !r[10] && r[5] === SENDER_KIND.EXTERNAL; }).length;
+    var secs = Math.round((Date.now() - started) / 1000);
+    var msg2 = 'メール ' + rows.length + '件を取り込み（外部から ' + external + '件、除外 ' + excluded + '件。' +
+      'スレッド ' + threads.total + '件、うち外部が書いた ' + threads.external + '件。' + secs + '秒）' +
+      (done ? '' : '。時間の都合で残り ' + (ids.length - i) + '件は次の実行で読む');
+    log_('メールの取り込み', done ? 'OK' : '続きあり', rows.length, msg2);
+    return msg2;
+  });
+}
+
+/** データ_メールの全件から、データ_スレッドを作り直す。 */
+function rebuildThreads_(tz) {
+  var M = function (k) { return headerIndex(MAIL_HEADER, k); };
+  var asText = function (v) {
+    return Object.prototype.toString.call(v) === '[object Date]' ? Utilities.formatDate(v, tz, 'yyyy-MM-dd HH:mm') : String(v);
+  };
+  var msgs = (hasTab_(SHEETS.MAILS) ? readTable_(SHEETS.MAILS) : []).map(function (r) {
+    return {
+      threadId: String(r[M('thread_id')]), date: asText(r[M('date')]), fromEmail: r[M('from_email')],
+      fromKind: r[M('from_kind')], subject: r[M('subject')], groups: r[M('groups')], excluded: r[M('excluded')],
+      excerpt: r[M('excerpt')], externalDomains: r[M('external_domains')]
+    };
+  });
+  var threads = buildThreads(msgs);
+  var rows = threads.map(function (t) {
+    return [t.threadId, t.subject, t.firstDate, t.lastDate, t.count, t.starterKind, t.starter, t.lastKind, t.last,
+      t.externalDomains, t.externalWrote, t.groups, t.excludeReason, t.lastExternalDate, t.lastMapDate, t.lastExcerpt];
+  });
+  replaceDataTab_(SHEETS.THREADS, THREAD_HEADER, rows);
+  return { total: rows.length, external: threads.filter(function (t) { return t.externalWrote; }).length };
+}
+
+/** 取り込みの位置を最初（設定の取り込み開始日）に戻す。データ_メールは消さない（重複は ID で落ちる）。 */
+function resetMailCursor() {
+  PropertiesService.getScriptProperties().deleteProperty(MAIL_CURSOR_KEY_);
+  return 'メールの取り込み位置を、設定_全般の「メールの取り込み開始日」に戻しました';
+}
+
+// ===== MailParse.js =====
+/**
+ * メールの読み替え（純粋関数）。要件定義 §4.4・§17.1・§18.1。
+ * Gmail から取ったヘッダーと本文を、CSボードで扱う形（送信元の区分・除外の理由・最新部分の抜粋）にする。
+ * 振り分け（CS／セールス／要確認）は手順6、状態の自動更新は手順7で足す。
+ */
+
+var SENDER_KIND = {
+  CS: 'CS',
+  SALES: 'セールス',
+  INTERNAL: '社内',
+  EXTERNAL: '外部',
+  AUTO: '自動'
+};
+
+/**
+ * 「名前 <a@b.jp>, c@d.jp」を [{name, email, domain}] にする。
+ * かっこの中のカンマ（"山田, 太郎" <x@y>）では区切らない。
+ */
+function parseAddressList(s) {
+  var t = String(s == null ? '' : s);
+  var parts = [], cur = '', quote = false, angle = 0;
+  for (var i = 0; i < t.length; i++) {
+    var ch = t.charAt(i);
+    if (ch === '"') quote = !quote;
+    if (ch === '<') angle++;
+    if (ch === '>') angle = Math.max(0, angle - 1);
+    if (ch === ',' && !quote && !angle) { parts.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  parts.push(cur);
+  return parts.map(function (p) {
+    p = p.trim();
+    if (!p) return null;
+    var m = p.match(/^(.*)<([^<>]+)>\s*$/);
+    var email = (m ? m[2] : p).trim().toLowerCase();
+    if (email.indexOf('@') < 0) return null;
+    var name = m ? m[1].trim().replace(/^"(.*)"$/, '$1').trim() : '';
+    return { name: name, email: email, domain: email.split('@')[1] };
+  }).filter(function (x) { return x; });
+}
+
+/**
+ * 本当の送信元を決める。Google グループ経由のメールは、送信元が「'山田' via グループ名 <group@…>」に
+ * 書き換えられるので、X-Original-Sender（なければ Reply-To）を使う。
+ * @param {{name,email,domain}} from From ヘッダーを分解したもの
+ * @param {string} originalSender X-Original-Sender ヘッダー
+ * @param {string} replyTo Reply-To ヘッダー
+ * @param {{csGroups:string[], salesGroups:string[]}} ctx
+ */
+function resolveSender(from, originalSender, replyTo, ctx) {
+  var groups = ctx.csGroups.concat(ctx.salesGroups);
+  if (!from || groups.indexOf(from.email) < 0) return from;
+  var orig = parseAddressList(originalSender)[0];
+  if (orig && orig.email !== from.email) {
+    return { name: from.name.replace(/^'?(.*?)'?\s+via\s+.*$/i, '$1'), email: orig.email, domain: orig.domain };
+  }
+  if (/\svia\s/i.test(from.name)) {
+    var rt = parseAddressList(replyTo).filter(function (a) { return groups.indexOf(a.email) < 0; })[0];
+    if (rt) return { name: from.name.replace(/^'?(.*?)'?\s+via\s+.*$/i, '$1'), email: rt.email, domain: rt.domain };
+  }
+  return from;
+}
+
+/**
+ * 送信元の区分を決める。
+ * @param {string} email
+ * @param {{members:Object<string,string>, csGroups:string[], salesGroups:string[], internalDomains:string[]}} ctx
+ *   members はメールアドレス → 立場（CS／セールス／管理者／見るだけ）
+ */
+function senderKind(email, ctx) {
+  var e = String(email || '').toLowerCase();
+  var domain = e.split('@')[1] || '';
+  if (ctx.csGroups.indexOf(e) >= 0) return SENDER_KIND.CS;
+  if (ctx.salesGroups.indexOf(e) >= 0) return SENDER_KIND.SALES;
+  var role = ctx.members[e];
+  if (role === 'CS') return SENDER_KIND.CS;
+  if (role === 'セールス') return SENDER_KIND.SALES;
+  if (ctx.internalDomains.indexOf(domain) >= 0) return SENDER_KIND.INTERNAL;
+  if (/^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounce|notification|notifications?-noreply)[@+.\-]/i.test(e)) {
+    return SENDER_KIND.AUTO;
+  }
+  return SENDER_KIND.EXTERNAL;
+}
+
+/**
+ * 設定_除外のルールに当てる。当たれば理由、当たらなければ ''。
+ * rules は [{kind:'送信元'|'件名', value, condition, note}]。
+ * 送信元はアドレスの完全一致か、ドメイン（サブドメインを含む）の一致。件名は含むかどうか。
+ * 追加の条件は「件名に「○○」」の形だけ読む。
+ */
+function exclusionReason(msg, rules) {
+  var from = String(msg.from || '').toLowerCase();
+  var domain = from.split('@')[1] || '';
+  var subject = cleanText(msg.subject);
+  // 一斉送信への返信（Re:・Fwd:）はお客様の依頼のことがあるので、件名のルールは当てない
+  var isReply = /^(re|fw|fwd|返信|転送)\s*[:：]/i.test(subject);
+  for (var i = 0; i < rules.length; i++) {
+    var r = rules[i];
+    var v = cleanText(r.value).toLowerCase();
+    if (!v) continue;
+    var hit = false;
+    if (r.kind === '送信元') {
+      hit = v.indexOf('@') >= 0 ? from === v : (domain === v || domain.slice(-(v.length + 1)) === '.' + v);
+    } else if (r.kind === '件名' && !isReply) {
+      hit = subject.toLowerCase().indexOf(v) >= 0;
+    }
+    if (!hit) continue;
+    var cond = cleanText(r.condition).match(/^件名に「(.+)」$/);
+    if (cond && subject.indexOf(cond[1]) < 0) continue;
+    return cleanText(r.note) || (r.kind + '：' + r.value);
+  }
+  return '';
+}
+
+/** HTML をざっと文字にする（本文が HTML しかないとき用）。 */
+function htmlToText(html) {
+  return String(html || '')
+    .replace(/<(style|script)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|tr|li|h\d)>/gi, '\n')
+    .replace(/<blockquote[\s\S]*?<\/blockquote>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+}
+
+/** 引用（過去のやり取り）が始まる行の目印。 */
+var QUOTE_START_RES_ = [
+  /^>/,
+  /^\d{4}年\d{1,2}月\d{1,2}日\s*[(（].[)）]\s*\d{1,2}:\d{2}/,   // 2026年11月27日(金) 17:29 名前 <a@b>:
+  /<[^<>\s]+@[^<>\s]+>\s*[》)）]?\s*[:：]\s*$/,               // 《"名前" <a@b>》： ／ 名前 <a@b>:
+  /^On .+wrote:\s*$/i,
+  /^\d{4}年\d{1,2}月\d{1,2}日.*(書きました|wrote)\s*[:：]?\s*$/,
+  /^\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}.*(のメッセージ|書きました|wrote)\s*[:：]?\s*$/,
+  /^-{2,}\s*Original Message\s*-{2,}/i,
+  /^-{2,}\s*元のメッセージ\s*-{2,}/,
+  /^-{2,}\s*Forwarded message\s*-{2,}/i,
+  /^(From|差出人|送信者)\s*[:：]\s*.+/i,
+  /^_{10,}\s*$/
+];
+
+/** 署名の区切りとみなす行。 */
+var SIGNATURE_RES_ = [
+  /^--\s*$/,
+  /^[-－━─=＝_＿*＊~〜]{6,}\s*$/
+];
+
+/**
+ * 本文から最新の部分だけを取り出す（引用と署名を落とす）。
+ * 「〇〇様」で始まる宛名の行は残す（誰宛てかの手がかりになるため）。
+ */
+function latestText(body) {
+  var lines = String(body || '').replace(/\r\n?/g, '\n').split('\n');
+  var out = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].replace(/\s+$/, '');
+    var t = line.trim();
+    if (QUOTE_START_RES_.some(function (re) { return re.test(t); })) break;
+    // 署名の区切りは、本文が少しでもあってから（先頭の罫線は飾りのことがある）
+    if (out.join('').trim() && SIGNATURE_RES_.some(function (re) { return re.test(t); })) break;
+    out.push(line);
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** 抜粋：最新部分を1行にまとめて先頭 n 文字。 */
+function makeExcerpt(body, n) {
+  var t = cleanText(latestText(body).replace(/\n+/g, ' '));
+  return t.length > n ? t.slice(0, n).trim() + '…' : t;
+}
+
+/**
+ * メッセージの行（データ_メール）からスレッドの一覧を作る。
+ * @param {Array<Object>} msgs {threadId, date('yyyy-MM-dd HH:mm'), fromEmail, fromName, fromKind,
+ *   subject, groups, excluded, excerpt, externalDomains}
+ * @return {Array<Object>} 日付の新しい順
+ */
+function buildThreads(msgs) {
+  var by = {};
+  msgs.slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); })
+    .forEach(function (m) {
+      var t = by[m.threadId];
+      if (!t) {
+        t = by[m.threadId] = {
+          threadId: m.threadId, subject: m.subject, firstDate: m.date, lastDate: m.date, count: 0,
+          starterKind: m.fromKind, starter: m.fromEmail, lastKind: '', last: '',
+          externalDomains: {}, externalWrote: false, groups: {}, excludedAll: true, excludeReason: '',
+          lastExcerpt: '', lastExternalDate: '', lastMapDate: ''
+        };
+      }
+      t.count++;
+      t.lastDate = m.date;
+      if (m.excluded) { if (!t.excludeReason) t.excludeReason = m.excluded; } else t.excludedAll = false;
+      if (!m.excluded) {
+        t.lastKind = m.fromKind; t.last = m.fromEmail; t.lastExcerpt = m.excerpt;
+        if (m.fromKind === SENDER_KIND.EXTERNAL) { t.externalWrote = true; t.lastExternalDate = m.date; }
+        if (m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES || m.fromKind === SENDER_KIND.INTERNAL) {
+          t.lastMapDate = m.date;
+        }
+      }
+      String(m.externalDomains || '').split(/[、,\s]+/).forEach(function (d) { if (d) t.externalDomains[d] = true; });
+      String(m.groups || '').split(/[、,\s]+/).forEach(function (g) { if (g) t.groups[g] = true; });
+    });
+  return Object.keys(by).map(function (k) {
+    var t = by[k];
+    t.externalDomains = Object.keys(t.externalDomains).join('、');
+    t.groups = Object.keys(t.groups).join('、');
+    t.excludeReason = t.excludedAll ? t.excludeReason : '';
+    return t;
+  }).sort(function (a, b) { return String(b.lastDate).localeCompare(String(a.lastDate)); });
 }
 
 // ===== Normalize.js =====
@@ -874,8 +1319,18 @@ function replaceDataTab_(sheetName, header, rows) {
   var sh = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
   sh.clearContents();
   sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
-  if (rows.length) sh.getRange(2, 1, rows.length, header.length).setValues(rows);
+  if (rows.length) sh.getRange(2, 1, rows.length, header.length).setValues(safeRows_(rows));
   sh.setFrozenRows(1);
+}
+
+/**
+ * 「=」「+」「-」「@」で始まる文字は数式として読まれるので、先頭に ' を付けて文字のまま書く。
+ * メールの件名など、外から来た文字をシートに書くときの用心。
+ */
+function safeRows_(rows) {
+  return rows.map(function (r) {
+    return r.map(function (v) { return (typeof v === 'string' && /^[=+\-@]/.test(v)) ? "'" + v : v; });
+  });
 }
 
 /** 処理ログに1行足す。 */
@@ -1039,8 +1494,8 @@ var ZOHO_TRIAL_STAGES = ['トライアル受注', '口頭受注'];
  * @return {{rows:Array<Array>, moved:number, lost:number}}
  */
 function buildYomi(orders, deals, today, opt, toYmd) {
-  var O = function (k) { return colOf_(ORDER_HEADER, k); };
-  var D = function (k) { return colOf_(ZOHO_DEAL_HEADER, k); };
+  var O = function (k) { return headerIndex(ORDER_HEADER, k); };
+  var D = function (k) { return headerIndex(ZOHO_DEAL_HEADER, k); };
 
   // 会社ごとの最新のトライアル受注と、本契約・延長の受注日
   var trials = {}, paid = {};

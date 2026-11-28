@@ -35,8 +35,8 @@ var ZOHO_TRIAL_STAGES = ['トライアル受注', '口頭受注'];
  * @return {{rows:Array<Array>, moved:number, lost:number}}
  */
 function buildYomi(orders, deals, today, opt, toYmd) {
-  var O = function (k) { return colOf_(ORDER_HEADER, k); };
-  var D = function (k) { return colOf_(ZOHO_DEAL_HEADER, k); };
+  var O = function (k) { return headerIndex(ORDER_HEADER, k); };
+  var D = function (k) { return headerIndex(ZOHO_DEAL_HEADER, k); };
 
   // 会社ごとの最新のトライアル受注と、本契約・延長の受注日
   var trials = {}, paid = {};

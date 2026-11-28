@@ -12,7 +12,10 @@ var SHEETS = {
   ZOHO_ACCOUNTS: 'データ_Zoho取引先',
   CONTRACTS: 'データ_契約',
   ZOHO_DEALS: 'データ_Zoho商談',
-  YOMI: 'データ_ヨミ'
+  YOMI: 'データ_ヨミ',
+  EXCLUDE: '設定_除外',
+  MAILS: 'データ_メール',
+  THREADS: 'データ_スレッド'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */

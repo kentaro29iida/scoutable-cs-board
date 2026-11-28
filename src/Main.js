@@ -27,6 +27,8 @@ function onOpen() {
     .addItem('契約をまとめる（満了日・段階）', 'menuBuildContracts')
     .addItem('ヨミを判定する', 'menuBuildYomi')
     .addSeparator()
+    .addItem('メールを取り込む', 'menuImportMail')
+    .addSeparator()
     .addItem('ぜんぶ読み直す', 'menuRunAll')
     .addToUi();
 }
@@ -72,4 +74,8 @@ function menuImportZohoDeals() {
 
 function menuBuildYomi() {
   SpreadsheetApp.getUi().alert(runStep_('ヨミの判定', buildYomiTab).message);
+}
+
+function menuImportMail() {
+  SpreadsheetApp.getUi().alert(runStep_('メールの取り込み', importMail).message);
 }

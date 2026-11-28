@@ -33,8 +33,18 @@ function replaceDataTab_(sheetName, header, rows) {
   var sh = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
   sh.clearContents();
   sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
-  if (rows.length) sh.getRange(2, 1, rows.length, header.length).setValues(rows);
+  if (rows.length) sh.getRange(2, 1, rows.length, header.length).setValues(safeRows_(rows));
   sh.setFrozenRows(1);
+}
+
+/**
+ * 「=」「+」「-」「@」で始まる文字は数式として読まれるので、先頭に ' を付けて文字のまま書く。
+ * メールの件名など、外から来た文字をシートに書くときの用心。
+ */
+function safeRows_(rows) {
+  return rows.map(function (r) {
+    return r.map(function (v) { return (typeof v === 'string' && /^[=+\-@]/.test(v)) ? "'" + v : v; });
+  });
 }
 
 /** 処理ログに1行足す。 */
