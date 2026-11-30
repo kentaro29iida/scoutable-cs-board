@@ -587,7 +587,9 @@ function chatMsgRow_(m, sp, tz) {
     if (u.displayName) mentions.push(u.displayName);
   });
   var reactions = (m.emojiReactionSummaries || []).map(function (r) {
-    return ((r.emoji && (r.emoji.unicode || (r.emoji.customEmoji && r.emoji.customEmoji.uid))) || '?') + '×' + (r.reactionCount || 1);
+    // カスタム絵文字は名前（:kanryo: など）で残す。名前が取れなければ ID
+    var ce = r.emoji && r.emoji.customEmoji;
+    return ((r.emoji && r.emoji.unicode) || (ce && (ce.emojiName || ce.uid)) || '?') + '×' + (r.reactionCount || 1);
   });
   return [
     sp.room, sp.space, sp.route, m.name, (m.thread && m.thread.name) || '',
@@ -652,12 +654,17 @@ function chatMsgsFromTab_() {
  * Google Chat の依頼を、やることにする（純粋関数）。手順11（チャットの依頼）。
  *
  * 読むルームは「設定_チャット」で指定したものだけ。スレッドごとに見て、
- *   依頼：CS のメンバーへのメンション（@）か、依頼の言葉（設定_振り分けの「チャットの依頼の言葉」）がある投稿
- *         （「よろしくお願いします」のような決まり文句は「チャットの依頼にしない言葉」で外す。決定報告の投稿は依頼にしない）
+ *   依頼：
+ *     - セールス・管理者など CS 以外の人の投稿で、CS をメンション（@）したもの（お礼・返事だけの投稿は除く）
+ *     - メンションのない投稿で、依頼の言葉（設定_振り分けの「チャットの依頼の言葉」）があるもの
+ *     - CS から CS へのメンションは、依頼の言葉があるときだけ
+ *     CS 以外の人だけをメンションした投稿・自分へのメンション・決定報告の投稿・「チャットの依頼を拾い始める日」より前の投稿は依頼にしない
+ *     （「よろしくお願いします」「ありがとう」などは「チャットの依頼にしない言葉」）
  *   完了：最後の依頼のあと、CS が完了の言葉（「チャットの完了の言葉」）で返信した、
  *         または依頼の投稿に完了のリアクション（「チャットの完了のリアクション」）が付いた
- *   対応中：最後の依頼のあと、CS が返信した（完了の言葉なし）
- *   未着手：まだ CS が返信していない
+ *   対応中：最後の依頼のあと、CS が返信した、または対応中のリアクション（「チャットの対応中のリアクション」、🫡 など）が付いた
+ *   完了の候補：対応中のまま、最後の投稿から追いかけの日数（営業日）が過ぎた
+ *   未着手：まだだれも反応していない
  * 担当：メンションされた CS → 返信した CS → 担当できる CS に順番に割り振り。
  */
 
@@ -673,7 +680,8 @@ function chatNameKey_(s) {
  * @param {Array<Object>} msgs データ_チャットの行 {space, room, route, messageId, threadId, created, senderId, sender,
  *   text, mentions, reactions}（mentions は「users/…」か名前を「、」でつないだもの、reactions は「✅×2」を「、」でつないだもの）
  * @param {Object} ctx {
- *   members: Array<{name, role, until}>, today: 'yyyy-MM-dd',
+ *   members: Array<{name, role, until}>, today: 'yyyy-MM-dd', since: 依頼を拾い始める日 'yyyy-MM-dd'（なければ制限なし）,
+ *   followDays, holidays: 完了の候補にするまでの営業日数と休業日,
  *   rules: routeRulesFrom の結果（チャットの依頼の言葉・チャットの依頼にしない言葉・チャットの完了の言葉・チャットの完了のリアクション）,
  *   companies: buildCompanyDictionary の結果 }
  * @return {Array<Object>} スレッドごと {threadId('chat:…'), route, state, owner, ownerBy, company, subject, since, lastDate,
@@ -696,35 +704,47 @@ function buildChatRequests(msgs, ctx) {
   var available = function (mem) { return mem && (!mem.until || !ctx.today || ctx.today <= mem.until); };
   var csNames = (ctx.members || []).filter(function (m) { return isCs(m) && available(m); }).map(function (m) { return m.name; }).sort();
 
-  // 投稿でメンションされた CS（ID でも、本文の「@名前」でも）
-  var mentionedCs = function (m) {
-    var out = [];
-    String(m.mentions || '').split('、').forEach(function (x) {
-      x = x.trim();
-      var mem = byId[x] || byName[chatNameKey_(x)];
-      if (isCs(mem) && out.indexOf(mem) < 0) out.push(mem);
-    });
-    var text = chatNameKey_(m.text);
-    (ctx.members || []).forEach(function (mem) {
-      if (isCs(mem) && text.indexOf('@' + chatNameKey_(mem.name)) >= 0 && out.indexOf(mem) < 0) out.push(mem);
-    });
-    return out;
-  };
   var stripPhrases = function (t) {
     var s = String(t || '');
     notRequest.forEach(function (w) { if (w) s = s.split(w).join(' '); });
     return s;
   };
+  // メンションされた人（自分は除く）
+  var mentionedOthers = function (m) {
+    var me = memberOf(m);
+    var out = [];
+    String(m.mentions || '').split('、').forEach(function (x) {
+      x = x.trim();
+      var mem = byId[x] || byName[chatNameKey_(x)];
+      if (mem && mem !== me && out.indexOf(mem) < 0) out.push(mem);
+    });
+    var text = chatNameKey_(m.text);
+    (ctx.members || []).forEach(function (mem) {
+      if (mem !== me && text.indexOf('@' + chatNameKey_(mem.name)) >= 0 && out.indexOf(mem) < 0) out.push(mem);
+    });
+    return out;
+  };
   var isRequest = function (m) {
-    if (DECISION_HEADING_RE_.test(String(m.text || ''))) return false; // 決定報告そのものは依頼ではない
-    if (mentionedCs(m).length) return true;
-    if (isCs(memberOf(m))) return false; // CS どうしの返信は、メンションがなければ依頼にしない
-    return !!firstHit_(stripPhrases(m.text), requestWords);
+    var text = String(m.text || '');
+    if (DECISION_HEADING_RE_.test(text)) return false; // 決定報告そのものは依頼ではない
+    if (ctx.since && String(m.created).slice(0, 10) < ctx.since) return false;
+    var others = mentionedOthers(m);
+    var toCs = others.filter(isCs);
+    var asks = !!firstHit_(stripPhrases(text), requestWords);
+    if (others.length && !toCs.length) return false; // CS 以外の人だけへの連絡
+    if (isCs(memberOf(m))) return toCs.length > 0 && asks; // CS どうしは、依頼の言葉があるときだけ
+    if (toCs.length) {
+      // お礼・返事だけ（「ありがとう」「OKです」など）で、依頼の言葉がないものは依頼にしない
+      var thanksOnly = notRequest.some(function (w) { return w && text.indexOf(w) >= 0; }) && !asks;
+      return !thanksOnly;
+    }
+    return asks;
   };
-  var doneReaction = function (m) {
+  var reactionIn = function (m, list) {
     var r = String(m.reactions || '');
-    return doneReactions.filter(function (e) { return e && r.indexOf(e) >= 0; })[0] || '';
+    return list.filter(function (e) { return e && r.indexOf(e) >= 0; })[0] || '';
   };
+  var doingReactions = R['チャットの対応中のリアクション'] || [];
 
   var threads = {}, order = [];
   msgs.forEach(function (m) {
@@ -742,7 +762,9 @@ function buildChatRequests(msgs, ctx) {
     var req = list[last], after = list.slice(last + 1);
     var csReplies = after.filter(function (m) { return isCs(memberOf(m)); });
     var doneBy = csReplies.filter(function (m) { return firstHit_(m.text, doneWords); }).pop();
-    var reaction = doneReaction(req);
+    var reaction = reactionIn(req, doneReactions);
+    var ack = reactionIn(req, doingReactions);
+    var lastPost = list[list.length - 1];
 
     var state, reason;
     if (doneBy) {
@@ -751,16 +773,26 @@ function buildChatRequests(msgs, ctx) {
     } else if (reaction) {
       state = TODO_STATE.DONE;
       reason = '依頼に ' + reaction + ' のリアクション';
-    } else if (csReplies.length) {
+    } else if (csReplies.length || ack) {
       state = TODO_STATE.DOING;
-      reason = memberOf(csReplies[csReplies.length - 1]).name + ' が返信（' + csReplies[csReplies.length - 1].created + '）';
+      reason = csReplies.length
+        ? memberOf(csReplies[csReplies.length - 1]).name + ' が返信（' + csReplies[csReplies.length - 1].created + '）'
+        : '依頼に ' + ack + ' のリアクション（だれかが引き受けた）';
+      // 対応中のまま、最後の投稿から追いかけの日数が過ぎたら、完了してよいか確かめる
+      if (ctx.followDays && ctx.today) {
+        var quietUntil = addBusinessDays(String(lastPost.created).slice(0, 10), ctx.followDays, ctx.holidays || []);
+        if (ctx.today >= quietUntil) {
+          state = TODO_STATE.DONE_CANDIDATE;
+          reason += '。そのあと ' + ctx.followDays + '営業日動きがない';
+        }
+      }
     } else {
       state = TODO_STATE.NEW;
       reason = (req.sender || 'だれか') + ' から依頼（' + req.created + '）';
     }
 
     var owner = '', ownerBy = '';
-    var mentioned = mentionedCs(req).filter(available)[0];
+    var mentioned = mentionedOthers(req).filter(isCs).filter(available)[0];
     if (mentioned) { owner = mentioned.name; ownerBy = 'チャットでメンションされた人'; }
     if (!owner) {
       var replier = csReplies.map(memberOf).filter(available).pop();
@@ -4157,7 +4189,9 @@ function buildTodoTab() {
     // Google Chat の依頼（設定_チャットのルーム）も、やることに混ぜる
     var chatMsgs = chatMsgsFromTab_();
     if (chatMsgs.length) {
-      var requests = buildChatRequests(chatMsgs, { members: ctx.members, today: ctx.today, rules: ctx.rules, companies: companyDictionary_() });
+      var requests = buildChatRequests(chatMsgs, {
+        members: ctx.members, today: ctx.today, rules: ctx.rules, companies: companyDictionary_(),
+        since: normalizeDateCell(settings['チャットの依頼を拾い始める日'], tz), followDays: ctx.followDays, holidays: ctx.holidays });
       var chat = buildChatTodos(requests, prev, manual);
       res.todos = res.todos.concat(chat.todos);
       res.changes = res.changes.concat(chat.changes);

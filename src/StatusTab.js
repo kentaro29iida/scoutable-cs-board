@@ -66,7 +66,9 @@ function buildTodoTab() {
     // Google Chat の依頼（設定_チャットのルーム）も、やることに混ぜる
     var chatMsgs = chatMsgsFromTab_();
     if (chatMsgs.length) {
-      var requests = buildChatRequests(chatMsgs, { members: ctx.members, today: ctx.today, rules: ctx.rules, companies: companyDictionary_() });
+      var requests = buildChatRequests(chatMsgs, {
+        members: ctx.members, today: ctx.today, rules: ctx.rules, companies: companyDictionary_(),
+        since: normalizeDateCell(settings['チャットの依頼を拾い始める日'], tz), followDays: ctx.followDays, holidays: ctx.holidays });
       var chat = buildChatTodos(requests, prev, manual);
       res.todos = res.todos.concat(chat.todos);
       res.changes = res.changes.concat(chat.changes);

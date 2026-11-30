@@ -56,3 +56,34 @@ test('担当の終了日を過ぎた CS には振らず、順番に割り振る�
   assert.strictEqual(todos.todos[0].state, '完了');
   assert.strictEqual(todos.changes.length, 0);
 });
+
+test('依頼にしないもの：お礼だけ・CS 以外だけへの連絡・CS どうしの報告・自分へのメンション・拾い始める日より前', () => {
+  const c = Object.assign({}, ctx, {
+    rules: g.routeRulesFrom([
+      ['チャットの依頼の言葉', 'お願いします'], ['チャットの依頼の言葉', 'でしょうか'],
+      ['チャットの依頼にしない言葉', 'ありがとう'], ['チャットの依頼にしない言葉', 'よろしくお願いします'],
+    ]),
+    since: '2026-12-01',
+  });
+  const one = (o) => run([M(Object.assign({ threadId: 'x' + (++n), created: '2026-12-01 10:00' }, o))], c).length;
+  assert.strictEqual(one({ sender: '森田 一郎', text: 'ありがとう〜!! @山川 花子' }), 0, 'お礼だけ');
+  assert.strictEqual(one({ sender: '森田 一郎', text: '@山川 花子 ありがとう、続けて設定をお願いします' }), 1, 'お礼があっても依頼の言葉があれば依頼');
+  assert.strictEqual(one({ sender: '山川 花子', text: '@森田 一郎 開始日はいつでしょうか' }), 0, 'CS 以外だけへの質問');
+  assert.strictEqual(one({ sender: '山川 花子', text: '@海野 太郎 受注明細を変更しています' }), 0, 'CS どうしの報告');
+  assert.strictEqual(one({ sender: '山川 花子', text: '@海野 太郎 明日の作業をお願いします' }), 1, 'CS どうしの依頼');
+  assert.strictEqual(one({ sender: '森田 一郎', text: '@森田 一郎 備忘録' }), 0, '自分へのメンション');
+  assert.strictEqual(one({ sender: '森田 一郎', text: '@山川 花子 利用期間の変更がありました' }), 1, 'セールスから CS への連絡');
+  assert.strictEqual(one({ sender: '森田 一郎', text: '@山川 花子 設定をお願いします', created: '2026-11-20 10:00' }), 0, '拾い始める日より前');
+});
+
+test('対応中のリアクションで対応中。対応中のまま動きがなければ完了の候補', () => {
+  const c = Object.assign({}, ctx, {
+    rules: g.routeRulesFrom([['チャットの依頼の言葉', 'お願いします'], ['チャットの対応中のリアクション', '🫡']]),
+    followDays: 2, holidays: [], today: '2026-12-01',
+  });
+  const req = M({ threadId: 'y1', created: '2026-12-01 10:00', sender: '森田 一郎', text: 'アカウント発行をお願いします', reactions: '🫡×1' });
+  assert.strictEqual(run([req], c)[0].state, '対応中');
+  const later = run([req], Object.assign({}, c, { today: '2026-12-03' }))[0];
+  assert.strictEqual(later.state, '完了の候補');
+  assert.match(later.reason, /2営業日動きがない/);
+});

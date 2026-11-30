@@ -101,7 +101,9 @@ function chatMsgRow_(m, sp, tz) {
     if (u.displayName) mentions.push(u.displayName);
   });
   var reactions = (m.emojiReactionSummaries || []).map(function (r) {
-    return ((r.emoji && (r.emoji.unicode || (r.emoji.customEmoji && r.emoji.customEmoji.uid))) || '?') + '×' + (r.reactionCount || 1);
+    // カスタム絵文字は名前（:kanryo: など）で残す。名前が取れなければ ID
+    var ce = r.emoji && r.emoji.customEmoji;
+    return ((r.emoji && r.emoji.unicode) || (ce && (ce.emojiName || ce.uid)) || '?') + '×' + (r.reactionCount || 1);
   });
   return [
     sp.room, sp.space, sp.route, m.name, (m.thread && m.thread.name) || '',
