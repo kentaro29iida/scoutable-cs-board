@@ -68,7 +68,11 @@ h1{margin:0;font-size:20px}
 .alog:first-of-type{border-top:0}
 .alog .t{color:var(--mut);font-size:11px}
 .alog button{border:0;background:none;color:var(--cs);font:inherit;font-size:11px;cursor:pointer;float:right}
-.alog .to{font-weight:700}
+.alog .nm{font-weight:700;margin-top:2px}
+.alog .sj{color:var(--mut);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.alog .chain{margin:2px 0}
+.alog.click{cursor:pointer;margin:0 -6px;padding:7px 6px;border-radius:6px}
+.alog.click:hover{background:#FAF9F6}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1B1C1E;color:#fff;padding:9px 14px;border-radius:9px;
   display:none;gap:14px;align-items:center;font-size:13px;z-index:11}
 .toast button{border:0;background:none;color:#9DB4FF;font:inherit;cursor:pointer}
@@ -223,14 +227,24 @@ function render() {
 
   var al = document.getElementById('alog'); al.textContent = '';
   d.autoLog.forEach(function (x) {
-    var a = el('div', 'alog');
-    var top = el('div', 't', x.at.slice(5, 16));
-    if (d.canUndo && !x.undone && x.before) { var ub = el('button', null, '元に戻す'); ub.onclick = function () { undo(x.no); }; top.append(ub); }
+    var a = el('div', 'alog' + (x.threadId ? ' click' : ''));
+    var top = el('div', 't', x.at.slice(5, 16) + (x.count > 1 ? '　（自動で ' + x.count + '回）' : ''));
+    if (d.canUndo && !x.undone && x.before) {
+      var ub = el('button', null, '元に戻す'); ub.title = 'いちばん新しい変更（' + x.before + ' → ' + x.after + '）を戻す';
+      ub.onclick = function (e) { e.stopPropagation(); undo(x.no); }; top.append(ub);
+    }
     if (x.undone) top.append(el('span', null, '　（元に戻した）'));
-    var tx = el('div'); tx.append(el('b', null, short(x.company) || '（会社未特定）'), document.createTextNode('　' + x.before + ' → '),
-      el('span', 'to', x.after));
+    var name = el('div', 'nm', short(x.company) || '（会社未特定）');
+    var sub = el('div', 'sj', x.subject || '');
+    var ch = el('div', 'chain');
+    x.chain.forEach(function (s, i) {
+      if (i) ch.append(document.createTextNode(' → '));
+      ch.append(i === x.chain.length - 1 ? el('b', null, s) : el('span', 'mut', s));
+    });
     var why = el('div', 'mut', x.reason); why.style.fontSize = '11px';
-    a.append(top, tx, why); al.append(a);
+    a.append(top, name, sub, ch, why);
+    if (x.threadId) clickable(a, x.threadId);
+    al.append(a);
   });
   if (!d.autoLog.length) al.append(el('div', 'empty', 'まだありません'));
   document.getElementById('foot').textContent = 'メールの取り込み ' + (d.lastMail || '—') + '　／　画面の更新 ' + d.generatedAt.slice(11, 16) +

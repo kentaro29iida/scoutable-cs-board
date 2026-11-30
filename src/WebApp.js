@@ -80,12 +80,12 @@ function getBoardData() {
   });
   reviews.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
 
-  // 最近自動で動いたもの（新しい順に20件）
+  // 最近自動で動いたもの（1スレッド1件にまとめ、新しい順に20件）
   var L = function (k) { return headerIndex(AUTO_LOG_HEADER, k); };
-  var autoLog = displayRows_(SHEETS.AUTO_LOG, AUTO_LOG_HEADER.length).map(function (r) {
-    return { no: r[L('no')], at: normalizeDateTime(r[L('at')]), company: r[L('company')], subject: r[L('subject')],
-             before: r[L('before')], after: r[L('after')], reason: r[L('reason')], undone: r[L('undone')] };
-  }).sort(function (a, b) { return String(b.at).localeCompare(String(a.at)) || Number(b.no) - Number(a.no); }).slice(0, 20);
+  var autoLog = groupAutoLog(displayRows_(SHEETS.AUTO_LOG, AUTO_LOG_HEADER.length).map(function (r) {
+    return { no: r[L('no')], at: normalizeDateTime(r[L('at')]), threadId: r[L('thread_id')], company: r[L('company')],
+             subject: r[L('subject')], before: r[L('before')], after: r[L('after')], reason: r[L('reason')], undone: r[L('undone')] };
+  }), 20);
 
   var st = PropertiesService.getScriptProperties().getProperty('STATUS_mail');
   return {

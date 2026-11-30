@@ -52,3 +52,22 @@ test('要確認：すること・確認済みのキー（中身が変われば�
   assert.deepStrictEqual(Object.keys(done), [k]);
   assert.strictEqual(done[k].by, '山川花子');
 });
+
+test('最近自動で動いたもの：1スレッド1件にまとめ、移り変わりを並べる', () => {
+  const E = (no, at, threadId, before, after, company = '') => ({ no: String(no), at, threadId, company, subject: 's', before, after, reason: 'r' + no, undone: '' });
+  const cards = J(g.groupAutoLog([
+    E(1, '2026-11-30 12:37', 'a', '先方待ち', '完了の候補', '架空商事'),
+    E(2, '2026-11-30 12:43', 'b', '先方待ち', '完了の候補'),
+    E(3, '2026-11-30 13:07', 'a', '先方待ち', '完了の候補', '架空商事'),
+    E(4, '2026-11-30 13:27', 'b', '完了の候補', '先方待ち', '架空工業'),
+    E(5, '2026-11-30 13:07', 'c', '未着手', '先方待ち'),
+    E(6, '2026-11-30 13:13', 'c', '対応中', '先方待ち'),
+  ], 10));
+  assert.deepStrictEqual(cards.map((c) => [c.threadId, c.no, c.count]), [['b', '4', 2], ['c', '6', 2], ['a', '3', 2]]);
+  assert.deepStrictEqual(cards[0].chain, ['先方待ち', '完了の候補', '先方待ち']);
+  assert.strictEqual(cards[0].company, '架空工業');
+  assert.deepStrictEqual(cards[1].chain, ['未着手', '先方待ち', '対応中', '先方待ち']);
+  assert.deepStrictEqual(cards[2].chain, ['先方待ち', '完了の候補', '先方待ち', '完了の候補']);
+  assert.strictEqual(cards[2].reason, 'r3');
+  assert.strictEqual(g.groupAutoLog([E(1, 'x', 'a', '', '未着手')], 0).length, 0);
+});

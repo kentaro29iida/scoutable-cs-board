@@ -117,3 +117,35 @@ function resolvedReviewKeys(rows) {
   Object.keys(latest).forEach(function (k) { if (latest[k].action === '確認済み') out[k] = { at: latest[k].at, by: latest[k].by }; });
   return out;
 }
+
+/**
+ * 「最近自動で動いたもの」を、スレッドごとに1件（1案件1カセット）にまとめる。
+ * いちばん新しい変更を見出しにし、それまでの状態の移り変わりを chain に入れる。
+ * @param {Array<Object>} entries データ_自動の記録の行 {no, at, threadId, company, subject, before, after, reason, undone}
+ * @param {number} limit 出すスレッドの数
+ * @return {Array<Object>} 新しい順。{no, at, threadId, company, subject, before, after, reason, undone, count, chain}
+ */
+function groupAutoLog(entries, limit) {
+  var byThread = {}, order = [];
+  entries.forEach(function (e) {
+    var k = e.threadId || ('no:' + e.no);
+    if (!byThread[k]) { byThread[k] = []; order.push(k); }
+    byThread[k].push(e);
+  });
+  var cards = order.map(function (k) {
+    var list = byThread[k].slice().sort(function (a, b) {
+      return String(a.at).localeCompare(String(b.at)) || Number(a.no) - Number(b.no);
+    });
+    var last = list[list.length - 1];
+    var chain = [];
+    list.forEach(function (e) {
+      [e.before, e.after].forEach(function (s) { if (s && chain[chain.length - 1] !== s) chain.push(s); });
+    });
+    return Object.assign({}, last, {
+      company: list.map(function (e) { return e.company; }).filter(Boolean).pop() || '',
+      count: list.length, chain: chain.slice(-5)
+    });
+  });
+  cards.sort(function (a, b) { return String(b.at).localeCompare(String(a.at)) || Number(b.no) - Number(a.no); });
+  return cards.slice(0, limit);
+}
