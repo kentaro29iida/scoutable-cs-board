@@ -44,7 +44,8 @@ function buildTodoTab() {
     var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
     var routed = displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length).map(function (r) {
       return { threadId: r[R('thread_id')], subject: r[R('subject')], route: r[R('route')], company: r[R('company')],
-               owner: r[R('owner')], lastDate: normalizeDateTime(r[R('last_date')]), excerpt: r[R('excerpt')] };
+               owner: r[R('owner')], lastDate: normalizeDateTime(r[R('last_date')]), excerpt: r[R('excerpt')],
+               fixed: r[R('fixed')] };
     });
     var M = function (k) { return headerIndex(MAIL_HEADER, k); };
     var byThread = {};

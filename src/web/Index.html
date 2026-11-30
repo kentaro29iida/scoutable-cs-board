@@ -56,9 +56,39 @@ h1{margin:0;font-size:20px}
 .alog button{border:0;background:none;color:var(--cs);font:inherit;font-size:11px;cursor:pointer;float:right}
 .alog .to{font-weight:700}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1B1C1E;color:#fff;padding:9px 14px;border-radius:9px;
-  display:none;gap:14px;align-items:center;font-size:13px;z-index:10}
+  display:none;gap:14px;align-items:center;font-size:13px;z-index:11}
 .toast button{border:0;background:none;color:#9DB4FF;font:inherit;cursor:pointer}
 .foot{font-size:11px;color:var(--mut)}
+.it,.panel .row.click{cursor:pointer}
+.it:hover,.panel .row.click:hover{background:#FAF9F6}
+.it.sel{box-shadow:inset 3px 0 0 var(--cs);background:#F3F5FD}
+.it:focus-visible,.panel .row.click:focus-visible{outline:2px solid var(--cs);outline-offset:-2px}
+.unk{color:var(--mut);border-bottom:1px dashed #B9B6AE}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(480px,100%);background:#fff;border-left:1px solid var(--line);
+  box-shadow:-10px 0 28px rgba(0,0,0,.10);z-index:9;overflow:auto;padding:14px 18px 32px;display:none}
+.drawer.open{display:block}
+.drawer h2{margin:2px 0 2px;font-size:17px}
+.drawer h3{margin:18px 0 6px;font-size:13px}
+.drawer .x{float:right;border:1px solid var(--line);background:#fff;border-radius:7px;padding:3px 10px;font:inherit;cursor:pointer}
+.btn{display:inline-block;border:1px solid var(--line);background:#fff;border-radius:7px;padding:5px 11px;font:inherit;cursor:pointer;
+  color:var(--text);text-decoration:none}
+.btn.pri{background:var(--cs);border-color:var(--cs);color:#fff}
+.btn.on{background:var(--text);border-color:var(--text);color:#fff}
+.btn:disabled{opacity:.45;cursor:default}
+.btns{display:flex;flex-wrap:wrap;gap:6px}
+.why{display:grid;grid-template-columns:64px 1fr;gap:6px 10px;margin:0}
+.why dt{color:var(--mut)}
+.why dd{margin:0;min-width:0}
+.why .s{display:block;color:var(--mut);font-size:11px}
+.fix{display:grid;grid-template-columns:64px 1fr;gap:8px 10px;align-items:center;background:#FAF9F6;border:1px solid var(--line);
+  border-radius:9px;padding:10px}
+.fix select,.fix input[type=text]{font:inherit;padding:5px 7px;border:1px solid #CFCCC4;border-radius:6px;width:100%;background:#fff}
+.fix .full{grid-column:1/-1}
+.mail{border:1px solid var(--line);border-radius:9px;padding:8px 10px;margin-bottom:8px}
+.mail .h{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.mail .h .k{font-size:10px;padding:0 5px;border-radius:4px;background:#ECEAE4;color:var(--mut)}
+.mail .b{white-space:pre-wrap;word-break:break-word;margin-top:4px}
+.hist{font-size:11px;color:var(--mut)}
 @media (max-width:760px){.it{grid-template-columns:24px 30px 1fr 70px}.it .c3,.it .c4{display:none}.panel .row{grid-template-columns:1fr}}
 </style>
 </head>
@@ -91,9 +121,11 @@ h1{margin:0;font-size:20px}
     <div id="alog"></div>
   </aside>
 </main>
+<div class="drawer" id="drawer" role="dialog" aria-modal="false" aria-labelledby="dTitle"></div>
+<datalist id="companyList"></datalist>
 <div class="toast" id="toast" role="status"><span id="toastMsg"></span><button id="toastUndo" hidden>元に戻す</button></div>
 <script>
-var DATA = null, FILTER = 'all', busy = false;
+var DATA = null, FILTER = 'all', busy = false, OPEN = null, DETAIL = null, COMPANIES = null;
 function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 function md(d) { return d ? Number(d.slice(5, 7)) + '/' + Number(d.slice(8, 10)) : ''; }
 function short(n) { return String(n || '').replace(/株式会社|有限会社|合同会社|医療法人(社団|財団)?|社会福祉法人|学校法人|一般社団法人|公益財団法人|[(（]株[)）]/g, '').trim(); }
@@ -120,18 +152,19 @@ function render() {
   document.getElementById('waitTitle').textContent = '先方待ち・社内待ち ' + d.board.waiting.length + '件';
   var wp = document.getElementById('waitPanel'); wp.textContent = '';
   d.board.waiting.forEach(function (t) {
-    var r = el('div', 'row');
+    var r = el('div', 'row click');
     r.append(el('span', null, t.state + (t.followOn ? '（' + md(t.followOn) + ' まで）' : '')),
-      el('span', 'cell', short(t.company) + '　' + t.subject), el('span', 'mut cell', (t.owner || '担当未定')));
-    wp.append(r);
+      el('span', 'cell', (short(t.company) || '（会社未特定）') + '　' + t.subject), el('span', 'mut cell', (t.owner || '担当未定')));
+    clickable(r, t.threadId); wp.append(r);
   });
   if (!d.board.waiting.length) wp.append(el('div', 'empty', '先方待ち・社内待ちはありません'));
 
   document.getElementById('revTitle').textContent = '要確認 ' + d.reviews.length + '件';
   var rp = document.getElementById('revPanel'); rp.textContent = '';
   d.reviews.forEach(function (x) {
-    var r = el('div', 'row');
-    r.append(el('span', 'mut', x.kind), el('span', 'cell', short(x.company) + '　' + x.title + '：' + x.detail), el('span', 'mut', x.date.slice(5, 16)));
+    var r = el('div', 'row' + (x.threadId ? ' click' : ''));
+    r.append(el('span', 'mut', x.kind), el('span', 'cell', (short(x.company) || '（会社未特定）') + '　' + x.title + '：' + x.detail), el('span', 'mut', x.date.slice(5, 16)));
+    if (x.threadId) clickable(r, x.threadId);
     rp.append(r);
   });
   if (!d.reviews.length) rp.append(el('div', 'empty', '要確認はありません'));
@@ -144,20 +177,22 @@ function render() {
     var list = el('div', 'list');
     if (!items.length) list.append(el('div', 'empty', 'ありません'));
     items.forEach(function (t) {
-      var row = el('div', 'it' + (g.overdue ? ' over' : ''));
+      var row = el('div', 'it' + (g.overdue ? ' over' : '') + (OPEN === t.threadId ? ' sel' : ''));
       var cb = el('input'); cb.type = 'checkbox'; cb.disabled = !t.canOperate || busy;
+      cb.onclick = function (e) { e.stopPropagation(); };
       cb.setAttribute('aria-label', short(t.company) + '：' + t.todo + 'を完了にする');
       cb.onchange = function () { setState(t, '完了'); };
       var u = el('span', 'u u-' + t.urgency, t.urgency);
       var dodiv = el('span', 'do' + (t.hot ? ' hot' : ''));
       dodiv.append(el('b', null, t.todo), el('span', 'sub', t.subject + '　' + (t.excerpt || '').slice(0, 80)));
       dodiv.title = t.reason;
-      var co = el('span', 'cell c3', short(t.company) || '（会社未特定）');
+      var co = el('span', 'cell c3' + (t.company ? '' : ' unk'), short(t.company) || '（会社未特定）');
       var who = el('span', 'cell c4');
       var rl = t.route === 'CS' ? 'rl rl-cs' : t.route === 'セールス' ? 'rl rl-sales' : 'rl rl-check';
-      who.append(el('span', rl, t.route), document.createTextNode(t.owner || '未割当'));
+      who.append(el('span', rl, t.route), t.owner ? document.createTextNode(t.owner) : el('span', 'unk', '未割当'));
       var due = el('span', 'due' + (g.overdue ? ' hot' : ''), md(t.due));
-      row.append(cb, u, dodiv, co, who, due); list.append(row);
+      row.append(cb, u, dodiv, co, who, due);
+      clickable(row, t.threadId); list.append(row);
     });
     gs.append(list);
   });
@@ -175,7 +210,146 @@ function render() {
   });
   if (!d.autoLog.length) al.append(el('div', 'empty', 'まだありません'));
   document.getElementById('foot').textContent = 'メールの取り込み ' + (d.lastMail || '—') + '　／　画面の更新 ' + d.generatedAt.slice(11, 16) +
-    '（1分ごとに自動で更新）。チェックを入れると完了（元に戻せます）。';
+    '（1分ごとに自動で更新）。チェックを入れると完了（元に戻せます）。行を押すと、理由とメールを見て直せます。';
+}
+function clickable(node, threadId) {
+  node.tabIndex = 0; node.setAttribute('role', 'button');
+  node.onclick = function () { openDetail(threadId); };
+  node.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(threadId); } };
+}
+function openDetail(threadId) {
+  OPEN = threadId; DETAIL = null; render();
+  var dr = document.getElementById('drawer'); dr.textContent = ''; dr.classList.add('open');
+  dr.append(el('button', 'x', '閉じる ×'), el('div', 'empty', '読み込み中…'));
+  dr.firstChild.onclick = closeDetail;
+  google.script.run.withSuccessHandler(function (d) {
+    if (OPEN !== threadId) return;
+    if (!d.ok) { toast(d.message); closeDetail(); return; }
+    DETAIL = d; renderDetail();
+    if (d.canFix && !COMPANIES) loadCompanies();
+  }).withFailureHandler(function (e) { toast('読み込めませんでした：' + e.message); closeDetail(); }).getTodoDetail(threadId);
+}
+function closeDetail() {
+  OPEN = null; DETAIL = null; document.getElementById('drawer').classList.remove('open'); render();
+}
+function loadCompanies() {
+  google.script.run.withSuccessHandler(function (list) {
+    COMPANIES = list; var dl = document.getElementById('companyList'); dl.textContent = '';
+    list.forEach(function (n) { var o = el('option'); o.value = n; dl.append(o); });
+  }).getCompanyNames();
+}
+function why(dl, label, main, sub, unknown) {
+  var dd = el('dd'); dd.append(el('b', unknown ? 'unk' : null, main));
+  if (sub) dd.append(el('span', 's', sub));
+  dl.append(el('dt', null, label), dd);
+}
+function renderDetail() {
+  var d = DETAIL, dr = document.getElementById('drawer'); dr.textContent = '';
+  var x = el('button', 'x', '閉じる ×'); x.onclick = closeDetail; dr.append(x);
+  var h = el('h2', null, d.company || '（会社未特定）'); h.id = 'dTitle'; dr.append(h, el('div', 'mut', d.subject));
+
+  var top = el('div', 'btns'); top.style.marginTop = '10px';
+  if (d.gmail) {
+    var a = el('a', 'btn pri', 'Gmail で元のメールを開く ↗'); a.href = d.gmail; a.target = '_blank'; a.rel = 'noopener';
+    top.append(a);
+  }
+  dr.append(top);
+  if (d.gmail) dr.append(el('div', 'hist', '自分の受信箱（グループのメール）で探します。届いていないアカウントでは見つかりません。'));
+
+  // 状態
+  dr.append(el('h3', null, '状態'));
+  var sb = el('div', 'btns');
+  ['未着手', '対応中', '先方待ち', '社内待ち', '完了'].forEach(function (s) {
+    var b = el('button', 'btn' + (d.state === s ? ' on' : ''), s);
+    b.disabled = !d.canOperate || busy || d.state === s;
+    b.onclick = function () { setState({ threadId: d.threadId, company: d.company, state: d.state }, s); };
+    sb.append(b);
+  });
+  dr.append(sb);
+  if (!d.canOperate) dr.append(el('div', 'hist', d.state ? 'この行の状態を変える権限がありません' : 'やることの一覧に出ない行き先です（行き先を直すと出ます）'));
+
+  // なぜこの表示か
+  dr.append(el('h3', null, 'なぜこの表示か'));
+  var w = el('dl', 'why');
+  why(w, '状態', d.state || '—', d.stateReason + (d.followOn ? '（追いかけの日 ' + d.followOn + '）' : ''));
+  why(w, '行き先', d.route, d.routeReason);
+  why(w, '会社', d.company || '（会社未特定）', d.company ? '手がかり：' + (d.companyBy || '—') + (d.agency ? '　代理店：' + d.agency : '')
+    : '件名・本文に登録済みの会社名がなく、送信元のドメインもまだ会社とつながっていません。下の「直す」で決められます。', !d.company);
+  why(w, '担当', d.owner || '未割当', d.owner ? '' : (d.route === 'セールス' ? 'セールスのだれもまだ送っていません。' :
+    'CS のだれもまだ返信していないか、署名から名前を読み取れませんでした。') + '下の「直す」で決められます。', !d.owner);
+  if (d.fixed) why(w, '人の直し', d.fixed, '直したものは、自動の更新でも上書きされません');
+  dr.append(w);
+
+  // 直す
+  if (d.canFix) {
+    dr.append(el('h3', null, '直す'));
+    var f = el('div', 'fix');
+    var rs = el('select'); rs.id = 'fRoute';
+    [['CS', 'CS'], ['セールス', 'セールス'], ['要確認', '要確認'], ['申込受付', '申込受付（一覧に出さない）'], ['対応不要', '対応不要（一覧から外す）']]
+      .forEach(function (o) { var op = el('option', null, o[1]); op.value = o[0]; op.selected = o[0] === d.route; rs.append(op); });
+    var ci = el('input'); ci.type = 'text'; ci.id = 'fCompany'; ci.setAttribute('list', 'companyList'); ci.value = d.company || '';
+    ci.placeholder = '会社名（候補から選ぶか入力）';
+    var os = el('select'); os.id = 'fOwner';
+    var none = el('option', null, '（未割当のまま）'); none.value = ''; os.append(none);
+    (DATA ? DATA.members : []).forEach(function (m) {
+      var op = el('option', null, m.name + '（' + m.role + '）'); op.value = m.name; op.selected = m.name === d.owner; os.append(op);
+    });
+    var lab = function (t, forId) { var l = el('label', null, t); l.htmlFor = forId; return l; };
+    f.append(lab('行き先', 'fRoute'), rs, lab('会社', 'fCompany'), ci, lab('担当', 'fOwner'), os);
+    d.domains.forEach(function (x, i) {
+      var wrap = el('label', 'full'); var cb = el('input'); cb.type = 'checkbox'; cb.className = 'fLearn'; cb.value = x.domain;
+      wrap.append(cb, document.createTextNode(' ' + x.domain + ' からのメールは、これからもこの会社にする' + (x.company ? '（いまは「' + x.company + '」）' : '')));
+      f.append(wrap);
+    });
+    var save = el('button', 'btn pri full', '直す'); save.style.justifySelf = 'start';
+    save.onclick = function () { saveFix(save); };
+    f.append(save, el('div', 'hist full', '直したことは「入力_振り分けの修正」に名前つきで残り、次の自動更新でも上書きされません。'));
+    dr.append(f);
+  }
+
+  // メールの流れ
+  dr.append(el('h3', null, 'メール（新しい順・' + d.mails.length + '件）'));
+  d.mails.forEach(function (m) {
+    var c = el('div', 'mail'), hh = el('div', 'h');
+    hh.append(el('b', null, m.fromName || m.fromEmail), el('span', 'k', m.fromKind), el('span', 'mut', m.date.slice(5, 16)));
+    c.append(hh);
+    if (m.subject && m.subject !== d.subject) c.append(el('div', 'mut', m.subject));
+    c.append(el('div', 'b', m.excerpt || '（本文なし）'));
+    if (m.attachments) c.append(el('div', 'hist', '添付：' + m.attachments));
+    dr.append(c);
+  });
+  if (!d.mails.length) dr.append(el('div', 'empty', 'メールがありません'));
+
+  if (d.history.length) {
+    dr.append(el('h3', null, '人が変えた記録'));
+    d.history.forEach(function (x) { dr.append(el('div', 'hist', x.at.slice(5, 16) + '　' + x.by + '：' + x.field + 'を「' + x.value + '」')); });
+  }
+}
+function saveFix(btn) {
+  var d = DETAIL; if (!d) return;
+  var ch = {}, route = document.getElementById('fRoute').value, company = document.getElementById('fCompany').value.trim(),
+    owner = document.getElementById('fOwner').value;
+  if (route !== d.route) ch.route = route;
+  if (company && company !== d.company) ch.company = company;
+  if (owner && owner !== d.owner) ch.owner = owner;
+  var learn = Array.prototype.filter.call(document.querySelectorAll('.fLearn'), function (c) { return c.checked; })[0];
+  if (learn) {
+    if (!company) { toast('覚えさせる会社名を入れてください'); return; }
+    ch.learnDomain = learn.value; ch.company = company;
+  }
+  if (!Object.keys(ch).length) { toast('変わったところがありません'); return; }
+  btn.disabled = true; btn.textContent = '直しています…'; busy = true;
+  var prevRoute = d.route, id = d.threadId;
+  google.script.run.withSuccessHandler(function (r) {
+    busy = false;
+    var undo = (r.ok && ch.route) ? function () {
+      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(); if (OPEN === id) openDetail(id); })
+        .fixRouteFromWeb(id, { route: prevRoute });
+    } : null;
+    toast((d.company ? short(d.company) + '：' : '') + r.message, undo);
+    load(); if (OPEN === id) openDetail(id);
+  }).withFailureHandler(function (e) { busy = false; toast('直せませんでした：' + e.message); if (OPEN === id) openDetail(id); })
+    .fixRouteFromWeb(id, ch);
 }
 function load() {
   google.script.run.withSuccessHandler(function (d) { DATA = d; render(); })
@@ -186,10 +360,11 @@ function setState(t, state) {
   google.script.run.withSuccessHandler(function (r) {
     busy = false;
     if (!r.ok) { toast(r.message); load(); return; }
-    toast(short(t.company) + '：' + r.message, function () {
-      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(); }).setTodoStateFromWeb(t.threadId, r.before, state);
+    toast((short(t.company) || '（会社未特定）') + '：' + r.message, function () {
+      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(); if (OPEN === t.threadId) openDetail(t.threadId); })
+        .setTodoStateFromWeb(t.threadId, r.before, state);
     });
-    load();
+    load(); if (OPEN === t.threadId) openDetail(t.threadId);
   }).withFailureHandler(function (e) { busy = false; toast('変えられませんでした：' + e.message); load(); })
     .setTodoStateFromWeb(t.threadId, state, t.state);
 }
@@ -202,6 +377,7 @@ document.querySelectorAll('.seg button').forEach(function (b) {
 });
 document.getElementById('waitBtn').onclick = function () { var p = document.getElementById('waitPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '一覧を開く' : '閉じる'; };
 document.getElementById('revBtn').onclick = function () { var p = document.getElementById('revPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '中身を見る' : '閉じる'; };
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && OPEN) closeDetail(); });
 load();
 setInterval(function () { if (!busy && document.visibilityState === 'visible') load(); }, 60000);
 </script>

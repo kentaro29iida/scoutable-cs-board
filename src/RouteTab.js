@@ -6,8 +6,27 @@
 var ROUTE_HEADER = [
   'スレッドID (thread_id)', '最後 (last_date)', '件名 (subject)', '行き先 (route)', '理由 (reason)',
   '会社 (company)', '会社の手がかり (company_by)', '代理店 (agency)', '担当 (owner)', '最後の区分 (last_kind)',
-  '外部が書いた (external_wrote)', '最新の抜粋 (excerpt)', '届いたグループ (groups)'
+  '外部が書いた (external_wrote)', '最新の抜粋 (excerpt)', '届いたグループ (groups)', '人が直した (fixed)'
 ];
+
+var ROUTE_FIX_HEADER = ['日時 (at)', 'スレッドID (thread_id)', '項目 (field)', '値 (value)', 'だれ (by)', 'メモ (note)'];
+var DOMAIN_COMPANY_HEADER = ['日時 (at)', 'ドメイン (domain)', '会社 (company)', 'だれ (by)', '元のスレッド (thread_id)'];
+
+/** 入力_振り分けの修正（タブがなければ空）。 */
+function routeFixes_() {
+  return latestRouteFixes(hasTab_(SHEETS.ROUTE_FIXES) ? displayRows_(SHEETS.ROUTE_FIXES, ROUTE_FIX_HEADER.length) : []);
+}
+
+/** 入力_ドメインの会社（タブがなければ空）。 */
+function knownDomains_() {
+  return knownDomainsFrom(hasTab_(SHEETS.DOMAIN_COMPANIES) ? displayRows_(SHEETS.DOMAIN_COMPANIES, DOMAIN_COMPANY_HEADER.length) : []);
+}
+
+/** 振り分けの1件を、データ_振り分けの1行にする。 */
+function routeRow_(x) {
+  return [x.threadId, x.lastDate, x.subject, x.route, x.reason, x.company, x.companyBy, x.agency, x.owner,
+    x.lastKind, x.externalWrote, x.excerpt, x.groups, x.fixed || ''];
+}
 
 /** 設定_代理店の「メールのドメイン」から、ドメイン → 代理店 の対応を作る。 */
 function agencyByDomain_() {
@@ -56,7 +75,8 @@ function buildRouteTab() {
       salesGroups: list('セールスのグループアドレス'),
       members: activeMembers_(),
       agencyByDomain: agencyByDomain_(),
-      companies: buildCompanyDictionary(names, agencies)
+      companies: buildCompanyDictionary(names, agencies),
+      knownDomains: knownDomains_()
     };
 
     var T = function (k) { return headerIndex(THREAD_HEADER, k); };
@@ -77,11 +97,9 @@ function buildRouteTab() {
       };
     });
 
-    var routed = routeThreads(threads, msgs, ctx);
-    var rows = routed.map(function (x) {
-      return [x.threadId, x.lastDate, x.subject, x.route, x.reason, x.company, x.companyBy, x.agency, x.owner,
-        x.lastKind, x.externalWrote, x.excerpt, x.groups];
-    });
+    var fixes = routeFixes_();
+    var routed = routeThreads(threads, msgs, ctx).map(function (x) { return applyRouteFix(x, fixes[x.threadId]); });
+    var rows = routed.map(routeRow_);
     replaceTextTab_(SHEETS.ROUTES, ROUTE_HEADER, rows);
 
     var count = {};

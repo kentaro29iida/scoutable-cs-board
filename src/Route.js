@@ -154,6 +154,10 @@ function routeThreads(threads, msgs, ctx) {
       if (ctx.agencyByDomain[d]) { if (!agency) agency = ctx.agencyByDomain[d]; }
       else if (!addressIn_('x@' + d, free)) customerDomains.push(d);
     });
+    // 人が「このドメインはこの会社」と決めたものは、文中の社名より先に使う
+    var known = ctx.knownDomains || {};
+    var kd = customerDomains.filter(function (d) { return known[d]; })[0];
+    if (kd) return { t: t, list: list, company: { name: known[kd] }, companyBy: '人が決めたドメイン（' + kd + '）', agency: agency, customerDomains: customerDomains };
     if (company && customerDomains.length === 1) learned[customerDomains[0]] = company;
     return { t: t, list: list, company: company, companyBy: company ? '社名' : '', agency: agency, customerDomains: customerDomains };
   });
@@ -250,4 +254,71 @@ function routeThreads(threads, msgs, ctx) {
       owner: owner, lastKind: t.lastKind, externalWrote: !!lastExternal, excerpt: t.lastExcerpt, groups: t.groups
     };
   });
+}
+
+// ---- 人の直し（画面の「直す」から。入力_振り分けの修正・入力_ドメインの会社） ----
+
+/** 人が直せる項目。入力_振り分けの修正の「項目」列の言葉。 */
+var ROUTE_FIX_FIELD = { ROUTE: '行き先', COMPANY: '会社', OWNER: '担当' };
+
+/**
+ * 入力_振り分けの修正の行から、スレッドごと・項目ごとにいちばん新しい直しを選ぶ。
+ * @param {Array<Array>} rows [日時, スレッドID, 項目, 値, だれ, メモ]
+ * @return {Object<string, Object<string, {value:string, by:string, at:string}>>} スレッドID → 項目 → 直し
+ */
+function latestRouteFixes(rows) {
+  var out = {};
+  rows.forEach(function (r) {
+    var at = normalizeDateTime(r[0]), id = String(r[1] || ''), field = String(r[2] || '').trim();
+    if (!id || !field) return;
+    var byField = out[id] = out[id] || {};
+    if (!byField[field] || at >= byField[field].at) byField[field] = { value: String(r[3] == null ? '' : r[3]).trim(), by: String(r[4] || ''), at: at };
+  });
+  return out;
+}
+
+/**
+ * 入力_ドメインの会社の行から、ドメイン → 会社 を作る（新しい行が勝つ。会社が空なら覚えたのを消す）。
+ * @param {Array<Array>} rows [日時, ドメイン, 会社, だれ, 元のスレッド]
+ */
+function knownDomainsFrom(rows) {
+  var latest = {};
+  rows.forEach(function (r) {
+    var at = normalizeDateTime(r[0]), d = String(r[1] || '').trim().toLowerCase();
+    if (d && (!latest[d] || at >= latest[d].at)) latest[d] = { at: at, company: String(r[2] || '').trim() };
+  });
+  var out = {};
+  Object.keys(latest).forEach(function (d) { if (latest[d].company) out[d] = latest[d].company; });
+  return out;
+}
+
+/**
+ * 振り分けの1件に人の直しを当てる。行き先・会社・担当を上書きし、fixed に「何をだれが直したか」を入れる。
+ * 理由（reason）は自動の理由のまま残す（同じ直しを何度当てても同じ結果になる）。
+ * @param {Object} r routeThreads の1件
+ * @param {?Object<string,{value,by,at}>} fix latestRouteFixes の1スレッド分
+ */
+function applyRouteFix(r, fix) {
+  var out = Object.assign({}, r, { fixed: '' });
+  if (!fix) return out;
+  var notes = [];
+  var f = fix[ROUTE_FIX_FIELD.ROUTE];
+  if (f && f.value) { out.route = f.value; notes.push('行き先（' + f.by + '）'); }
+  f = fix[ROUTE_FIX_FIELD.COMPANY];
+  if (f && f.value) { out.company = f.value; out.companyBy = '人が決めた'; notes.push('会社（' + f.by + '）'); }
+  f = fix[ROUTE_FIX_FIELD.OWNER];
+  if (f && f.value) { out.owner = f.value; notes.push('担当（' + f.by + '）'); }
+  out.fixed = notes.join('、');
+  return out;
+}
+
+/**
+ * 直してよいか（§24.2）。CS・管理者はすべて、セールスはセールスと要確認の行だけ。
+ * @param {string} role
+ * @param {string} route
+ */
+function canFixRoute(role, route) {
+  if (role === '管理者' || role === 'CS') return true;
+  if (role === 'セールス') return route === ROUTE.SALES || route === ROUTE.CHECK;
+  return false;
 }

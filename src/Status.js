@@ -105,21 +105,33 @@ function ruleState(list, ctx) {
 
 /**
  * 人が決めた状態（画面の操作・元に戻す）を当てる。人が決めたあとに新しいメールが来ていなければ、人の状態を使う。
+ * 人が「先方待ち」にしたものも、決めた日から追いかけの日数が過ぎたら「追いかけ」に戻す（ctx があるとき）。
  * @param {Object} rule ruleState の結果
  * @param {?{state:string, at:string, by:string}} manual いちばん新しい人の操作
  * @param {string} lastMessageDate スレッドの最後のメッセージの日時
+ * @param {Object=} ctx ruleState の ctx（followDays, holidays, today）
  */
-function effectiveState(rule, manual, lastMessageDate) {
+function effectiveState(rule, manual, lastMessageDate, ctx) {
   if (manual && manual.state && String(manual.at) >= String(lastMessageDate)) {
+    var who = manual.by || '人';
+    if (manual.state === TODO_STATE.WAIT_CLIENT && ctx) {
+      var followOn = addBusinessDays(String(manual.at).slice(0, 10), ctx.followDays, ctx.holidays);
+      if (ctx.today >= followOn) {
+        return { state: TODO_STATE.FOLLOW, owner: rule.owner, since: manual.at, followOn: followOn,
+                 reason: who + ' が「先方待ち」にしてから ' + ctx.followDays + '営業日、先方の返信がない' };
+      }
+      return { state: manual.state, owner: rule.owner, since: manual.at, followOn: followOn, manual: true,
+               reason: who + ' が「先方待ち」にした（' + manual.at + '）。' + followOn + ' まで返信がなければ追いかけ' };
+    }
     return { state: manual.state, owner: rule.owner, since: manual.at, followOn: '',
-             reason: (manual.by || '人') + ' が「' + manual.state + '」にした（' + manual.at + '）', manual: true };
+             reason: who + ' が「' + manual.state + '」にした（' + manual.at + '）', manual: true };
   }
   return rule;
 }
 
 /**
  * やることの一覧を作り、前回から自動で変わったものを記録用に返す。
- * @param {Array<Object>} routed データ_振り分けの行 {threadId, subject, route, company, owner, lastDate, excerpt}
+ * @param {Array<Object>} routed データ_振り分けの行 {threadId, subject, route, company, owner, lastDate, excerpt, fixed}
  * @param {Object<string,Array<Object>>} msgsByThread スレッドID → メッセージ（古い順、除外なし）
  * @param {Object<string,Object>} prev 前回のやること（スレッドID → {state}）
  * @param {Object<string,Object>} manual スレッドID → いちばん新しい人の操作 {state, at, by}
@@ -133,10 +145,12 @@ function buildTodos(routed, msgsByThread, prev, manual, ctx) {
     if (skip.indexOf(r.route) >= 0) return;
     var list = msgsByThread[r.threadId] || [];
     var rule = ruleState(list, ctx);
-    var eff = effectiveState(rule, manual[r.threadId], r.lastDate);
+    var eff = effectiveState(rule, manual[r.threadId], r.lastDate, ctx);
+    // 担当を人が直していれば、それを使う
+    var ownerFixed = /担当/.test(r.fixed || '');
     var before = prev[r.threadId] ? prev[r.threadId].state : '';
     var todo = {
-      threadId: r.threadId, route: r.route, state: eff.state, owner: eff.owner || r.owner || '',
+      threadId: r.threadId, route: r.route, state: eff.state, owner: ownerFixed ? r.owner : (eff.owner || r.owner || ''),
       company: r.company, subject: r.subject, since: eff.since, followOn: eff.followOn || '',
       reason: eff.reason, lastDate: r.lastDate, excerpt: r.excerpt, manual: !!eff.manual
     };

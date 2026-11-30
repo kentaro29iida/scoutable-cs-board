@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const g = require('./load')();
+const J = (x) => JSON.parse(JSON.stringify(x));
 
 const rules = g.routeRulesFrom([
   ['CSへ', 'エラー'], ['CSへ', 'ログイン'], ['CSへ', 'アカウント'], ['CSへ', '不達'],
@@ -164,4 +165,44 @@ test('代理店が始め、両方のグループに届いたスレッドは、�
   const r = route([t], msgs)[t.threadId];
   assert.strictEqual(r.route, 'CS');
   assert.match(r.reason, /CSが返信しているスレッド/);
+});
+
+test('人の直し：項目ごとにいちばん新しい直しを当てる。理由は自動のまま、何度当てても同じ', () => {
+  const fixes = g.latestRouteFixes([
+    ['2026-12-01 10:00:00', 'x1', '行き先', 'セールス', '山川花子', '画面から'],
+    ['2026-12-01 11:00:00', 'x1', '行き先', 'CS', '海野太郎', '画面から'],
+    ['2026-12-01 10:30:00', 'x1', '会社', '株式会社ミナト商事', '山川花子', '画面から'],
+    ['2026-12-01 10:40:00', 'x1', '担当', '海野太郎', '山川花子', '画面から'],
+  ]);
+  const base = { threadId: 'x1', route: '要確認', reason: 'CS かセールスか決められない', company: '', companyBy: '', owner: '' };
+  const once = J(g.applyRouteFix(base, fixes.x1));
+  assert.strictEqual(once.route, 'CS');
+  assert.strictEqual(once.company, '株式会社ミナト商事');
+  assert.strictEqual(once.companyBy, '人が決めた');
+  assert.strictEqual(once.owner, '海野太郎');
+  assert.strictEqual(once.reason, 'CS かセールスか決められない');
+  assert.strictEqual(once.fixed, '行き先（海野太郎）、会社（山川花子）、担当（山川花子）');
+  assert.deepStrictEqual(J(g.applyRouteFix(once, fixes.x1)), once);
+  assert.strictEqual(J(g.applyRouteFix(base, undefined)).fixed, '');
+});
+
+test('人が決めたドメインは、文中の社名より先に使う。会社を空にすると忘れる', () => {
+  const known = g.knownDomainsFrom([
+    ['2026-12-01 10:00:00', 'Kaku.example', '架空工業株式会社', '山川花子', 'x'],
+    ['2026-12-01 10:00:00', 'old.example', '株式会社ミナト商事', '山川花子', 'x'],
+    ['2026-12-02 10:00:00', 'old.example', '', '山川花子', 'x'],
+  ]);
+  assert.deepStrictEqual(J(known), { 'kaku.example': '架空工業株式会社' });
+  const t = T({ subject: 'ミナト商事様の件', externalDomains: 'kaku.example' });
+  const msgs = [M({ threadId: t.threadId, date: '2026-12-01 10:00', fromEmail: 'a@kaku.example', fromKind: '外部', excerpt: 'ログインできません' })];
+  const r = g.routeThreads([t], msgs, Object.assign({}, ctx, { knownDomains: known }))[0];
+  assert.strictEqual(r.company, '架空工業株式会社');
+  assert.match(r.companyBy, /人が決めたドメイン（kaku\.example）/);
+});
+
+test('直してよい人：CS・管理者はすべて、セールスはセールスと要確認だけ、見るだけは直せない', () => {
+  assert.strictEqual(g.canFixRoute('CS', '対応不要'), true);
+  assert.strictEqual(g.canFixRoute('セールス', '要確認'), true);
+  assert.strictEqual(g.canFixRoute('セールス', 'CS'), false);
+  assert.strictEqual(g.canFixRoute('見るだけ', 'セールス'), false);
 });

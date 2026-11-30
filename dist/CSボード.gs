@@ -417,6 +417,8 @@ var SHEETS = {
   TODOS: 'データ_やること',
   AUTO_LOG: 'データ_自動の記録',
   MANUAL_STATES: '入力_状態',
+  ROUTE_FIXES: '入力_振り分けの修正',
+  DOMAIN_COMPANIES: '入力_ドメインの会社',
   DECISIONS: 'データ_決定報告',
   DECISION_MATCH: 'データ_決定報告の照合',
   HEADINGS: '設定_見出し',
@@ -2293,6 +2295,10 @@ function routeThreads(threads, msgs, ctx) {
       if (ctx.agencyByDomain[d]) { if (!agency) agency = ctx.agencyByDomain[d]; }
       else if (!addressIn_('x@' + d, free)) customerDomains.push(d);
     });
+    // 人が「このドメインはこの会社」と決めたものは、文中の社名より先に使う
+    var known = ctx.knownDomains || {};
+    var kd = customerDomains.filter(function (d) { return known[d]; })[0];
+    if (kd) return { t: t, list: list, company: { name: known[kd] }, companyBy: '人が決めたドメイン（' + kd + '）', agency: agency, customerDomains: customerDomains };
     if (company && customerDomains.length === 1) learned[customerDomains[0]] = company;
     return { t: t, list: list, company: company, companyBy: company ? '社名' : '', agency: agency, customerDomains: customerDomains };
   });
@@ -2391,6 +2397,73 @@ function routeThreads(threads, msgs, ctx) {
   });
 }
 
+// ---- 人の直し（画面の「直す」から。入力_振り分けの修正・入力_ドメインの会社） ----
+
+/** 人が直せる項目。入力_振り分けの修正の「項目」列の言葉。 */
+var ROUTE_FIX_FIELD = { ROUTE: '行き先', COMPANY: '会社', OWNER: '担当' };
+
+/**
+ * 入力_振り分けの修正の行から、スレッドごと・項目ごとにいちばん新しい直しを選ぶ。
+ * @param {Array<Array>} rows [日時, スレッドID, 項目, 値, だれ, メモ]
+ * @return {Object<string, Object<string, {value:string, by:string, at:string}>>} スレッドID → 項目 → 直し
+ */
+function latestRouteFixes(rows) {
+  var out = {};
+  rows.forEach(function (r) {
+    var at = normalizeDateTime(r[0]), id = String(r[1] || ''), field = String(r[2] || '').trim();
+    if (!id || !field) return;
+    var byField = out[id] = out[id] || {};
+    if (!byField[field] || at >= byField[field].at) byField[field] = { value: String(r[3] == null ? '' : r[3]).trim(), by: String(r[4] || ''), at: at };
+  });
+  return out;
+}
+
+/**
+ * 入力_ドメインの会社の行から、ドメイン → 会社 を作る（新しい行が勝つ。会社が空なら覚えたのを消す）。
+ * @param {Array<Array>} rows [日時, ドメイン, 会社, だれ, 元のスレッド]
+ */
+function knownDomainsFrom(rows) {
+  var latest = {};
+  rows.forEach(function (r) {
+    var at = normalizeDateTime(r[0]), d = String(r[1] || '').trim().toLowerCase();
+    if (d && (!latest[d] || at >= latest[d].at)) latest[d] = { at: at, company: String(r[2] || '').trim() };
+  });
+  var out = {};
+  Object.keys(latest).forEach(function (d) { if (latest[d].company) out[d] = latest[d].company; });
+  return out;
+}
+
+/**
+ * 振り分けの1件に人の直しを当てる。行き先・会社・担当を上書きし、fixed に「何をだれが直したか」を入れる。
+ * 理由（reason）は自動の理由のまま残す（同じ直しを何度当てても同じ結果になる）。
+ * @param {Object} r routeThreads の1件
+ * @param {?Object<string,{value,by,at}>} fix latestRouteFixes の1スレッド分
+ */
+function applyRouteFix(r, fix) {
+  var out = Object.assign({}, r, { fixed: '' });
+  if (!fix) return out;
+  var notes = [];
+  var f = fix[ROUTE_FIX_FIELD.ROUTE];
+  if (f && f.value) { out.route = f.value; notes.push('行き先（' + f.by + '）'); }
+  f = fix[ROUTE_FIX_FIELD.COMPANY];
+  if (f && f.value) { out.company = f.value; out.companyBy = '人が決めた'; notes.push('会社（' + f.by + '）'); }
+  f = fix[ROUTE_FIX_FIELD.OWNER];
+  if (f && f.value) { out.owner = f.value; notes.push('担当（' + f.by + '）'); }
+  out.fixed = notes.join('、');
+  return out;
+}
+
+/**
+ * 直してよいか（§24.2）。CS・管理者はすべて、セールスはセールスと要確認の行だけ。
+ * @param {string} role
+ * @param {string} route
+ */
+function canFixRoute(role, route) {
+  if (role === '管理者' || role === 'CS') return true;
+  if (role === 'セールス') return route === ROUTE.SALES || route === ROUTE.CHECK;
+  return false;
+}
+
 // ===== RouteTab.js =====
 /**
  * 手順6：振り分けの結果を CSボードの「データ_振り分け」に書き出す。
@@ -2400,8 +2473,27 @@ function routeThreads(threads, msgs, ctx) {
 var ROUTE_HEADER = [
   'スレッドID (thread_id)', '最後 (last_date)', '件名 (subject)', '行き先 (route)', '理由 (reason)',
   '会社 (company)', '会社の手がかり (company_by)', '代理店 (agency)', '担当 (owner)', '最後の区分 (last_kind)',
-  '外部が書いた (external_wrote)', '最新の抜粋 (excerpt)', '届いたグループ (groups)'
+  '外部が書いた (external_wrote)', '最新の抜粋 (excerpt)', '届いたグループ (groups)', '人が直した (fixed)'
 ];
+
+var ROUTE_FIX_HEADER = ['日時 (at)', 'スレッドID (thread_id)', '項目 (field)', '値 (value)', 'だれ (by)', 'メモ (note)'];
+var DOMAIN_COMPANY_HEADER = ['日時 (at)', 'ドメイン (domain)', '会社 (company)', 'だれ (by)', '元のスレッド (thread_id)'];
+
+/** 入力_振り分けの修正（タブがなければ空）。 */
+function routeFixes_() {
+  return latestRouteFixes(hasTab_(SHEETS.ROUTE_FIXES) ? displayRows_(SHEETS.ROUTE_FIXES, ROUTE_FIX_HEADER.length) : []);
+}
+
+/** 入力_ドメインの会社（タブがなければ空）。 */
+function knownDomains_() {
+  return knownDomainsFrom(hasTab_(SHEETS.DOMAIN_COMPANIES) ? displayRows_(SHEETS.DOMAIN_COMPANIES, DOMAIN_COMPANY_HEADER.length) : []);
+}
+
+/** 振り分けの1件を、データ_振り分けの1行にする。 */
+function routeRow_(x) {
+  return [x.threadId, x.lastDate, x.subject, x.route, x.reason, x.company, x.companyBy, x.agency, x.owner,
+    x.lastKind, x.externalWrote, x.excerpt, x.groups, x.fixed || ''];
+}
 
 /** 設定_代理店の「メールのドメイン」から、ドメイン → 代理店 の対応を作る。 */
 function agencyByDomain_() {
@@ -2450,7 +2542,8 @@ function buildRouteTab() {
       salesGroups: list('セールスのグループアドレス'),
       members: activeMembers_(),
       agencyByDomain: agencyByDomain_(),
-      companies: buildCompanyDictionary(names, agencies)
+      companies: buildCompanyDictionary(names, agencies),
+      knownDomains: knownDomains_()
     };
 
     var T = function (k) { return headerIndex(THREAD_HEADER, k); };
@@ -2471,11 +2564,9 @@ function buildRouteTab() {
       };
     });
 
-    var routed = routeThreads(threads, msgs, ctx);
-    var rows = routed.map(function (x) {
-      return [x.threadId, x.lastDate, x.subject, x.route, x.reason, x.company, x.companyBy, x.agency, x.owner,
-        x.lastKind, x.externalWrote, x.excerpt, x.groups];
-    });
+    var fixes = routeFixes_();
+    var routed = routeThreads(threads, msgs, ctx).map(function (x) { return applyRouteFix(x, fixes[x.threadId]); });
+    var rows = routed.map(routeRow_);
     replaceTextTab_(SHEETS.ROUTES, ROUTE_HEADER, rows);
 
     var count = {};
@@ -2925,21 +3016,33 @@ function ruleState(list, ctx) {
 
 /**
  * 人が決めた状態（画面の操作・元に戻す）を当てる。人が決めたあとに新しいメールが来ていなければ、人の状態を使う。
+ * 人が「先方待ち」にしたものも、決めた日から追いかけの日数が過ぎたら「追いかけ」に戻す（ctx があるとき）。
  * @param {Object} rule ruleState の結果
  * @param {?{state:string, at:string, by:string}} manual いちばん新しい人の操作
  * @param {string} lastMessageDate スレッドの最後のメッセージの日時
+ * @param {Object=} ctx ruleState の ctx（followDays, holidays, today）
  */
-function effectiveState(rule, manual, lastMessageDate) {
+function effectiveState(rule, manual, lastMessageDate, ctx) {
   if (manual && manual.state && String(manual.at) >= String(lastMessageDate)) {
+    var who = manual.by || '人';
+    if (manual.state === TODO_STATE.WAIT_CLIENT && ctx) {
+      var followOn = addBusinessDays(String(manual.at).slice(0, 10), ctx.followDays, ctx.holidays);
+      if (ctx.today >= followOn) {
+        return { state: TODO_STATE.FOLLOW, owner: rule.owner, since: manual.at, followOn: followOn,
+                 reason: who + ' が「先方待ち」にしてから ' + ctx.followDays + '営業日、先方の返信がない' };
+      }
+      return { state: manual.state, owner: rule.owner, since: manual.at, followOn: followOn, manual: true,
+               reason: who + ' が「先方待ち」にした（' + manual.at + '）。' + followOn + ' まで返信がなければ追いかけ' };
+    }
     return { state: manual.state, owner: rule.owner, since: manual.at, followOn: '',
-             reason: (manual.by || '人') + ' が「' + manual.state + '」にした（' + manual.at + '）', manual: true };
+             reason: who + ' が「' + manual.state + '」にした（' + manual.at + '）', manual: true };
   }
   return rule;
 }
 
 /**
  * やることの一覧を作り、前回から自動で変わったものを記録用に返す。
- * @param {Array<Object>} routed データ_振り分けの行 {threadId, subject, route, company, owner, lastDate, excerpt}
+ * @param {Array<Object>} routed データ_振り分けの行 {threadId, subject, route, company, owner, lastDate, excerpt, fixed}
  * @param {Object<string,Array<Object>>} msgsByThread スレッドID → メッセージ（古い順、除外なし）
  * @param {Object<string,Object>} prev 前回のやること（スレッドID → {state}）
  * @param {Object<string,Object>} manual スレッドID → いちばん新しい人の操作 {state, at, by}
@@ -2953,10 +3056,12 @@ function buildTodos(routed, msgsByThread, prev, manual, ctx) {
     if (skip.indexOf(r.route) >= 0) return;
     var list = msgsByThread[r.threadId] || [];
     var rule = ruleState(list, ctx);
-    var eff = effectiveState(rule, manual[r.threadId], r.lastDate);
+    var eff = effectiveState(rule, manual[r.threadId], r.lastDate, ctx);
+    // 担当を人が直していれば、それを使う
+    var ownerFixed = /担当/.test(r.fixed || '');
     var before = prev[r.threadId] ? prev[r.threadId].state : '';
     var todo = {
-      threadId: r.threadId, route: r.route, state: eff.state, owner: eff.owner || r.owner || '',
+      threadId: r.threadId, route: r.route, state: eff.state, owner: ownerFixed ? r.owner : (eff.owner || r.owner || ''),
       company: r.company, subject: r.subject, since: eff.since, followOn: eff.followOn || '',
       reason: eff.reason, lastDate: r.lastDate, excerpt: r.excerpt, manual: !!eff.manual
     };
@@ -3021,7 +3126,8 @@ function buildTodoTab() {
     var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
     var routed = displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length).map(function (r) {
       return { threadId: r[R('thread_id')], subject: r[R('subject')], route: r[R('route')], company: r[R('company')],
-               owner: r[R('owner')], lastDate: normalizeDateTime(r[R('last_date')]), excerpt: r[R('excerpt')] };
+               owner: r[R('owner')], lastDate: normalizeDateTime(r[R('last_date')]), excerpt: r[R('excerpt')],
+               fixed: r[R('fixed')] };
     });
     var M = function (k) { return headerIndex(MAIL_HEADER, k); };
     var byThread = {};
@@ -3154,6 +3260,7 @@ function getBoardData() {
   board.groups.forEach(function (g) {
     g.items.forEach(function (t) { t.canOperate = canOperate(me.role, t.route); });
   });
+  board.waiting.forEach(function (t) { t.canOperate = canOperate(me.role, t.route); });
 
   // 要確認：振り分けで決められなかったスレッドと、決定報告と受注シートの食い違い・記入漏れの候補
   var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
@@ -3161,8 +3268,8 @@ function getBoardData() {
   var reviews = displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length)
     .filter(function (r) { return r[R('route')] === ROUTE.CHECK && normalizeDateTime(r[R('last_date')]) >= since14; })
     .map(function (r) {
-      return { kind: 'メールの振り分け', company: r[R('company')], title: r[R('subject')], detail: r[R('reason')],
-               date: normalizeDateTime(r[R('last_date')]) };
+      return { kind: 'メールの振り分け', threadId: r[R('thread_id')], company: r[R('company')], title: r[R('subject')],
+               detail: r[R('reason')], date: normalizeDateTime(r[R('last_date')]) };
     });
   var DM = function (k) { return headerIndex(DECISION_MATCH_HEADER, k); };
   var since30 = Utilities.formatDate(new Date(now.getTime() - 30 * 86400000), tz, 'yyyy-MM-dd');
@@ -3190,6 +3297,9 @@ function getBoardData() {
     reviews: reviews,
     autoLog: autoLog,
     canUndo: me.role === '管理者' || me.role === 'CS',
+    // 担当を直すときの選択肢（名前と立場だけ）
+    members: activeMembers_().filter(function (m) { return ['CS', 'セールス', '管理者'].indexOf(m.role) >= 0 && m.name; })
+      .map(function (m) { return { name: m.name, role: m.role }; }),
     lastMail: st ? JSON.parse(st).at : '',
     generatedAt: Utilities.formatDate(now, tz, 'yyyy-MM-dd HH:mm:ss')
   };
@@ -3233,6 +3343,171 @@ function undoFromWeb(no) {
   var msg = undoAutoChange(no, me.name || me.email);
   buildTodoTab();
   return { ok: true, message: msg };
+}
+
+// ---- 1件の詳細と「直す」 ----
+
+/** 元のメールを、開いた人の Gmail で探すリンク（Message-ID で探すので、受信箱が違っても同じメールが出る）。 */
+function gmailLink_(rfcMessageId, email) {
+  var id = String(rfcMessageId || '').replace(/^<|>$/g, '').trim();
+  if (!id) return '';
+  return 'https://mail.google.com/mail/' + (email ? '?authuser=' + encodeURIComponent(email) : '') +
+    '#search/' + encodeURIComponent('rfc822msgid:' + id);
+}
+
+/**
+ * 1件の詳細（画面の右に開く）。なぜこの行き先・会社・担当・状態なのかと、スレッドのメール。
+ * @param {string} threadId
+ */
+function getTodoDetail(threadId) {
+  var me = currentViewer_();
+  if (!me.allowed) throw new Error('見る権限がありません');
+  var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
+  var r = displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length).filter(function (x) { return x[R('thread_id')] === threadId; })[0];
+  if (!r) return { ok: false, message: 'このスレッドは見つかりませんでした。画面を読み直してください' };
+  var T = function (k) { return headerIndex(TODO_HEADER, k); };
+  var todo = displayRows_(SHEETS.TODOS, TODO_HEADER.length).filter(function (x) { return x[T('thread_id')] === threadId; })[0];
+
+  var M = function (k) { return headerIndex(MAIL_HEADER, k); };
+  var mails = displayRows_(SHEETS.MAILS, MAIL_HEADER.length)
+    .filter(function (x) { return x[M('thread_id')] === threadId && !x[M('excluded')]; })
+    .map(function (x) {
+      return { date: normalizeDateTime(x[M('date')]), fromName: x[M('from_name')], fromEmail: x[M('from_email')],
+               fromKind: x[M('from_kind')], subject: x[M('subject')], excerpt: x[M('excerpt')],
+               attachments: x[M('attachments')], rfcId: x[M('rfc_message_id')] };
+    })
+    .sort(function (a, b) { return b.date.localeCompare(a.date); });
+  var withId = mails.filter(function (m) { return m.rfcId; })[0];
+
+  // 会社を覚えさせられるドメイン：先方のドメインから、フリーメールと代理店を除いたもの
+  var TH = function (k) { return headerIndex(THREAD_HEADER, k); };
+  var th = displayRows_(SHEETS.THREADS, THREAD_HEADER.length).filter(function (x) { return x[TH('thread_id')] === threadId; })[0];
+  var rules = routeRulesFrom(readTable_(SHEETS.ROUTE_RULES));
+  var agencyDomains = agencyByDomain_();
+  var domains = String(th ? th[TH('external_domains')] : '').split(/[、,\s]+/).filter(function (d) {
+    return d && !agencyDomains[d] && !addressIn_('x@' + d, rules['フリーメール'] || []);
+  });
+  var known = knownDomains_();
+
+  var F = ROUTE_FIX_HEADER;
+  var history = (hasTab_(SHEETS.ROUTE_FIXES) ? displayRows_(SHEETS.ROUTE_FIXES, F.length) : [])
+    .filter(function (x) { return x[1] === threadId; })
+    .map(function (x) { return { at: normalizeDateTime(x[0]), field: x[2], value: x[3], by: x[4] }; });
+  displayRows_(SHEETS.MANUAL_STATES, MANUAL_HEADER.length).forEach(function (x) {
+    if (x[1] === threadId) history.push({ at: normalizeDateTime(x[0]), field: '状態', value: x[2], by: x[3] });
+  });
+  history.sort(function (a, b) { return b.at.localeCompare(a.at); });
+
+  var route = r[R('route')];
+  return {
+    ok: true,
+    threadId: threadId,
+    subject: r[R('subject')],
+    route: route, routeReason: r[R('reason')],
+    company: r[R('company')], companyBy: r[R('company_by')], agency: r[R('agency')],
+    owner: todo ? todo[T('owner')] : r[R('owner')],
+    fixed: r[R('fixed')],
+    state: todo ? todo[T('state')] : '', stateReason: todo ? todo[T('reason')] : '（やることにしていない行き先です）',
+    followOn: todo ? todo[T('follow_on')] : '',
+    domains: domains.map(function (d) { return { domain: d, company: known[d] || '' }; }),
+    gmail: withId ? gmailLink_(withId.rfcId, me.email) : '',
+    mails: mails.map(function (m) { delete m.rfcId; return m; }),
+    history: history.slice(0, 20),
+    canOperate: !!todo && canOperate(me.role, route),
+    canFix: canFixRoute(me.role, route)
+  };
+}
+
+/** 会社を直すときの候補（データ_契約・データ_ヨミ・データ_受注の会社名）。 */
+function getCompanyNames() {
+  var me = currentViewer_();
+  if (!me.allowed) throw new Error('見る権限がありません');
+  var seen = {}, out = [];
+  [].concat(columnValues_(SHEETS.CONTRACTS, CONTRACT_HEADER, 'company'), columnValues_(SHEETS.YOMI, YOMI_HEADER, 'company'),
+    columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company')).forEach(function (n) {
+    n = String(n).trim();
+    if (n && !seen[n]) { seen[n] = true; out.push(n); }
+  });
+  return out.sort();
+}
+
+/**
+ * 画面の「直す」から、行き先・会社・担当を直す。入力_振り分けの修正に人の操作として残す。
+ * 会社を直すときに learnDomain を渡すと、そのドメインからのメールを以後もその会社にする（入力_ドメインの会社）。
+ * @param {string} threadId
+ * @param {{route?:string, company?:string, owner?:string, learnDomain?:string}} changes 変えるものだけ
+ */
+function fixRouteFromWeb(threadId, changes) {
+  var me = currentViewer_();
+  if (!me.allowed) throw new Error('見る権限がありません');
+  changes = changes || {};
+  var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
+  var sh = board_().getSheetByName(SHEETS.ROUTES);
+  var rows = displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length);
+  var idx = -1;
+  for (var i = 0; i < rows.length; i++) if (rows[i][R('thread_id')] === threadId) { idx = i; break; }
+  if (idx < 0) return { ok: false, message: 'このスレッドは見つかりませんでした。画面を読み直してください' };
+  var cur = rows[idx];
+  if (!canFixRoute(me.role, cur[R('route')])) return { ok: false, message: 'この行を直す権限がありません' };
+
+  var routes = Object.keys(ROUTE).map(function (k) { return ROUTE[k]; });
+  var owners = activeMembers_().map(function (m) { return m.name; });
+  var add = [], who = me.name || me.email;
+  var tz = boardTimeZone_();
+  var at = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm:ss');
+  var trim = function (v) { return String(v == null ? '' : v).trim(); };
+  if (changes.route != null && trim(changes.route) !== cur[R('route')]) {
+    if (routes.indexOf(trim(changes.route)) < 0) throw new Error('この行き先にはできません：' + changes.route);
+    if (me.role === 'セールス' && trim(changes.route) !== ROUTE.SALES && trim(changes.route) !== ROUTE.CS && trim(changes.route) !== ROUTE.CHECK) {
+      return { ok: false, message: 'セールスの方は、CS・セールス・要確認のどれかにだけ直せます' };
+    }
+    add.push([at, threadId, ROUTE_FIX_FIELD.ROUTE, trim(changes.route), who, '画面から']);
+  }
+  if (changes.company != null && trim(changes.company) && trim(changes.company) !== cur[R('company')]) {
+    if (trim(changes.company).length > 100) throw new Error('会社名が長すぎます');
+    add.push([at, threadId, ROUTE_FIX_FIELD.COMPANY, trim(changes.company), who, '画面から']);
+  }
+  if (changes.owner != null && trim(changes.owner) && trim(changes.owner) !== cur[R('owner')]) {
+    if (owners.indexOf(trim(changes.owner)) < 0) throw new Error('設定_メンバーにいない人です：' + changes.owner);
+    add.push([at, threadId, ROUTE_FIX_FIELD.OWNER, trim(changes.owner), who, '画面から']);
+  }
+  var learn = trim(changes.learnDomain).toLowerCase();
+  if (learn) {
+    if (!(trim(changes.company) || cur[R('company')])) return { ok: false, message: '覚えさせる会社名を入れてください' };
+    var TH = function (k) { return headerIndex(THREAD_HEADER, k); };
+    var th = displayRows_(SHEETS.THREADS, THREAD_HEADER.length).filter(function (x) { return x[TH('thread_id')] === threadId; })[0];
+    var doms = String(th ? th[TH('external_domains')] : '').split(/[、,\s]+/);
+    if (doms.indexOf(learn) < 0) throw new Error('このスレッドのドメインではありません：' + learn);
+  }
+  if (!add.length && !learn) return { ok: false, message: '変わったところがありません' };
+
+  withLock_(function () {
+    if (add.length) appendDataRows_(SHEETS.ROUTE_FIXES, ROUTE_FIX_HEADER, add);
+    if (learn) {
+      appendDataRows_(SHEETS.DOMAIN_COMPANIES, DOMAIN_COMPANY_HEADER,
+        [[at, learn, trim(changes.company) || cur[R('company')], who, threadId]]);
+    }
+  });
+  if (learn) {
+    // 同じドメインのほかのスレッドも変わるので、振り分けを作り直す
+    buildRouteTab();
+  } else {
+    // この1行だけに直しを当てる（自動の理由はそのまま）
+    withLock_(function () {
+      var x = {
+        threadId: cur[R('thread_id')], lastDate: cur[R('last_date')], subject: cur[R('subject')], route: cur[R('route')],
+        reason: cur[R('reason')], company: cur[R('company')], companyBy: cur[R('company_by')], agency: cur[R('agency')],
+        owner: cur[R('owner')], lastKind: cur[R('last_kind')], externalWrote: cur[R('external_wrote')],
+        excerpt: cur[R('excerpt')], groups: cur[R('groups')]
+      };
+      var fixed = applyRouteFix(x, routeFixes_()[threadId]);
+      sh.getRange(idx + 2, 1, 1, ROUTE_HEADER.length).setNumberFormat('@').setValues(safeRows_([routeRow_(fixed)]));
+    });
+  }
+  buildTodoTab();
+  var parts = add.map(function (a) { return a[2] + 'を「' + a[3] + '」'; });
+  if (learn) parts.push(learn + ' からのメールを「' + (trim(changes.company) || cur[R('company')]) + '」として覚える');
+  return { ok: true, message: parts.join('、') + 'にしました' };
 }
 
 // ===== Yomi.js =====
@@ -3576,4 +3851,4 @@ function importZohoDeals() {
 }
 
 // ===== web/Index.html =====
-var WEB_INDEX_HTML_ = "<!doctype html>\n<html lang=\"ja\">\n<head>\n<meta charset=\"utf-8\">\n<base target=\"_top\">\n<style>\n:root{--bg:#F6F5F1;--card:#FFFFFF;--line:#E2E0DA;--text:#1B1C1E;--mut:#5B5E66;--cs:#2643C9;--sales:#B85A00;--hot:#9F1D12;\n  --strip:#FFF8E6;--stripLine:#D9B45A;--stripText:#6B4700;--ok:#1D6B2C}\n*{box-sizing:border-box}\nbody{margin:0;background:var(--bg);color:var(--text);font:12px/1.5 \"Hiragino Sans\",\"Noto Sans JP\",\"Yu Gothic UI\",sans-serif}\nheader{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:10px 20px;background:#1F2A44;color:#fff}\nheader .logo{font-weight:700;font-size:15px}\nheader nav{display:flex;gap:4px}\nheader nav a{color:#C9D2E8;text-decoration:none;padding:6px 10px;border-radius:7px;font-size:13px}\nheader nav a.on{background:rgba(255,255,255,.14);color:#fff}\nheader nav a.soon{opacity:.55;pointer-events:none}\nheader .me{margin-left:auto;font-size:12px;color:#C9D2E8}\nmain{display:flex;gap:12px;flex-wrap:wrap;padding:14px 20px 28px}\n.col{flex:999 1 640px;min-width:0;display:flex;flex-direction:column;gap:10px}\naside{flex:0 1 270px;min-width:230px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;align-self:flex-start}\nh1{margin:0;font-size:20px}\n.head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px}\n.mut{color:var(--mut)}\n.seg{margin-left:auto;display:flex;border:1px solid var(--line);border-radius:7px;overflow:hidden;background:#fff}\n.seg button{border:0;background:none;padding:5px 12px;font:inherit;cursor:pointer;color:var(--mut)}\n.seg button.on{background:var(--text);color:#fff}\n.strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:9px 14px;border-radius:10px;font-size:13px;\n  background:var(--strip);border:1px dashed var(--stripLine)}\n.strip b{color:var(--stripText)}\n.strip button{margin-left:auto;border:0;background:none;color:var(--cs);font:inherit;cursor:pointer}\n.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 10px}\n.panel .row{display:grid;grid-template-columns:170px 1fr 140px;gap:10px;padding:6px 0;border-top:1px solid #F0EEE9}\n.panel .row:first-child{border-top:0}\n.sec{font-weight:700;font-size:13px;padding:6px 2px 2px}\n.sec .n{color:var(--mut);font-weight:400;margin-left:6px}\n.sec.over{color:var(--hot)}\n.list{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}\n.it{display:grid;grid-template-columns:24px 30px minmax(220px,1fr) 170px 150px 70px;gap:8px;align-items:center;padding:7px 10px;border-top:1px solid #F0EEE9}\n.it:first-child{border-top:0}\n.it.over{background:#FFF5F3}\n.it .do{min-width:0}\n.it .do b{display:block;font-weight:600}\n.it .do .sub{display:block;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.it .hot b{color:var(--hot)}\n.u{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px;font-weight:700;font-size:11px;color:#fff}\n.u-S{background:var(--hot)}.u-A{background:#B26A00}.u-B{background:#2F63C4}.u-C{background:#8A8D93}\n.rl{display:inline-block;font-size:10px;padding:0 5px;border-radius:4px;margin-right:4px;color:#fff}\n.rl-cs{background:var(--cs)}.rl-sales{background:var(--sales)}.rl-check{background:#8A3D99}\n.due{text-align:right;font-variant-numeric:tabular-nums}\n.due.hot{color:var(--hot);font-weight:700}\n.empty{padding:14px;color:var(--mut)}\n.cell{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.alog{border-top:1px solid #F0EEE9;padding:7px 0}\n.alog:first-of-type{border-top:0}\n.alog .t{color:var(--mut);font-size:11px}\n.alog button{border:0;background:none;color:var(--cs);font:inherit;font-size:11px;cursor:pointer;float:right}\n.alog .to{font-weight:700}\n.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1B1C1E;color:#fff;padding:9px 14px;border-radius:9px;\n  display:none;gap:14px;align-items:center;font-size:13px;z-index:10}\n.toast button{border:0;background:none;color:#9DB4FF;font:inherit;cursor:pointer}\n.foot{font-size:11px;color:var(--mut)}\n@media (max-width:760px){.it{grid-template-columns:24px 30px 1fr 70px}.it .c3,.it .c4{display:none}.panel .row{grid-template-columns:1fr}}\n</style>\n</head>\n<body>\n<header>\n  <span class=\"logo\">CSボード</span>\n  <nav aria-label=\"メインメニュー\"><a class=\"on\" href=\"#\">対応一覧</a><a class=\"soon\" href=\"#\">ヨミ（準備中）</a><a class=\"soon\" href=\"#\">契約中（準備中）</a></nav>\n  <span class=\"me\" id=\"me\"></span>\n</header>\n<main>\n  <div class=\"col\">\n    <div class=\"head\">\n      <h1>今日のやること</h1>\n      <span class=\"mut\" id=\"today\"></span>\n      <span id=\"counts\"></span>\n      <div class=\"seg\" role=\"group\" aria-label=\"表示する範囲\">\n        <button data-f=\"me\">自分</button><button data-f=\"cs\">CS</button><button data-f=\"sales\">セールス</button><button data-f=\"all\" class=\"on\">すべて</button>\n      </div>\n    </div>\n    <div class=\"strip\" id=\"waitStrip\"><b id=\"waitTitle\"></b><span class=\"mut\">先方から返信が来たら、または返事がないまま期日が来たら、自動で下のリストに戻ります</span><button id=\"waitBtn\">一覧を開く</button></div>\n    <div class=\"panel\" id=\"waitPanel\" hidden></div>\n    <div class=\"strip\" id=\"revStrip\"><b id=\"revTitle\"></b><span class=\"mut\">システムが決めきれなかったものと、決定報告と受注シートのずれ</span><button id=\"revBtn\">中身を見る</button></div>\n    <div class=\"panel\" id=\"revPanel\" hidden></div>\n    <div id=\"groups\"></div>\n    <div class=\"foot\" id=\"foot\"></div>\n  </div>\n  <aside aria-label=\"最近自動で動いたもの\">\n    <div style=\"display:flex;align-items:baseline\"><b style=\"font-size:13px\">最近自動で動いたもの</b></div>\n    <div class=\"mut\" style=\"font-size:11px;margin-bottom:4px\">間違いに気づいたら「元に戻す」</div>\n    <div id=\"alog\"></div>\n  </aside>\n</main>\n<div class=\"toast\" id=\"toast\" role=\"status\"><span id=\"toastMsg\"></span><button id=\"toastUndo\" hidden>元に戻す</button></div>\n<script>\nvar DATA = null, FILTER = 'all', busy = false;\nfunction el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }\nfunction md(d) { return d ? Number(d.slice(5, 7)) + '/' + Number(d.slice(8, 10)) : ''; }\nfunction short(n) { return String(n || '').replace(/株式会社|有限会社|合同会社|医療法人(社団|財団)?|社会福祉法人|学校法人|一般社団法人|公益財団法人|[(（]株[)）]/g, '').trim(); }\nfunction toast(msg, undo) {\n  var t = document.getElementById('toast'); document.getElementById('toastMsg').textContent = msg;\n  var b = document.getElementById('toastUndo'); b.hidden = !undo; b.onclick = undo || null;\n  t.style.display = 'flex'; clearTimeout(toast._t); toast._t = setTimeout(function () { t.style.display = 'none'; }, 8000);\n}\nfunction roleOk(t) {\n  if (FILTER === 'all') return true;\n  if (FILTER === 'cs') return t.route === 'CS';\n  if (FILTER === 'sales') return t.route === 'セールス';\n  return t.owner && DATA && t.owner === DATA.me.name;\n}\nfunction render() {\n  var d = DATA; if (!d) return;\n  document.getElementById('me').textContent = d.me.name + '（' + d.me.role + '）';\n  var w = ['日', '月', '火', '水', '木', '金', '土'][new Date(d.today + 'T00:00:00').getDay()];\n  document.getElementById('today').textContent = Number(d.today.slice(5, 7)) + '月' + Number(d.today.slice(8, 10)) + '日（' + w + '）';\n  var c = d.board.counts, counts = document.getElementById('counts'); counts.textContent = '';\n  var b1 = el('b', null, String(c.overdue)); b1.style.color = '#9F1D12';\n  counts.append(b1, ' 期限切れ　', el('b', null, String(c.today)), ' 今日　', el('b', null, String(c.later)), ' 明日以降');\n\n  document.getElementById('waitTitle').textContent = '先方待ち・社内待ち ' + d.board.waiting.length + '件';\n  var wp = document.getElementById('waitPanel'); wp.textContent = '';\n  d.board.waiting.forEach(function (t) {\n    var r = el('div', 'row');\n    r.append(el('span', null, t.state + (t.followOn ? '（' + md(t.followOn) + ' まで）' : '')),\n      el('span', 'cell', short(t.company) + '　' + t.subject), el('span', 'mut cell', (t.owner || '担当未定')));\n    wp.append(r);\n  });\n  if (!d.board.waiting.length) wp.append(el('div', 'empty', '先方待ち・社内待ちはありません'));\n\n  document.getElementById('revTitle').textContent = '要確認 ' + d.reviews.length + '件';\n  var rp = document.getElementById('revPanel'); rp.textContent = '';\n  d.reviews.forEach(function (x) {\n    var r = el('div', 'row');\n    r.append(el('span', 'mut', x.kind), el('span', 'cell', short(x.company) + '　' + x.title + '：' + x.detail), el('span', 'mut', x.date.slice(5, 16)));\n    rp.append(r);\n  });\n  if (!d.reviews.length) rp.append(el('div', 'empty', '要確認はありません'));\n\n  var gs = document.getElementById('groups'); gs.textContent = '';\n  d.board.groups.forEach(function (g) {\n    var items = g.items.filter(roleOk);\n    var h = el('div', 'sec' + (g.overdue ? ' over' : ''), g.name + (g.name === '今日' ? '（' + md(d.today) + '）' : ''));\n    h.append(el('span', 'n', items.length + '件')); gs.append(h);\n    var list = el('div', 'list');\n    if (!items.length) list.append(el('div', 'empty', 'ありません'));\n    items.forEach(function (t) {\n      var row = el('div', 'it' + (g.overdue ? ' over' : ''));\n      var cb = el('input'); cb.type = 'checkbox'; cb.disabled = !t.canOperate || busy;\n      cb.setAttribute('aria-label', short(t.company) + '：' + t.todo + 'を完了にする');\n      cb.onchange = function () { setState(t, '完了'); };\n      var u = el('span', 'u u-' + t.urgency, t.urgency);\n      var dodiv = el('span', 'do' + (t.hot ? ' hot' : ''));\n      dodiv.append(el('b', null, t.todo), el('span', 'sub', t.subject + '　' + (t.excerpt || '').slice(0, 80)));\n      dodiv.title = t.reason;\n      var co = el('span', 'cell c3', short(t.company) || '（会社未特定）');\n      var who = el('span', 'cell c4');\n      var rl = t.route === 'CS' ? 'rl rl-cs' : t.route === 'セールス' ? 'rl rl-sales' : 'rl rl-check';\n      who.append(el('span', rl, t.route), document.createTextNode(t.owner || '未割当'));\n      var due = el('span', 'due' + (g.overdue ? ' hot' : ''), md(t.due));\n      row.append(cb, u, dodiv, co, who, due); list.append(row);\n    });\n    gs.append(list);\n  });\n\n  var al = document.getElementById('alog'); al.textContent = '';\n  d.autoLog.forEach(function (x) {\n    var a = el('div', 'alog');\n    var top = el('div', 't', x.at.slice(5, 16));\n    if (d.canUndo && !x.undone && x.before) { var ub = el('button', null, '元に戻す'); ub.onclick = function () { undo(x.no); }; top.append(ub); }\n    if (x.undone) top.append(el('span', null, '　（元に戻した）'));\n    var tx = el('div'); tx.append(el('b', null, short(x.company) || '（会社未特定）'), document.createTextNode('　' + x.before + ' → '),\n      el('span', 'to', x.after));\n    var why = el('div', 'mut', x.reason); why.style.fontSize = '11px';\n    a.append(top, tx, why); al.append(a);\n  });\n  if (!d.autoLog.length) al.append(el('div', 'empty', 'まだありません'));\n  document.getElementById('foot').textContent = 'メールの取り込み ' + (d.lastMail || '—') + '　／　画面の更新 ' + d.generatedAt.slice(11, 16) +\n    '（1分ごとに自動で更新）。チェックを入れると完了（元に戻せます）。';\n}\nfunction load() {\n  google.script.run.withSuccessHandler(function (d) { DATA = d; render(); })\n    .withFailureHandler(function (e) { toast('読み込めませんでした：' + e.message); }).getBoardData();\n}\nfunction setState(t, state) {\n  busy = true; render();\n  google.script.run.withSuccessHandler(function (r) {\n    busy = false;\n    if (!r.ok) { toast(r.message); load(); return; }\n    toast(short(t.company) + '：' + r.message, function () {\n      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(); }).setTodoStateFromWeb(t.threadId, r.before, state);\n    });\n    load();\n  }).withFailureHandler(function (e) { busy = false; toast('変えられませんでした：' + e.message); load(); })\n    .setTodoStateFromWeb(t.threadId, state, t.state);\n}\nfunction undo(no) {\n  google.script.run.withSuccessHandler(function (r) { toast(r.message); load(); })\n    .withFailureHandler(function (e) { toast('元に戻せませんでした：' + e.message); }).undoFromWeb(no);\n}\ndocument.querySelectorAll('.seg button').forEach(function (b) {\n  b.onclick = function () { FILTER = b.dataset.f; document.querySelectorAll('.seg button').forEach(function (x) { x.classList.toggle('on', x === b); }); render(); };\n});\ndocument.getElementById('waitBtn').onclick = function () { var p = document.getElementById('waitPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '一覧を開く' : '閉じる'; };\ndocument.getElementById('revBtn').onclick = function () { var p = document.getElementById('revPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '中身を見る' : '閉じる'; };\nload();\nsetInterval(function () { if (!busy && document.visibilityState === 'visible') load(); }, 60000);\n</script>\n</body>\n</html>\n";
+var WEB_INDEX_HTML_ = "<!doctype html>\n<html lang=\"ja\">\n<head>\n<meta charset=\"utf-8\">\n<base target=\"_top\">\n<style>\n:root{--bg:#F6F5F1;--card:#FFFFFF;--line:#E2E0DA;--text:#1B1C1E;--mut:#5B5E66;--cs:#2643C9;--sales:#B85A00;--hot:#9F1D12;\n  --strip:#FFF8E6;--stripLine:#D9B45A;--stripText:#6B4700;--ok:#1D6B2C}\n*{box-sizing:border-box}\nbody{margin:0;background:var(--bg);color:var(--text);font:12px/1.5 \"Hiragino Sans\",\"Noto Sans JP\",\"Yu Gothic UI\",sans-serif}\nheader{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:10px 20px;background:#1F2A44;color:#fff}\nheader .logo{font-weight:700;font-size:15px}\nheader nav{display:flex;gap:4px}\nheader nav a{color:#C9D2E8;text-decoration:none;padding:6px 10px;border-radius:7px;font-size:13px}\nheader nav a.on{background:rgba(255,255,255,.14);color:#fff}\nheader nav a.soon{opacity:.55;pointer-events:none}\nheader .me{margin-left:auto;font-size:12px;color:#C9D2E8}\nmain{display:flex;gap:12px;flex-wrap:wrap;padding:14px 20px 28px}\n.col{flex:999 1 640px;min-width:0;display:flex;flex-direction:column;gap:10px}\naside{flex:0 1 270px;min-width:230px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;align-self:flex-start}\nh1{margin:0;font-size:20px}\n.head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px}\n.mut{color:var(--mut)}\n.seg{margin-left:auto;display:flex;border:1px solid var(--line);border-radius:7px;overflow:hidden;background:#fff}\n.seg button{border:0;background:none;padding:5px 12px;font:inherit;cursor:pointer;color:var(--mut)}\n.seg button.on{background:var(--text);color:#fff}\n.strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:9px 14px;border-radius:10px;font-size:13px;\n  background:var(--strip);border:1px dashed var(--stripLine)}\n.strip b{color:var(--stripText)}\n.strip button{margin-left:auto;border:0;background:none;color:var(--cs);font:inherit;cursor:pointer}\n.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 10px}\n.panel .row{display:grid;grid-template-columns:170px 1fr 140px;gap:10px;padding:6px 0;border-top:1px solid #F0EEE9}\n.panel .row:first-child{border-top:0}\n.sec{font-weight:700;font-size:13px;padding:6px 2px 2px}\n.sec .n{color:var(--mut);font-weight:400;margin-left:6px}\n.sec.over{color:var(--hot)}\n.list{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}\n.it{display:grid;grid-template-columns:24px 30px minmax(220px,1fr) 170px 150px 70px;gap:8px;align-items:center;padding:7px 10px;border-top:1px solid #F0EEE9}\n.it:first-child{border-top:0}\n.it.over{background:#FFF5F3}\n.it .do{min-width:0}\n.it .do b{display:block;font-weight:600}\n.it .do .sub{display:block;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.it .hot b{color:var(--hot)}\n.u{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px;font-weight:700;font-size:11px;color:#fff}\n.u-S{background:var(--hot)}.u-A{background:#B26A00}.u-B{background:#2F63C4}.u-C{background:#8A8D93}\n.rl{display:inline-block;font-size:10px;padding:0 5px;border-radius:4px;margin-right:4px;color:#fff}\n.rl-cs{background:var(--cs)}.rl-sales{background:var(--sales)}.rl-check{background:#8A3D99}\n.due{text-align:right;font-variant-numeric:tabular-nums}\n.due.hot{color:var(--hot);font-weight:700}\n.empty{padding:14px;color:var(--mut)}\n.cell{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.alog{border-top:1px solid #F0EEE9;padding:7px 0}\n.alog:first-of-type{border-top:0}\n.alog .t{color:var(--mut);font-size:11px}\n.alog button{border:0;background:none;color:var(--cs);font:inherit;font-size:11px;cursor:pointer;float:right}\n.alog .to{font-weight:700}\n.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1B1C1E;color:#fff;padding:9px 14px;border-radius:9px;\n  display:none;gap:14px;align-items:center;font-size:13px;z-index:11}\n.toast button{border:0;background:none;color:#9DB4FF;font:inherit;cursor:pointer}\n.foot{font-size:11px;color:var(--mut)}\n.it,.panel .row.click{cursor:pointer}\n.it:hover,.panel .row.click:hover{background:#FAF9F6}\n.it.sel{box-shadow:inset 3px 0 0 var(--cs);background:#F3F5FD}\n.it:focus-visible,.panel .row.click:focus-visible{outline:2px solid var(--cs);outline-offset:-2px}\n.unk{color:var(--mut);border-bottom:1px dashed #B9B6AE}\n.drawer{position:fixed;top:0;right:0;bottom:0;width:min(480px,100%);background:#fff;border-left:1px solid var(--line);\n  box-shadow:-10px 0 28px rgba(0,0,0,.10);z-index:9;overflow:auto;padding:14px 18px 32px;display:none}\n.drawer.open{display:block}\n.drawer h2{margin:2px 0 2px;font-size:17px}\n.drawer h3{margin:18px 0 6px;font-size:13px}\n.drawer .x{float:right;border:1px solid var(--line);background:#fff;border-radius:7px;padding:3px 10px;font:inherit;cursor:pointer}\n.btn{display:inline-block;border:1px solid var(--line);background:#fff;border-radius:7px;padding:5px 11px;font:inherit;cursor:pointer;\n  color:var(--text);text-decoration:none}\n.btn.pri{background:var(--cs);border-color:var(--cs);color:#fff}\n.btn.on{background:var(--text);border-color:var(--text);color:#fff}\n.btn:disabled{opacity:.45;cursor:default}\n.btns{display:flex;flex-wrap:wrap;gap:6px}\n.why{display:grid;grid-template-columns:64px 1fr;gap:6px 10px;margin:0}\n.why dt{color:var(--mut)}\n.why dd{margin:0;min-width:0}\n.why .s{display:block;color:var(--mut);font-size:11px}\n.fix{display:grid;grid-template-columns:64px 1fr;gap:8px 10px;align-items:center;background:#FAF9F6;border:1px solid var(--line);\n  border-radius:9px;padding:10px}\n.fix select,.fix input[type=text]{font:inherit;padding:5px 7px;border:1px solid #CFCCC4;border-radius:6px;width:100%;background:#fff}\n.fix .full{grid-column:1/-1}\n.mail{border:1px solid var(--line);border-radius:9px;padding:8px 10px;margin-bottom:8px}\n.mail .h{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}\n.mail .h .k{font-size:10px;padding:0 5px;border-radius:4px;background:#ECEAE4;color:var(--mut)}\n.mail .b{white-space:pre-wrap;word-break:break-word;margin-top:4px}\n.hist{font-size:11px;color:var(--mut)}\n@media (max-width:760px){.it{grid-template-columns:24px 30px 1fr 70px}.it .c3,.it .c4{display:none}.panel .row{grid-template-columns:1fr}}\n</style>\n</head>\n<body>\n<header>\n  <span class=\"logo\">CSボード</span>\n  <nav aria-label=\"メインメニュー\"><a class=\"on\" href=\"#\">対応一覧</a><a class=\"soon\" href=\"#\">ヨミ（準備中）</a><a class=\"soon\" href=\"#\">契約中（準備中）</a></nav>\n  <span class=\"me\" id=\"me\"></span>\n</header>\n<main>\n  <div class=\"col\">\n    <div class=\"head\">\n      <h1>今日のやること</h1>\n      <span class=\"mut\" id=\"today\"></span>\n      <span id=\"counts\"></span>\n      <div class=\"seg\" role=\"group\" aria-label=\"表示する範囲\">\n        <button data-f=\"me\">自分</button><button data-f=\"cs\">CS</button><button data-f=\"sales\">セールス</button><button data-f=\"all\" class=\"on\">すべて</button>\n      </div>\n    </div>\n    <div class=\"strip\" id=\"waitStrip\"><b id=\"waitTitle\"></b><span class=\"mut\">先方から返信が来たら、または返事がないまま期日が来たら、自動で下のリストに戻ります</span><button id=\"waitBtn\">一覧を開く</button></div>\n    <div class=\"panel\" id=\"waitPanel\" hidden></div>\n    <div class=\"strip\" id=\"revStrip\"><b id=\"revTitle\"></b><span class=\"mut\">システムが決めきれなかったものと、決定報告と受注シートのずれ</span><button id=\"revBtn\">中身を見る</button></div>\n    <div class=\"panel\" id=\"revPanel\" hidden></div>\n    <div id=\"groups\"></div>\n    <div class=\"foot\" id=\"foot\"></div>\n  </div>\n  <aside aria-label=\"最近自動で動いたもの\">\n    <div style=\"display:flex;align-items:baseline\"><b style=\"font-size:13px\">最近自動で動いたもの</b></div>\n    <div class=\"mut\" style=\"font-size:11px;margin-bottom:4px\">間違いに気づいたら「元に戻す」</div>\n    <div id=\"alog\"></div>\n  </aside>\n</main>\n<div class=\"drawer\" id=\"drawer\" role=\"dialog\" aria-modal=\"false\" aria-labelledby=\"dTitle\"></div>\n<datalist id=\"companyList\"></datalist>\n<div class=\"toast\" id=\"toast\" role=\"status\"><span id=\"toastMsg\"></span><button id=\"toastUndo\" hidden>元に戻す</button></div>\n<script>\nvar DATA = null, FILTER = 'all', busy = false, OPEN = null, DETAIL = null, COMPANIES = null;\nfunction el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }\nfunction md(d) { return d ? Number(d.slice(5, 7)) + '/' + Number(d.slice(8, 10)) : ''; }\nfunction short(n) { return String(n || '').replace(/株式会社|有限会社|合同会社|医療法人(社団|財団)?|社会福祉法人|学校法人|一般社団法人|公益財団法人|[(（]株[)）]/g, '').trim(); }\nfunction toast(msg, undo) {\n  var t = document.getElementById('toast'); document.getElementById('toastMsg').textContent = msg;\n  var b = document.getElementById('toastUndo'); b.hidden = !undo; b.onclick = undo || null;\n  t.style.display = 'flex'; clearTimeout(toast._t); toast._t = setTimeout(function () { t.style.display = 'none'; }, 8000);\n}\nfunction roleOk(t) {\n  if (FILTER === 'all') return true;\n  if (FILTER === 'cs') return t.route === 'CS';\n  if (FILTER === 'sales') return t.route === 'セールス';\n  return t.owner && DATA && t.owner === DATA.me.name;\n}\nfunction render() {\n  var d = DATA; if (!d) return;\n  document.getElementById('me').textContent = d.me.name + '（' + d.me.role + '）';\n  var w = ['日', '月', '火', '水', '木', '金', '土'][new Date(d.today + 'T00:00:00').getDay()];\n  document.getElementById('today').textContent = Number(d.today.slice(5, 7)) + '月' + Number(d.today.slice(8, 10)) + '日（' + w + '）';\n  var c = d.board.counts, counts = document.getElementById('counts'); counts.textContent = '';\n  var b1 = el('b', null, String(c.overdue)); b1.style.color = '#9F1D12';\n  counts.append(b1, ' 期限切れ　', el('b', null, String(c.today)), ' 今日　', el('b', null, String(c.later)), ' 明日以降');\n\n  document.getElementById('waitTitle').textContent = '先方待ち・社内待ち ' + d.board.waiting.length + '件';\n  var wp = document.getElementById('waitPanel'); wp.textContent = '';\n  d.board.waiting.forEach(function (t) {\n    var r = el('div', 'row click');\n    r.append(el('span', null, t.state + (t.followOn ? '（' + md(t.followOn) + ' まで）' : '')),\n      el('span', 'cell', (short(t.company) || '（会社未特定）') + '　' + t.subject), el('span', 'mut cell', (t.owner || '担当未定')));\n    clickable(r, t.threadId); wp.append(r);\n  });\n  if (!d.board.waiting.length) wp.append(el('div', 'empty', '先方待ち・社内待ちはありません'));\n\n  document.getElementById('revTitle').textContent = '要確認 ' + d.reviews.length + '件';\n  var rp = document.getElementById('revPanel'); rp.textContent = '';\n  d.reviews.forEach(function (x) {\n    var r = el('div', 'row' + (x.threadId ? ' click' : ''));\n    r.append(el('span', 'mut', x.kind), el('span', 'cell', (short(x.company) || '（会社未特定）') + '　' + x.title + '：' + x.detail), el('span', 'mut', x.date.slice(5, 16)));\n    if (x.threadId) clickable(r, x.threadId);\n    rp.append(r);\n  });\n  if (!d.reviews.length) rp.append(el('div', 'empty', '要確認はありません'));\n\n  var gs = document.getElementById('groups'); gs.textContent = '';\n  d.board.groups.forEach(function (g) {\n    var items = g.items.filter(roleOk);\n    var h = el('div', 'sec' + (g.overdue ? ' over' : ''), g.name + (g.name === '今日' ? '（' + md(d.today) + '）' : ''));\n    h.append(el('span', 'n', items.length + '件')); gs.append(h);\n    var list = el('div', 'list');\n    if (!items.length) list.append(el('div', 'empty', 'ありません'));\n    items.forEach(function (t) {\n      var row = el('div', 'it' + (g.overdue ? ' over' : '') + (OPEN === t.threadId ? ' sel' : ''));\n      var cb = el('input'); cb.type = 'checkbox'; cb.disabled = !t.canOperate || busy;\n      cb.onclick = function (e) { e.stopPropagation(); };\n      cb.setAttribute('aria-label', short(t.company) + '：' + t.todo + 'を完了にする');\n      cb.onchange = function () { setState(t, '完了'); };\n      var u = el('span', 'u u-' + t.urgency, t.urgency);\n      var dodiv = el('span', 'do' + (t.hot ? ' hot' : ''));\n      dodiv.append(el('b', null, t.todo), el('span', 'sub', t.subject + '　' + (t.excerpt || '').slice(0, 80)));\n      dodiv.title = t.reason;\n      var co = el('span', 'cell c3' + (t.company ? '' : ' unk'), short(t.company) || '（会社未特定）');\n      var who = el('span', 'cell c4');\n      var rl = t.route === 'CS' ? 'rl rl-cs' : t.route === 'セールス' ? 'rl rl-sales' : 'rl rl-check';\n      who.append(el('span', rl, t.route), t.owner ? document.createTextNode(t.owner) : el('span', 'unk', '未割当'));\n      var due = el('span', 'due' + (g.overdue ? ' hot' : ''), md(t.due));\n      row.append(cb, u, dodiv, co, who, due);\n      clickable(row, t.threadId); list.append(row);\n    });\n    gs.append(list);\n  });\n\n  var al = document.getElementById('alog'); al.textContent = '';\n  d.autoLog.forEach(function (x) {\n    var a = el('div', 'alog');\n    var top = el('div', 't', x.at.slice(5, 16));\n    if (d.canUndo && !x.undone && x.before) { var ub = el('button', null, '元に戻す'); ub.onclick = function () { undo(x.no); }; top.append(ub); }\n    if (x.undone) top.append(el('span', null, '　（元に戻した）'));\n    var tx = el('div'); tx.append(el('b', null, short(x.company) || '（会社未特定）'), document.createTextNode('　' + x.before + ' → '),\n      el('span', 'to', x.after));\n    var why = el('div', 'mut', x.reason); why.style.fontSize = '11px';\n    a.append(top, tx, why); al.append(a);\n  });\n  if (!d.autoLog.length) al.append(el('div', 'empty', 'まだありません'));\n  document.getElementById('foot').textContent = 'メールの取り込み ' + (d.lastMail || '—') + '　／　画面の更新 ' + d.generatedAt.slice(11, 16) +\n    '（1分ごとに自動で更新）。チェックを入れると完了（元に戻せます）。行を押すと、理由とメールを見て直せます。';\n}\nfunction clickable(node, threadId) {\n  node.tabIndex = 0; node.setAttribute('role', 'button');\n  node.onclick = function () { openDetail(threadId); };\n  node.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(threadId); } };\n}\nfunction openDetail(threadId) {\n  OPEN = threadId; DETAIL = null; render();\n  var dr = document.getElementById('drawer'); dr.textContent = ''; dr.classList.add('open');\n  dr.append(el('button', 'x', '閉じる ×'), el('div', 'empty', '読み込み中…'));\n  dr.firstChild.onclick = closeDetail;\n  google.script.run.withSuccessHandler(function (d) {\n    if (OPEN !== threadId) return;\n    if (!d.ok) { toast(d.message); closeDetail(); return; }\n    DETAIL = d; renderDetail();\n    if (d.canFix && !COMPANIES) loadCompanies();\n  }).withFailureHandler(function (e) { toast('読み込めませんでした：' + e.message); closeDetail(); }).getTodoDetail(threadId);\n}\nfunction closeDetail() {\n  OPEN = null; DETAIL = null; document.getElementById('drawer').classList.remove('open'); render();\n}\nfunction loadCompanies() {\n  google.script.run.withSuccessHandler(function (list) {\n    COMPANIES = list; var dl = document.getElementById('companyList'); dl.textContent = '';\n    list.forEach(function (n) { var o = el('option'); o.value = n; dl.append(o); });\n  }).getCompanyNames();\n}\nfunction why(dl, label, main, sub, unknown) {\n  var dd = el('dd'); dd.append(el('b', unknown ? 'unk' : null, main));\n  if (sub) dd.append(el('span', 's', sub));\n  dl.append(el('dt', null, label), dd);\n}\nfunction renderDetail() {\n  var d = DETAIL, dr = document.getElementById('drawer'); dr.textContent = '';\n  var x = el('button', 'x', '閉じる ×'); x.onclick = closeDetail; dr.append(x);\n  var h = el('h2', null, d.company || '（会社未特定）'); h.id = 'dTitle'; dr.append(h, el('div', 'mut', d.subject));\n\n  var top = el('div', 'btns'); top.style.marginTop = '10px';\n  if (d.gmail) {\n    var a = el('a', 'btn pri', 'Gmail で元のメールを開く ↗'); a.href = d.gmail; a.target = '_blank'; a.rel = 'noopener';\n    top.append(a);\n  }\n  dr.append(top);\n  if (d.gmail) dr.append(el('div', 'hist', '自分の受信箱（グループのメール）で探します。届いていないアカウントでは見つかりません。'));\n\n  // 状態\n  dr.append(el('h3', null, '状態'));\n  var sb = el('div', 'btns');\n  ['未着手', '対応中', '先方待ち', '社内待ち', '完了'].forEach(function (s) {\n    var b = el('button', 'btn' + (d.state === s ? ' on' : ''), s);\n    b.disabled = !d.canOperate || busy || d.state === s;\n    b.onclick = function () { setState({ threadId: d.threadId, company: d.company, state: d.state }, s); };\n    sb.append(b);\n  });\n  dr.append(sb);\n  if (!d.canOperate) dr.append(el('div', 'hist', d.state ? 'この行の状態を変える権限がありません' : 'やることの一覧に出ない行き先です（行き先を直すと出ます）'));\n\n  // なぜこの表示か\n  dr.append(el('h3', null, 'なぜこの表示か'));\n  var w = el('dl', 'why');\n  why(w, '状態', d.state || '—', d.stateReason + (d.followOn ? '（追いかけの日 ' + d.followOn + '）' : ''));\n  why(w, '行き先', d.route, d.routeReason);\n  why(w, '会社', d.company || '（会社未特定）', d.company ? '手がかり：' + (d.companyBy || '—') + (d.agency ? '　代理店：' + d.agency : '')\n    : '件名・本文に登録済みの会社名がなく、送信元のドメインもまだ会社とつながっていません。下の「直す」で決められます。', !d.company);\n  why(w, '担当', d.owner || '未割当', d.owner ? '' : (d.route === 'セールス' ? 'セールスのだれもまだ送っていません。' :\n    'CS のだれもまだ返信していないか、署名から名前を読み取れませんでした。') + '下の「直す」で決められます。', !d.owner);\n  if (d.fixed) why(w, '人の直し', d.fixed, '直したものは、自動の更新でも上書きされません');\n  dr.append(w);\n\n  // 直す\n  if (d.canFix) {\n    dr.append(el('h3', null, '直す'));\n    var f = el('div', 'fix');\n    var rs = el('select'); rs.id = 'fRoute';\n    [['CS', 'CS'], ['セールス', 'セールス'], ['要確認', '要確認'], ['申込受付', '申込受付（一覧に出さない）'], ['対応不要', '対応不要（一覧から外す）']]\n      .forEach(function (o) { var op = el('option', null, o[1]); op.value = o[0]; op.selected = o[0] === d.route; rs.append(op); });\n    var ci = el('input'); ci.type = 'text'; ci.id = 'fCompany'; ci.setAttribute('list', 'companyList'); ci.value = d.company || '';\n    ci.placeholder = '会社名（候補から選ぶか入力）';\n    var os = el('select'); os.id = 'fOwner';\n    var none = el('option', null, '（未割当のまま）'); none.value = ''; os.append(none);\n    (DATA ? DATA.members : []).forEach(function (m) {\n      var op = el('option', null, m.name + '（' + m.role + '）'); op.value = m.name; op.selected = m.name === d.owner; os.append(op);\n    });\n    var lab = function (t, forId) { var l = el('label', null, t); l.htmlFor = forId; return l; };\n    f.append(lab('行き先', 'fRoute'), rs, lab('会社', 'fCompany'), ci, lab('担当', 'fOwner'), os);\n    d.domains.forEach(function (x, i) {\n      var wrap = el('label', 'full'); var cb = el('input'); cb.type = 'checkbox'; cb.className = 'fLearn'; cb.value = x.domain;\n      wrap.append(cb, document.createTextNode(' ' + x.domain + ' からのメールは、これからもこの会社にする' + (x.company ? '（いまは「' + x.company + '」）' : '')));\n      f.append(wrap);\n    });\n    var save = el('button', 'btn pri full', '直す'); save.style.justifySelf = 'start';\n    save.onclick = function () { saveFix(save); };\n    f.append(save, el('div', 'hist full', '直したことは「入力_振り分けの修正」に名前つきで残り、次の自動更新でも上書きされません。'));\n    dr.append(f);\n  }\n\n  // メールの流れ\n  dr.append(el('h3', null, 'メール（新しい順・' + d.mails.length + '件）'));\n  d.mails.forEach(function (m) {\n    var c = el('div', 'mail'), hh = el('div', 'h');\n    hh.append(el('b', null, m.fromName || m.fromEmail), el('span', 'k', m.fromKind), el('span', 'mut', m.date.slice(5, 16)));\n    c.append(hh);\n    if (m.subject && m.subject !== d.subject) c.append(el('div', 'mut', m.subject));\n    c.append(el('div', 'b', m.excerpt || '（本文なし）'));\n    if (m.attachments) c.append(el('div', 'hist', '添付：' + m.attachments));\n    dr.append(c);\n  });\n  if (!d.mails.length) dr.append(el('div', 'empty', 'メールがありません'));\n\n  if (d.history.length) {\n    dr.append(el('h3', null, '人が変えた記録'));\n    d.history.forEach(function (x) { dr.append(el('div', 'hist', x.at.slice(5, 16) + '　' + x.by + '：' + x.field + 'を「' + x.value + '」')); });\n  }\n}\nfunction saveFix(btn) {\n  var d = DETAIL; if (!d) return;\n  var ch = {}, route = document.getElementById('fRoute').value, company = document.getElementById('fCompany').value.trim(),\n    owner = document.getElementById('fOwner').value;\n  if (route !== d.route) ch.route = route;\n  if (company && company !== d.company) ch.company = company;\n  if (owner && owner !== d.owner) ch.owner = owner;\n  var learn = Array.prototype.filter.call(document.querySelectorAll('.fLearn'), function (c) { return c.checked; })[0];\n  if (learn) {\n    if (!company) { toast('覚えさせる会社名を入れてください'); return; }\n    ch.learnDomain = learn.value; ch.company = company;\n  }\n  if (!Object.keys(ch).length) { toast('変わったところがありません'); return; }\n  btn.disabled = true; btn.textContent = '直しています…'; busy = true;\n  var prevRoute = d.route, id = d.threadId;\n  google.script.run.withSuccessHandler(function (r) {\n    busy = false;\n    var undo = (r.ok && ch.route) ? function () {\n      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(); if (OPEN === id) openDetail(id); })\n        .fixRouteFromWeb(id, { route: prevRoute });\n    } : null;\n    toast((d.company ? short(d.company) + '：' : '') + r.message, undo);\n    load(); if (OPEN === id) openDetail(id);\n  }).withFailureHandler(function (e) { busy = false; toast('直せませんでした：' + e.message); if (OPEN === id) openDetail(id); })\n    .fixRouteFromWeb(id, ch);\n}\nfunction load() {\n  google.script.run.withSuccessHandler(function (d) { DATA = d; render(); })\n    .withFailureHandler(function (e) { toast('読み込めませんでした：' + e.message); }).getBoardData();\n}\nfunction setState(t, state) {\n  busy = true; render();\n  google.script.run.withSuccessHandler(function (r) {\n    busy = false;\n    if (!r.ok) { toast(r.message); load(); return; }\n    toast((short(t.company) || '（会社未特定）') + '：' + r.message, function () {\n      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(); if (OPEN === t.threadId) openDetail(t.threadId); })\n        .setTodoStateFromWeb(t.threadId, r.before, state);\n    });\n    load(); if (OPEN === t.threadId) openDetail(t.threadId);\n  }).withFailureHandler(function (e) { busy = false; toast('変えられませんでした：' + e.message); load(); })\n    .setTodoStateFromWeb(t.threadId, state, t.state);\n}\nfunction undo(no) {\n  google.script.run.withSuccessHandler(function (r) { toast(r.message); load(); })\n    .withFailureHandler(function (e) { toast('元に戻せませんでした：' + e.message); }).undoFromWeb(no);\n}\ndocument.querySelectorAll('.seg button').forEach(function (b) {\n  b.onclick = function () { FILTER = b.dataset.f; document.querySelectorAll('.seg button').forEach(function (x) { x.classList.toggle('on', x === b); }); render(); };\n});\ndocument.getElementById('waitBtn').onclick = function () { var p = document.getElementById('waitPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '一覧を開く' : '閉じる'; };\ndocument.getElementById('revBtn').onclick = function () { var p = document.getElementById('revPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '中身を見る' : '閉じる'; };\ndocument.addEventListener('keydown', function (e) { if (e.key === 'Escape' && OPEN) closeDetail(); });\nload();\nsetInterval(function () { if (!busy && document.visibilityState === 'visible') load(); }, 60000);\n</script>\n</body>\n</html>\n";

@@ -59,6 +59,24 @@ test('人が決めた状態は、そのあと新しいメールが来るまで�
   assert.strictEqual(g.effectiveState(rule, { state: '対応中', at: '2026-12-03 11:00', by: 'cs1' }, '2026-12-03 12:00').state, '完了の候補');
 });
 
+test('人が先方待ちにしたものも、追いかけの日数が過ぎたら追いかけに戻り、記録に残る', () => {
+  const routed = [{ threadId: 'w', route: 'CS', subject: 's', company: 'W社', lastDate: '2026-12-01 10:00' }];
+  const msgs = { w: [M('2026-12-01 10:00', 'x@client.example', '外部', 'ご確認ください')] };
+  const manual = { w: { state: '先方待ち', at: '2026-12-01 15:00', by: '山川花子' } };
+  const before = J(g.buildTodos(routed, msgs, {}, manual, ctx('2026-12-02')));
+  assert.strictEqual(before.todos[0].state, '先方待ち');
+  assert.ok(before.todos[0].followOn > '2026-12-02');
+  const after = J(g.buildTodos(routed, msgs, { w: { state: '先方待ち' } }, manual, ctx(before.todos[0].followOn)));
+  assert.strictEqual(after.todos[0].state, '追いかけ');
+  assert.deepStrictEqual(after.changes.map((c) => [c.before, c.after]), [['先方待ち', '追いかけ']]);
+});
+
+test('担当を人が直したら、返信した人より直した担当を使う', () => {
+  const routed = [{ threadId: 'o', route: 'CS', subject: 's', company: 'O社', owner: '海野太郎', fixed: '担当（山川花子）', lastDate: '2026-12-03 11:00' }];
+  const msgs = { o: [M('2026-12-03 11:00', 'cs1@ourco.jp', 'CS', '返信です')] };
+  assert.strictEqual(J(g.buildTodos(routed, msgs, {}, {}, ctx('2026-12-03'))).todos[0].owner, '海野太郎');
+});
+
 test('一覧と変更の記録：申込受付・対応不要はやることにしない。人が決めたものは記録しない', () => {
   const routed = [
     { threadId: 'a', route: 'CS', subject: 's', company: 'A社', lastDate: '2026-12-04 11:00' },
@@ -70,7 +88,7 @@ test('一覧と変更の記録：申込受付・対応不要はやることに�
     c: [M('2026-12-03 12:00', 'x@client.example', '外部', '承知しました')],
   };
   const prev = { a: { state: '先方待ち' }, c: { state: '先方待ち' } };
-  const res = J(g.buildTodos(routed, msgs, prev, { c: { state: '先方待ち', at: '2026-12-03 13:00', by: 'cs1' } }, ctx('2026-12-08')));
+  const res = J(g.buildTodos(routed, msgs, prev, { c: { state: '先方待ち', at: '2026-12-07 13:00', by: 'cs1' } }, ctx('2026-12-08')));
   assert.deepStrictEqual(res.todos.map((t) => t.threadId).sort(), ['a', 'c']);
   assert.deepStrictEqual(res.changes.map((c) => [c.threadId, c.before, c.after]), [['a', '先方待ち', '追いかけ']]);
   assert.strictEqual(res.todos[0].state, '追いかけ', '追いかけが一番上');
