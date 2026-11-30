@@ -80,6 +80,7 @@ h1{margin:0;font-size:20px}
 .alog .nm{font-weight:700;margin-top:2px}
 .alog .sj{color:var(--mut);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .alog .chain{margin:2px 0}
+.alog .why1{color:var(--mut);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .alog.click{cursor:pointer;margin:0 -6px;padding:7px 6px;border-radius:6px}
 .alog.click:hover{background:#FAF9F6}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1B1C1E;color:#fff;padding:9px 14px;border-radius:9px;
@@ -155,6 +156,12 @@ h1{margin:0;font-size:20px}
 <script>
 var DATA = null, VERSION = '', FILTER = 'all', busy = false, OPEN = null, DETAIL = null, COMPANIES = null, OPEN_REV = null;
 function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+// 「2026-11-30 13:25」→「11/30 13:25」、「2026-12-02」→「12/2」
+function shortDates(t) {
+  return String(t || '').replace(/\d{4}-(\d{2})-(\d{2})(?: (\d{2}:\d{2}))?/g, function (_, m, d, hm) {
+    return Number(m) + '/' + Number(d) + (hm ? ' ' + hm : '');
+  });
+}
 function md(d) { return d ? Number(d.slice(5, 7)) + '/' + Number(d.slice(8, 10)) : ''; }
 function short(n) { return String(n || '').replace(/株式会社|有限会社|合同会社|医療法人(社団|財団)?|社会福祉法人|学校法人|一般社団法人|公益財団法人|[(（]株[)）]/g, '').trim(); }
 function toast(msg, undo) {
@@ -263,7 +270,8 @@ function render() {
       if (i) ch.append(document.createTextNode(' → '));
       ch.append(i === x.chain.length - 1 ? el('b', null, s) : el('span', 'mut', s));
     });
-    var why = el('div', 'mut', x.reason); why.style.fontSize = '11px';
+    // 理由は1行に短くし（日付は「12/2」の形）、全文はカーソルを合わせると出す
+    var why = el('div', 'why1', shortDates(x.reason)); why.title = x.reason;
     a.append(top, name, sub, ch, why);
     if (x.threadId) clickable(a, x.threadId);
     al.append(a);

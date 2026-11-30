@@ -64,7 +64,7 @@ function closingWordOf(text, closeWords, requestWords) {
  */
 function ruleState(list, ctx) {
   var R = ctx.rules;
-  // 返信する側は CS とセールス。社内のほかの人（鈴木さんの不達の知らせなど）からの連絡は、依頼として扱う
+  // 返信する側は CS とセールス。社内のほかの人（管理者からの不達の知らせなど）からの連絡は、依頼として扱う
   var isMap = function (m) { return m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES; };
   var last = list[list.length - 1];
   if (!last) return { state: TODO_STATE.NEW, owner: '', since: '', reason: 'メッセージなし', followOn: '' };

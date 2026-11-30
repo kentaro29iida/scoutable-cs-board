@@ -25,7 +25,7 @@ function knownDomains_() {
 
 /**
  * Zoho 商談の担当（会社の照合キー → 設定_メンバーの氏名）。同じ会社の商談が複数あれば、更新日が新しいもの。
- * Zoho は「菊池 華恵」のように空白入りなので、空白を除いて設定_メンバーの氏名と合わせる。
+ * Zoho は「山川 花子」のように空白入りなので、空白を除いて設定_メンバーの氏名と合わせる。
  */
 function dealOwners_() {
   if (!hasTab_(SHEETS.ZOHO_DEALS)) return {};

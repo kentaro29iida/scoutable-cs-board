@@ -209,28 +209,28 @@ test('直してよい人：CS・管理者はすべて、セールスはセール
 
 test('署名などの手がかり：辞書の会社 → 未登録の会社（先方 → 件名 → こちらの宛名）。自社名・代理店は使わない', () => {
   const c2 = Object.assign({}, ctx, {
-    rules: Object.assign({}, rules, { '会社名にしない言葉': ['MAP', 'スカウタブル'] }),
+    rules: Object.assign({}, rules, { '会社名にしない言葉': ['OURCO', 'スカウタブル'] }),
     agencyIndex: g.buildAgencyIndex([['PS-0001', 'サンプル代理店', 'サンプル']]),
   });
   // 1. 署名に辞書の会社（抜粋にはない）
   const a = T({ subject: 'ログインについて', externalDomains: 'kaku.example', groups: 'cs-team@ourco.jp' });
   // 2. 辞書にない見込み客：先方の名乗り
-  const b = T({ subject: 'Re: お打ち合わせ', externalDomains: 'lightup.example' });
+  const b = T({ subject: 'Re: お打ち合わせ', externalDomains: 'kakuup.example' });
   // 3. こちらが送っただけ：宛名の法人格つきの名前（自社の署名は使わない）
   const c = T({ subject: '資料ダウンロードありがとうございます', externalDomains: 'tomorrow.example' });
   // 4. 代理店だけわかる
   const d = T({ subject: 'ご質問', externalDomains: 'agency.example' });
   const msgs = [
     M({ threadId: a.threadId, date: '2026-12-01 09:00', fromEmail: 'x@kaku.example', fromKind: '外部', excerpt: 'ログインできません', companyHints: '架空工業株式会社' }),
-    M({ threadId: b.threadId, date: '2026-12-01 09:00', fromEmail: 'sales1@ourco.jp', fromKind: 'セールス', excerpt: 'ご案内です', companyHints: '株式会社MAP' }),
-    M({ threadId: b.threadId, date: '2026-12-01 10:00', fromEmail: 'y@lightup.example', fromKind: '外部', excerpt: 'ライトアップの杉山です', companyHints: 'ライトアップ' }),
-    M({ threadId: c.threadId, date: '2026-12-01 09:00', fromEmail: 'sales1@ourco.jp', fromKind: 'セールス', excerpt: '株式会社トゥモロー架空 川西様', companyHints: '株式会社トゥモロー架空、株式会社MAP、スカウタブル' }),
+    M({ threadId: b.threadId, date: '2026-12-01 09:00', fromEmail: 'sales1@ourco.jp', fromKind: 'セールス', excerpt: 'ご案内です', companyHints: '株式会社OURCO' }),
+    M({ threadId: b.threadId, date: '2026-12-01 10:00', fromEmail: 'y@kakuup.example', fromKind: '外部', excerpt: 'カクウアップの杉山です', companyHints: 'カクウアップ' }),
+    M({ threadId: c.threadId, date: '2026-12-01 09:00', fromEmail: 'sales1@ourco.jp', fromKind: 'セールス', excerpt: '株式会社トゥモロー架空 川西様', companyHints: '株式会社トゥモロー架空、株式会社OURCO、スカウタブル' }),
     M({ threadId: d.threadId, date: '2026-12-01 09:00', fromEmail: 'z@agency.example', fromKind: '外部', excerpt: 'サンプル代理店の佐藤です', companyHints: 'サンプル代理店' }),
   ];
   const r = Object.fromEntries(g.routeThreads([a, b, c, d], msgs, c2).map((x) => [x.threadId, x]));
   assert.strictEqual(r[a.threadId].company, '架空工業株式会社');
   assert.match(r[a.threadId].companyBy, /署名など/);
-  assert.strictEqual(r[b.threadId].company, 'ライトアップ');
+  assert.strictEqual(r[b.threadId].company, 'カクウアップ');
   assert.match(r[b.threadId].companyBy, /未登録/);
   assert.strictEqual(r[c.threadId].company, '株式会社トゥモロー架空');
   assert.strictEqual(r[d.threadId].company, 'サンプル代理店');
@@ -241,7 +241,7 @@ test('会社名の手がかり：署名・名乗り・フォームの会社名�
   const names = (t) => J(g.companyHints(t).map((h) => h.name));
   assert.deepStrictEqual(names('お世話になっております。\n株式会社架空製作所の木村です。\n─── 株式会社 架空製作所 ───'),
     ['株式会社架空製作所', '株式会社架空製作所の木村']);
-  assert.deepStrictEqual(names('永瀬様 お世話になっております。 架空製紙 吉村です。'), ['架空製紙']);
+  assert.deepStrictEqual(names('海野様 お世話になっております。 架空製紙 吉村です。'), ['架空製紙']);
   assert.deepStrictEqual(names('架空ウェブ株式会社 高岩様 お世話になっております。'), ['架空ウェブ株式会社']);
   assert.deepStrictEqual(names('お名前 山田\n会社名 株式会社カクウ\nご利用媒体名 なし'), ['株式会社カクウ']);
   assert.deepStrictEqual(names('アサヒカクウ様ですが、終了が決まりました'), ['アサヒカクウ']);
@@ -250,22 +250,22 @@ test('会社名の手がかり：署名・名乗り・フォームの会社名�
 
 test('手がかりの取り違えを防ぐ：自社名で始まる名前・人の名前つき・漢字だけの言葉・サービスのドメイン・法人格のない短い名前', () => {
   const c2 = Object.assign({}, ctx, {
-    rules: Object.assign({}, rules, { '会社名にしない言葉': ['MAP'], 'CSへ（送信元）': ['info@form.example'] }),
+    rules: Object.assign({}, rules, { '会社名にしない言葉': ['OURCO'], 'CSへ（送信元）': ['info@form.example'] }),
     companies: g.buildCompanyDictionary(['hash', '株式会社ミナト商事'], {}),
   });
   const a = T({ subject: 'ご入金日について', externalDomains: 'x.example' });
-  const b = T({ subject: 'エラーについて', externalDomains: 'maruni.example' });
+  const b = T({ subject: 'エラーについて', externalDomains: 'kakuni.example' });
   const c = T({ subject: 'ご質問', externalDomains: 'y.example' });
   const d = T({ subject: 'https://example.com/#hash の件', externalDomains: 'z.example' });
   const msgs = [
-    M({ threadId: a.threadId, date: '2026-12-01 09:00', fromEmail: 'sales1@ourco.jp', fromKind: 'セールス', excerpt: '天野様', companyHints: '株式会社MAPの菊池、株式会社MAP高木' }),
-    M({ threadId: b.threadId, date: '2026-12-01 09:00', fromEmail: 'p@maruni.example', fromKind: '外部', excerpt: 'エラーです', companyHints: '株式会社カクウマルニの相澤' }),
+    M({ threadId: a.threadId, date: '2026-12-01 09:00', fromEmail: 'sales1@ourco.jp', fromKind: 'セールス', excerpt: '架空様', companyHints: '株式会社OURCOの山川、株式会社OURCO海野' }),
+    M({ threadId: b.threadId, date: '2026-12-01 09:00', fromEmail: 'p@kakuni.example', fromKind: '外部', excerpt: 'エラーです', companyHints: '株式会社カクウニの相澤' }),
     M({ threadId: c.threadId, date: '2026-12-01 09:00', fromEmail: 'q@y.example', fromKind: '外部', excerpt: '質問です', companyHints: '参加者' }),
     M({ threadId: d.threadId, date: '2026-12-01 09:00', fromEmail: 'r@z.example', fromKind: '外部', excerpt: 'URL を開けません' }),
   ];
   const r = Object.fromEntries(g.routeThreads([a, b, c, d], msgs, c2).map((x) => [x.threadId, x]));
   assert.strictEqual(r[a.threadId].company, '');
-  assert.strictEqual(r[b.threadId].company, '株式会社カクウマルニ');
+  assert.strictEqual(r[b.threadId].company, '株式会社カクウニ');
   assert.strictEqual(r[c.threadId].company, '');
   assert.strictEqual(r[d.threadId].company, '');
   // フォームのサービスのドメインは、会社のドメインとして覚えない
@@ -305,4 +305,48 @@ test('フォームの通知（自動）の「company」欄から会社名を出�
   const r = g.routeThreads([t], [M({ threadId: t.threadId, date: '2026-12-01 10:00', fromEmail: 'noreply@lp.example', fromKind: '自動',
     excerpt: 'You have a new response in', companyHints: hints.join('、') })], ctx)[0];
   assert.strictEqual(r.company, '株式会社カクウハウジング');
+});
+
+test('ドメインから会社：本文のメールアドレスで覚える・英字の名前・カタカナの読み（推定）', () => {
+  const c2 = Object.assign({}, ctx, { companies: g.buildCompanyDictionary(['株式会社ミナト商事', 'KAKUTEC株式会社', 'カクウリアル株式会社'], {}) });
+  // フォームの通知：本文に会社名とメールアドレス → そのドメインを覚え、同じドメインの別スレッドに使う
+  const form = T({ subject: '【休止・解約申請】株式会社ミナト商事', groups: 'cs-team@ourco.jp' });
+  const other = T({ subject: 'ご相談', externalDomains: 'minato-s.example' });
+  const latin = T({ subject: 'ご質問', externalDomains: 'kakutec.co.jp' });
+  const kana = T({ subject: 'ご質問', externalDomains: 'kakuureal.co.jp' });
+  const msgs = [
+    M({ threadId: form.threadId, date: '2026-12-01 09:00', fromEmail: 'form@ourco.jp', fromKind: '社内', excerpt: '■ メールアドレス taro@minato-s.example ■ 導入企業名 株式会社ミナト商事' }),
+    M({ threadId: other.threadId, date: '2026-12-01 10:00', fromEmail: 'jiro@minato-s.example', fromKind: '外部', excerpt: 'アカウントの件です' }),
+    M({ threadId: latin.threadId, date: '2026-12-01 10:00', fromEmail: 'a@kakutec.co.jp', fromKind: '外部', excerpt: 'アカウントの件です' }),
+    M({ threadId: kana.threadId, date: '2026-12-01 10:00', fromEmail: 'b@kakuureal.co.jp', fromKind: '外部', excerpt: 'アカウントの件です' }),
+  ];
+  const r = Object.fromEntries(g.routeThreads([form, other, latin, kana], msgs, c2).map((x) => [x.threadId, x]));
+  assert.strictEqual(r[other.threadId].company, '株式会社ミナト商事');
+  assert.match(r[other.threadId].companyBy, /ドメイン（minato-s\.example）/);
+  assert.strictEqual(r[latin.threadId].company, 'KAKUTEC株式会社');
+  assert.match(r[latin.threadId].companyBy, /英字/);
+  assert.strictEqual(r[kana.threadId].company, 'カクウリアル株式会社');
+  assert.match(r[kana.threadId].companyBy, /読み（推定）/);
+  // 読みの子音が少ない（取り違えやすい）ドメインは使わない
+  assert.strictEqual(g.companyByDomainName('kaku.co.jp', c2.companies), null);
+});
+
+test('担当：名字のすぐ後の名乗り（署名の言葉なし）と、先方のメールの宛名', () => {
+  const a = T({ subject: 'サーバーの件', groups: 'cs-team@ourco.jp', externalDomains: 'kaku.example' });
+  const b = T({ subject: 'ログインの件', groups: 'cs-team@ourco.jp', externalDomains: 'kaku2.example' });
+  const msgs = [
+    M({ threadId: a.threadId, date: '2026-12-01 09:00', fromEmail: 'cs-team@ourco.jp', fromKind: 'CS', excerpt: 'お世話になっております。カスタマーサクセス海野です。サーバーの件' }),
+    M({ threadId: b.threadId, date: '2026-12-01 09:00', fromEmail: 'x@kaku2.example', fromKind: '外部', excerpt: '山川様 お世話になっております。ログインできました' }),
+  ];
+  const r = Object.fromEntries(g.routeThreads([a, b], msgs, ctx).map((x) => [x.threadId, x]));
+  assert.strictEqual(r[a.threadId].owner, '海野太郎');
+  assert.strictEqual(r[b.threadId].owner, '山川花子');
+  assert.strictEqual(r[b.threadId].ownerBy, '先方のメールの宛名');
+});
+
+test('辞書にない会社として、ひらがなの入った名前は出さない', () => {
+  const t = T({ subject: 'ご連絡', externalDomains: 'zz.example' });
+  const r = g.routeThreads([t], [M({ threadId: t.threadId, date: '2026-12-01 09:00', fromEmail: 'z@zz.example', fromKind: '外部',
+    excerpt: 'ご連絡です', companyHints: '参加者は株式会社' })], ctx)[0];
+  assert.strictEqual(r.company, '');
 });

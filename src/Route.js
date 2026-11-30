@@ -52,7 +52,7 @@ function addressIn_(email, list) {
 }
 
 /**
- * CS の返信の本文から担当者の名字を読む（「カスタマーサクセスチームの松村でございます」「…チーム礒部です」）。
+ * CS の返信の本文から担当者の名字を読む（「カスタマーサクセスチームの山川でございます」「…チーム海野です」）。
  * @param {string} text 抜粋
  * @param {string[]} signatureWords 設定_振り分けの「CSの署名」
  * @param {Array<{name:string, role:string}>} members
@@ -60,6 +60,7 @@ function addressIn_(email, list) {
  */
 function csNameFromText(text, signatureWords, members) {
   var t = cleanText(text);
+  var named = nameBeforeSelfIntro_(t, members);
   for (var i = 0; i < (signatureWords || []).length; i++) {
     var idx = t.indexOf(signatureWords[i]);
     if (idx < 0) continue;
@@ -70,13 +71,36 @@ function csNameFromText(text, signatureWords, members) {
     })[0];
     if (hit) return hit.name;
   }
-  return '';
+  // 署名の言葉がなくても、名字のすぐ後に「です」「でございます」と名乗っていればその人
+  return named;
 }
 
-/** 氏名から名字を取る（設定_メンバーは「礒部まどか」のように空白なしで書かれている）。 */
+/** 名字のすぐ後に「です」「でございます」「と申します」と名乗っているメンバー（1人に決まるときだけ）。 */
+function nameBeforeSelfIntro_(t, members) {
+  var hit = (members || []).filter(function (m) {
+    var family = surnameOf_(m.name);
+    return family && new RegExp(family + '\\s?(?:です|でございます|と申します)').test(t);
+  });
+  return hit.length === 1 ? hit[0].name : '';
+}
+
+/**
+ * 先方のメールの宛名にあるメンバー（書き出しの20文字の「○○様」「○○さま」）。1人に決まるときだけ。
+ * @return {?{name:string, role:string}}
+ */
+function addresseeOf_(text, members) {
+  var head = cleanText(text).slice(0, 20);
+  var hit = (members || []).filter(function (m) {
+    var family = surnameOf_(m.name);
+    return family && new RegExp(family + '\\s?(?:様|さま)').test(head);
+  });
+  return hit.length === 1 ? hit[0] : null;
+}
+
+/** 氏名から名字を取る（設定_メンバーは「山川花子」のように空白なしで書かれている）。 */
 function surnameOf_(name) {
   var n = cleanText(name).replace(/\s+/g, '');
-  // 漢字2文字の名字が多い。3文字の名字（阿久津など）は名前の側がかなで始まる・漢字1字などで区別できないので、
+  // 漢字2文字の名字が多い。3文字の名字は名前の側がかなで始まる・漢字1字などで区別できないので、
   // 前方一致で「長い名字から」試せるよう、2文字を基本にする
   return n.slice(0, 2);
 }
@@ -149,6 +173,10 @@ function routeThreads(threads, msgs, ctx) {
   var serviceSenders = [].concat(R['CSへ（送信元）'] || [], R['セールスへ（送信元）'] || [], R['対応不要（送信元）'] || [])
     .map(function (a) { return String(a).indexOf('@') >= 0 ? String(a).split('@')[1] : a; });
 
+  // 自社のドメイン（設定_メンバーのメールアドレスから）
+  var ourDomains = {};
+  ctx.members.forEach(function (m) { var d = String(m.email).split('@')[1]; if (d) ourDomains[d.toLowerCase()] = true; });
+
   // 1回目：文中の会社名とドメインから会社を特定し、ドメインと会社の対応を覚える
   var learned = {};
   var found = threads.filter(function (t) { return !t.excludeReason; }).map(function (t) {
@@ -171,6 +199,13 @@ function routeThreads(threads, msgs, ctx) {
     var kd = customerDomains.filter(function (d) { return known[d]; })[0];
     if (kd) return { t: t, list: list, company: { name: known[kd] }, companyBy: '人が決めたドメイン（' + kd + '）', agency: agency, customerDomains: customerDomains };
     if (company && customerDomains.length === 1) learned[customerDomains[0]] = company;
+    // フォームの通知などで、本文にお客様のメールアドレスと会社名があるなら、そのドメインも覚える
+    if (company) {
+      var mentioned = mentionedDomains_(text).filter(function (d) {
+        return !ctx.agencyByDomain[d] && !addressIn_('x@' + d, free) && !addressIn_('x@' + d, serviceSenders) && !ourDomains[d];
+      });
+      if (mentioned.length === 1 && !learned[mentioned[0]]) learned[mentioned[0]] = company;
+    }
     return { t: t, list: list, company: company, companyBy: companyBy, agency: agency, customerDomains: customerDomains };
   });
 
@@ -179,6 +214,13 @@ function routeThreads(threads, msgs, ctx) {
     if (!f.company) {
       var d = f.customerDomains.filter(function (x) { return learned[x]; })[0];
       if (d) { f.company = learned[d]; f.companyBy = 'ドメイン（' + d + '）'; }
+    }
+    if (!f.company) {
+      // ドメインの名前が会社名の英字・カタカナの読みと同じ（例：kakuu-shoji.example と カクウショウジ）
+      for (var di = 0; di < f.customerDomains.length && !f.company; di++) {
+        var byName = companyByDomainName(f.customerDomains[di], ctx.companies);
+        if (byName) { f.company = byName.company; f.companyBy = 'ドメインの名前（' + f.customerDomains[di] + '・' + byName.how + '）'; }
+      }
     }
     var external = list.filter(function (m) { return m.fromKind === SENDER_KIND.EXTERNAL; });
     var lastExternal = external[external.length - 1];
@@ -255,6 +297,12 @@ function routeThreads(threads, msgs, ctx) {
       var who = replierOf_(list[i]);
       if (who && who.side === side) { owner = who.name; ownerBy = 'このスレッドで返信した人'; }
     }
+    // 返信した人がいなければ、先方のメールの宛名（書き出しの「○○様」）
+    for (i = list.length - 1; i >= 0 && !owner && side; i--) {
+      if (list[i].fromKind !== SENDER_KIND.EXTERNAL) continue;
+      var to = addresseeOf_(list[i].excerpt, ctx.members);
+      if (to && (side === 'CS' ? to.role === 'CS' : to.role === 'セールス')) { owner = to.name; ownerBy = '先方のメールの宛名'; }
+    }
 
     // 会社がわからず代理店だけわかるものは、代理店の名前を出す（代理店そのものとのやり取りのことが多い）
     if (!f.company && f.agency) { f.company = { name: f.agency.name }; f.companyBy = '代理店（エンドの会社は未特定）'; }
@@ -304,6 +352,96 @@ function routeThreads(threads, msgs, ctx) {
   }
 }
 
+// ---- ドメインから会社を決める ----
+
+/** 文中のメールアドレスのドメイン（小文字、重なりなし）。 */
+function mentionedDomains_(text) {
+  var seen = {}, out = [];
+  String(text || '').replace(/[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)/g, function (all, d) {
+    d = d.toLowerCase();
+    if (!seen[d]) { seen[d] = true; out.push(d); }
+    return all;
+  });
+  return out;
+}
+
+/** ドメインのうち、会社の名前にあたる部分（例：mail.kakuu-shoji.co.jp → kakuushoji）。 */
+function domainLabel_(domain) {
+  var parts = String(domain || '').toLowerCase().split('.');
+  // 末尾の co.jp・com などを外し、残りのいちばん右（www・mail などなら、その左）
+  while (parts.length > 1 && /^(jp|com|net|org|co|or|ne|ac|go|ed|lg|gr|biz|info|inc|tokyo|osaka|io|ai|tech|work|group|asia|example)$/.test(parts[parts.length - 1])) parts.pop();
+  var label = parts[parts.length - 1] || '';
+  if (/^(www|mail|mx|smtp)$/.test(label) && parts.length > 1) label = parts[parts.length - 2];
+  return label.replace(/[^a-z0-9]/g, '');
+}
+
+var KANA_ROMAJI_ = {
+  'キャ': 'kya', 'キュ': 'kyu', 'キョ': 'kyo', 'シャ': 'sha', 'シュ': 'shu', 'ショ': 'sho', 'チャ': 'cha', 'チュ': 'chu', 'チョ': 'cho',
+  'ニャ': 'nya', 'ニュ': 'nyu', 'ニョ': 'nyo', 'ヒャ': 'hya', 'ヒュ': 'hyu', 'ヒョ': 'hyo', 'ミャ': 'mya', 'ミュ': 'myu', 'ミョ': 'myo',
+  'リャ': 'rya', 'リュ': 'ryu', 'リョ': 'ryo', 'ギャ': 'gya', 'ギュ': 'gyu', 'ギョ': 'gyo', 'ジャ': 'ja', 'ジュ': 'ju', 'ジョ': 'jo',
+  'ビャ': 'bya', 'ビュ': 'byu', 'ビョ': 'byo', 'ピャ': 'pya', 'ピュ': 'pyu', 'ピョ': 'pyo', 'ティ': 'ti', 'ディ': 'di', 'ファ': 'fa',
+  'フィ': 'fi', 'フェ': 'fe', 'フォ': 'fo', 'ウィ': 'wi', 'ウェ': 'we', 'ウォ': 'wo', 'ヴァ': 'va', 'ヴィ': 'vi', 'ヴェ': 've', 'ヴォ': 'vo',
+  'シェ': 'she', 'ジェ': 'je', 'チェ': 'che', 'デュ': 'dyu', 'トゥ': 'tu',
+  'ア': 'a', 'イ': 'i', 'ウ': 'u', 'エ': 'e', 'オ': 'o', 'カ': 'ka', 'キ': 'ki', 'ク': 'ku', 'ケ': 'ke', 'コ': 'ko',
+  'サ': 'sa', 'シ': 'shi', 'ス': 'su', 'セ': 'se', 'ソ': 'so', 'タ': 'ta', 'チ': 'chi', 'ツ': 'tsu', 'テ': 'te', 'ト': 'to',
+  'ナ': 'na', 'ニ': 'ni', 'ヌ': 'nu', 'ネ': 'ne', 'ノ': 'no', 'ハ': 'ha', 'ヒ': 'hi', 'フ': 'fu', 'ヘ': 'he', 'ホ': 'ho',
+  'マ': 'ma', 'ミ': 'mi', 'ム': 'mu', 'メ': 'me', 'モ': 'mo', 'ヤ': 'ya', 'ユ': 'yu', 'ヨ': 'yo',
+  'ラ': 'ra', 'リ': 'ri', 'ル': 'ru', 'レ': 're', 'ロ': 'ro', 'ワ': 'wa', 'ヲ': 'o', 'ン': 'n',
+  'ガ': 'ga', 'ギ': 'gi', 'グ': 'gu', 'ゲ': 'ge', 'ゴ': 'go', 'ザ': 'za', 'ジ': 'ji', 'ズ': 'zu', 'ゼ': 'ze', 'ゾ': 'zo',
+  'ダ': 'da', 'ヂ': 'ji', 'ヅ': 'zu', 'デ': 'de', 'ド': 'do', 'バ': 'ba', 'ビ': 'bi', 'ブ': 'bu', 'ベ': 'be', 'ボ': 'bo',
+  'パ': 'pa', 'ピ': 'pi', 'プ': 'pu', 'ペ': 'pe', 'ポ': 'po', 'ヴ': 'vu', 'ァ': 'a', 'ィ': 'i', 'ゥ': 'u', 'ェ': 'e', 'ォ': 'o'
+};
+
+/** カタカナと英字の名前をローマ字にする（ッは次の子音を重ね、ーは落とす）。ほかの文字（漢字など）があれば ''。 */
+function kanaToRomaji_(name) {
+  var s = String(name || ''), out = '', i = 0;
+  while (i < s.length) {
+    var two = s.substr(i, 2), one = s.charAt(i);
+    if (KANA_ROMAJI_[two]) { out += KANA_ROMAJI_[two]; i += 2; continue; }
+    if (one === 'ッ') { var nx = KANA_ROMAJI_[s.substr(i + 1, 2)] || KANA_ROMAJI_[s.charAt(i + 1)] || ''; out += nx.charAt(0); i++; continue; }
+    if (one === 'ー') { i++; continue; }
+    if (KANA_ROMAJI_[one]) { out += KANA_ROMAJI_[one]; i++; continue; }
+    if (/[a-z0-9]/.test(one)) { out += one; i++; continue; }
+    return '';
+  }
+  return out;
+}
+
+/**
+ * 読みの比べ方：ローマ字の書き方の違い（c/k、l/r、v/b、shi/si、chi/ti、tsu/tu、fu/hu、ji/zi など）を寄せ、
+ * 母音を落として子音の並びだけにする（例：「kakuureal」と「kakuuriaru」→ どちらも「kkrr」）。
+ */
+function soundKey_(s) {
+  return String(s || '').toLowerCase()
+    .replace(/ph/g, 'h').replace(/sh/g, 's').replace(/ch/g, 't').replace(/ts/g, 't').replace(/c(?=[eiy])/g, 's').replace(/c/g, 'k')
+    .replace(/q/g, 'k').replace(/x/g, 'ks').replace(/l/g, 'r').replace(/v/g, 'b').replace(/f/g, 'h').replace(/j/g, 'z')
+    .replace(/([^aeiouy])\1+/g, '$1').replace(/[aeiouy]/g, '');
+}
+
+/**
+ * ドメインの名前に合う会社（辞書から）。英字の名前が同じなら「英字」、カタカナの読みの子音の並びが同じなら「読み（推定）」。
+ * 読みでの一致は取り違えを避けるため、ドメインの名前が6文字以上・子音が4つ以上で、合う会社が1社だけのときにする。
+ * @param {string} domain
+ * @param {Array<{key:string}>} dict buildCompanyDictionary の結果
+ * @return {?{company:Object, how:string}}
+ */
+function companyByDomainName(domain, dict) {
+  var label = domainLabel_(domain);
+  if (label.length < 3) return null;
+  var latin = (dict || []).filter(function (d) {
+    var k = String(d.key);
+    return /^[a-z0-9]{3,}$/.test(k) && k === label;
+  });
+  if (latin.length === 1) return { company: latin[0], how: '英字' };
+  var lk = soundKey_(label);
+  if (label.length < 6 || lk.length < 4) return null;
+  var byKana = (dict || []).filter(function (d) {
+    var r = kanaToRomaji_(String(d.key));
+    return r && soundKey_(r) === lk;
+  });
+  return byKana.length === 1 ? { company: byKana[0], how: '読み（推定）' } : null;
+}
+
 // ---- 署名などの手がかりから会社を決める ----
 
 /**
@@ -340,7 +478,7 @@ function companyFromHints(subject, list, ctx) {
     }
   });
   var stopKeys = Object.keys(stop);
-  // 自社名で始まる名前（「株式会社MAPの菊池」「MAP高木」）も使わない。短すぎる言葉は前方一致にしない
+  // 自社名で始まる名前（「株式会社（自社名）の山川」「（自社名）海野」）も使わない。短すぎる言葉は前方一致にしない
   var stopped = function (k) {
     return stopKeys.some(function (w) { return k === w || (w.length >= 3 && k.indexOf(w) === 0); });
   };
@@ -349,7 +487,11 @@ function companyFromHints(subject, list, ctx) {
   var trimPerson = function (n) { return String(n).replace(/の[一-龥]{1,4}$/, ''); };
   // 辞書にない会社として出すのは、法人格つきの名前か、カタカナ・英字3文字以上の名前だけ
   // （漢字だけの短い言葉は「参加者」のように会社名でないことが多い）
-  var looksLikeCompany = function (n) { return hasForm(n) || /^[ァ-ヶーA-Za-z0-9&＆・ ]{3,}$/.test(cleanText(n)); };
+  var looksLikeCompany = function (n) {
+    // ひらがなの入った名前（文の一部を拾ったもの）は使わない
+    if (/[ぁ-ん]/.test(stripLegalForms(n))) return false;
+    return hasForm(n) || /^[ァ-ヶーA-Za-z0-9&＆・ ]{3,}$/.test(cleanText(n));
+  };
   // 1. 辞書の会社と同じ名前
   for (var i = 0; i < groups.length; i++) {
     for (var j = 0; j < groups[i].names.length; j++) {
