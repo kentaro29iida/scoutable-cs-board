@@ -12,7 +12,12 @@ var SHEET_HOURS_ALLOWED_ = [1, 2, 4, 6, 8, 12];
 
 /** 定期実行から呼ばれる：メールの取り込み。 */
 function scheduledMail() {
-  runScheduled_('mail', 'メールの取り込み', importMail);
+  runScheduled_('mail', 'メールの取り込み', function () {
+    var r = importMail();
+    // 新しいメールが入ったときだけ、振り分けをやり直す
+    if (/^メール [1-9]\d*件を取り込み/.test(r)) r += ' ／ ' + runStep_('振り分け', buildRouteTab).message;
+    return r;
+  });
 }
 
 /**

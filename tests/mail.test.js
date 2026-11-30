@@ -173,3 +173,9 @@ test('抜粋ではパスワードなどを伏せる（アカウント発行の�
   assert.strictEqual(g.maskSecrets('PW: hunter2 / password=abc'), 'PW:（伏せました） / password=（伏せました）');
   assert.strictEqual(g.maskSecrets('パスワードの再設定をお願いします'), 'パスワードの再設定をお願いします', '値がなければそのまま');
 });
+
+test('抜粋では長い URL を「(URL)」にする', () => {
+  const ex = g.makeExcerpt('フォームに ログイン ( https://url.example/ls/click?upn=abcdefghijklmnopqrstuvwxyz0123456789 ) お名前 架空', 200);
+  assert.strictEqual(ex, 'フォームに ログイン (URL) お名前 架空');
+  assert.strictEqual(g.makeExcerpt('詳しくは https://ex.jp/a を', 200), '詳しくは https://ex.jp/a を', '短い URL は残す');
+});

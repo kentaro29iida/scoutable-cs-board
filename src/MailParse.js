@@ -211,7 +211,9 @@ function maskSecrets(text) {
 
 /** 抜粋：最新部分を1行にまとめ、秘密の値を伏せてから先頭 n 文字。 */
 function makeExcerpt(body, n) {
-  var t = maskSecrets(cleanText(latestText(body).replace(/\n+/g, ' ')));
+  // 長い URL（クリック計測のリンクなど）は抜粋の枠を食うので「(URL)」にする
+  var t = maskSecrets(cleanText(latestText(body).replace(/\n+/g, ' ')))
+    .replace(/[(（<]?\s*https?:\/\/\S{30,}\s*[)）>]?/g, '(URL)');
   return t.length > n ? t.slice(0, n).trim() + '…' : t;
 }
 

@@ -1,0 +1,148 @@
+// 振り分け（§16.2・§17.2）。架空の会社・架空の文面だけで確かめる。
+const test = require('node:test');
+const assert = require('node:assert');
+const g = require('./load')();
+
+const rules = g.routeRulesFrom([
+  ['CSへ', 'エラー'], ['CSへ', 'ログイン'], ['CSへ', 'アカウント'], ['CSへ', '不達'],
+  ['セールスへ', '見積'], ['セールスへ', '契約書'], ['セールスへ', '料金'],
+  ['申込', '【利用申込書送付】'], ['申込', '【新規申込】'],
+  ['CSへ（送信元）', 'info@form.example'],
+  ['対応不要（送信元）', 'no-reply@service.example'],
+  ['フリーメール', 'freemail.example'],
+  ['CSの署名', 'カスタマーサクセスチーム'],
+]);
+const members = [
+  { email: 'cs1@ourco.jp', name: '山川花子', role: 'CS' },
+  { email: 'cs2@ourco.jp', name: '海野太郎', role: 'CS' },
+  { email: 'sales1@ourco.jp', name: '森田一郎', role: 'セールス' },
+];
+const agencies = g.buildAgencyIndex([['PS-0001', 'サンプル代理店', 'サンプル']]);
+const ctx = {
+  rules, members,
+  csGroups: ['cs-team@ourco.jp'], salesGroups: ['sales-team@ourco.jp'],
+  agencyByDomain: { 'agency.example': { id: 'PS-0001', name: 'サンプル代理店' } },
+  companies: g.buildCompanyDictionary(['株式会社ミナト商事', '架空工業株式会社', 'サンプル代理店'], agencies),
+};
+
+let n = 0;
+const T = (o) => Object.assign({ threadId: 't' + (++n), excludeReason: '', groups: 'sales-team@ourco.jp', externalDomains: '', lastExcerpt: '' }, o);
+const M = (o) => Object.assign({ excluded: '', excerpt: '', fromName: '', groups: '' }, o);
+const route = (threads, msgs) => Object.fromEntries(g.routeThreads(threads, msgs, ctx).map((r) => [r.threadId, JSON.parse(JSON.stringify(r))]));
+
+test('会社名の辞書：代理店の名前は入れない。短い名前は法人格つきか「様」つきのときだけ当てる', () => {
+  const keys = ctx.companies.map((c) => c.key);
+  assert.ok(keys.includes('ミナト商事'));
+  assert.ok(!keys.includes('サンプル代理店'));
+  const dict = g.buildCompanyDictionary(['株式会社いつも', '株式会社サクセス', '株式会社ヒカリ'], agencies);
+  assert.strictEqual(g.findCompanyInText('いつも大変お世話になっております。カスタマーサクセスチームです', dict), null);
+  assert.strictEqual(g.findCompanyInText('株式会社ヒカリ 架空様 お世話になっております', dict).name, '株式会社ヒカリ');
+  assert.strictEqual(g.findCompanyInText('ヒカリ様 お世話になっております', dict).name, '株式会社ヒカリ');
+});
+
+test('セールスのスレッドでも「エラー」は CS へ。担当は CS の署名から', () => {
+  const t = T({ subject: 'Re: ご案内／ミナト商事様', starterKind: 'セールス', externalDomains: 'minato.example' });
+  const msgs = [
+    M({ threadId: t.threadId, date: '2026-12-01 09:00', fromEmail: 'sales1@ourco.jp', fromKind: 'セールス', excerpt: 'ミナト商事 架空様 ご案内です' }),
+    M({ threadId: t.threadId, date: '2026-12-01 10:00', fromEmail: 'a@minato.example', fromKind: '外部', excerpt: '送信時にエラーが出ました' }),
+    M({ threadId: t.threadId, date: '2026-12-01 11:00', fromEmail: 'cs-team@ourco.jp', fromKind: 'CS', excerpt: 'お世話になっております。カスタマーサクセスチームの海野でございます。' }),
+  ];
+  const r = route([t], msgs)[t.threadId];
+  assert.strictEqual(r.route, 'CS');
+  assert.match(r.reason, /エラー/);
+  assert.strictEqual(r.company, '株式会社ミナト商事');
+  assert.strictEqual(r.owner, '海野太郎');
+});
+
+test('CS のスレッドでも「見積」はセールスへ。両方あれば要確認', () => {
+  const a = T({ subject: '継続のご確認', starterKind: 'CS', groups: 'cs-team@ourco.jp', externalDomains: 'kaku.example' });
+  const b = T({ subject: '継続のご確認', starterKind: 'CS', groups: 'cs-team@ourco.jp', externalDomains: 'kaku.example' });
+  const msgs = [
+    M({ threadId: a.threadId, date: '2026-12-01 09:00', fromEmail: 'x@kaku.example', fromKind: '外部', excerpt: '架空工業です。見積をお願いします' }),
+    M({ threadId: b.threadId, date: '2026-12-01 09:00', fromEmail: 'x@kaku.example', fromKind: '外部', excerpt: '架空工業です。見積と、ログインできない件もお願いします' }),
+  ];
+  const r = route([a, b], msgs);
+  assert.strictEqual(r[a.threadId].route, 'セールス');
+  assert.strictEqual(r[b.threadId].route, '要確認');
+});
+
+test('申込の件名・お問い合わせフォーム・自動の通知・社内だけ', () => {
+  const ap = T({ subject: '【利用申込書送付】ミナト商事株式会社', starterKind: '外部', externalDomains: 'agency.example' });
+  const form = T({ subject: 'お問い合わせがありました', starterKind: '外部', externalDomains: 'form.example' });
+  const auto = T({ subject: 'アカウント発行のお知らせ', starterKind: '自動', groups: 'cs-team@ourco.jp', externalDomains: 'minato.example' });
+  const inner = T({ subject: '社内の連絡', starterKind: '社内' });
+  const bounce = T({ subject: 'メール不達のお知らせ', starterKind: '社内', groups: 'cs-team@ourco.jp' });
+  const msgs = [
+    M({ threadId: ap.threadId, date: '2026-12-01 09:00', fromEmail: 'p@agency.example', fromKind: '外部' }),
+    M({ threadId: form.threadId, date: '2026-12-01 09:00', fromEmail: 'info@form.example', fromKind: '外部', excerpt: 'お名前 架空 会社名 ミナト商事' }),
+    M({ threadId: auto.threadId, date: '2026-12-01 09:00', fromEmail: 'no-reply@service.example', fromKind: '自動' }),
+    M({ threadId: inner.threadId, date: '2026-12-01 09:00', fromEmail: 'admin@ourco.jp', fromKind: '社内', excerpt: '共有です' }),
+    M({ threadId: bounce.threadId, date: '2026-12-01 09:00', fromEmail: 'admin@ourco.jp', fromKind: '社内', excerpt: '宛先不明で届きませんでした' }),
+  ];
+  const r = route([ap, form, auto, inner, bounce], msgs);
+  assert.strictEqual(r[ap.threadId].route, '申込受付');
+  assert.strictEqual(r[ap.threadId].agency, 'サンプル代理店');
+  assert.strictEqual(r[form.threadId].route, 'CS');
+  assert.strictEqual(r[auto.threadId].route, '対応不要');
+  assert.strictEqual(r[inner.threadId].route, '対応不要');
+  assert.strictEqual(r[bounce.threadId].route, 'CS', '件名の「不達」で CS へ');
+});
+
+test('こちらから送ったまま：送った側に置く。会社が特定できない外部のメールは要確認', () => {
+  const sent = T({ subject: '資料のご案内', starterKind: 'セールス', externalDomains: 'other.example' });
+  const unknown = T({ subject: 'ご相談', starterKind: '外部', groups: 'cs-team@ourco.jp', externalDomains: 'freemail.example' });
+  const msgs = [
+    M({ threadId: sent.threadId, date: '2026-12-01 09:00', fromEmail: 'sales1@ourco.jp', fromKind: 'セールス', excerpt: 'ご案内です' }),
+    M({ threadId: unknown.threadId, date: '2026-12-01 09:00', fromEmail: 'someone@freemail.example', fromKind: '外部', excerpt: '使い方を教えてください' }),
+  ];
+  const r = route([sent, unknown], msgs);
+  assert.strictEqual(r[sent.threadId].route, 'セールス');
+  assert.match(r[sent.threadId].reason, /先方の返信待ち/);
+  assert.strictEqual(r[sent.threadId].owner, '森田一郎');
+  assert.match(r[sent.threadId].reason, /会社は特定できていない|先方の返信待ち/);
+  assert.strictEqual(r[unknown.threadId].route, '要確認');
+  assert.match(r[unknown.threadId].reason, /フリーメール.*会社が特定できない/);
+});
+
+test('社名で特定した会社のドメインを覚え、社名のないスレッドにも当てる', () => {
+  const a = T({ subject: 'ミナト商事様 ご案内', starterKind: 'CS', groups: 'cs-team@ourco.jp', externalDomains: 'minato.example' });
+  const b = T({ subject: 'Re: 先日の件', starterKind: '外部', groups: 'cs-team@ourco.jp', externalDomains: 'minato.example' });
+  const msgs = [
+    M({ threadId: a.threadId, date: '2026-12-01 09:00', fromEmail: 'cs1@ourco.jp', fromKind: 'CS' }),
+    M({ threadId: b.threadId, date: '2026-12-01 10:00', fromEmail: 'y@minato.example', fromKind: '外部', excerpt: 'ありがとうございます' }),
+  ];
+  const r = route([a, b], msgs);
+  assert.strictEqual(r[b.threadId].company, '株式会社ミナト商事');
+  assert.match(r[b.threadId].companyBy, /ドメイン/);
+  assert.strictEqual(r[b.threadId].route, 'CS');
+});
+
+test('確認シートの集計：一致率と要確認の割合', () => {
+  const rows = [
+    ['t1', '', '', '', '', 'CS', '', '合っている', '', ''],
+    ['t2', '', '', '', '', 'セールス', '', '違う', 'CS', ''],
+    ['t3', '', '', '', '', '要確認', '', '合っている', '', ''],
+    ['t4', '', '', '', '', 'CS', '', '', '', ''],
+  ];
+  const s = JSON.parse(JSON.stringify(g.summarizeRouteCheck_(rows)));
+  assert.deepStrictEqual(s, { total: 4, labeled: 3, agree: 2, check: 1, mistakes: { 'セールス → CS': 1 } });
+});
+
+test('セールスが始めて CS が引き継いで送ったスレッドは、先方の返信待ちとして CS に置く', () => {
+  const t = T({ subject: 'お申込みの御礼／ミナト商事様', starterKind: 'セールス', externalDomains: 'minato.example' });
+  const msgs = [
+    M({ threadId: t.threadId, date: '2026-12-01 09:00', fromEmail: 'sales1@ourco.jp', fromKind: 'セールス' }),
+    M({ threadId: t.threadId, date: '2026-12-01 10:00', fromEmail: 'cs-team@ourco.jp', fromKind: 'CS', excerpt: 'カスタマーサクセスチーム山川です。アカウントを発行しました' }),
+  ];
+  const r = route([t], msgs)[t.threadId];
+  assert.strictEqual(r.route, 'CS');
+  assert.strictEqual(r.owner, '山川花子');
+});
+
+test('会社のドメインからなら、会社が特定できなくても行き先はそのまま（見込み客のことがある）', () => {
+  const t = T({ subject: 'ご提案の件', starterKind: 'セールス', externalDomains: 'prospect.example' });
+  const msgs = [M({ threadId: t.threadId, date: '2026-12-01 09:00', fromEmail: 'p@prospect.example', fromKind: '外部', excerpt: '料金を教えてください' })];
+  const r = route([t], msgs)[t.threadId];
+  assert.strictEqual(r.route, 'セールス');
+  assert.match(r.reason, /会社は特定できていない/);
+});

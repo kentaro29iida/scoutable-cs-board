@@ -1,0 +1,244 @@
+/**
+ * 手順6：スレッドの振り分けと、会社・担当の読み取り（純粋関数）。要件定義 §16.2・§17.2・§4.4。
+ *
+ * 行き先：
+ *   CS / セールス     … 対応一覧のそれぞれの列へ
+ *   申込受付          … 申込のメール（代理店の【利用申込書送付】、社内の【新規申込】など）
+ *   要確認            … どちらか決められない、CS とセールスの話題が混ざっている、会社が特定できない
+ *   対応不要          … 自動の通知（アカウント発行の控えなど）、社内だけのやり取り
+ * こちら（MAP）から送ったまま先方の返事がないスレッドは、始めた側（CS／セールス）に置き、
+ * 理由に「先方の返信待ち」と書く（状態の自動更新は手順7）。
+ *
+ * ルールの言葉はすべて設定_振り分けから渡す（コードに書かない）。
+ */
+
+var ROUTE = {
+  CS: 'CS',
+  SALES: 'セールス',
+  APPLY: '申込受付',
+  CHECK: '要確認',
+  NONE: '対応不要'
+};
+
+/**
+ * 設定_振り分けの行（[種類, 言葉, メモ]）を、種類ごとの言葉の一覧にする。
+ * @return {Object<string,string[]>}
+ */
+function routeRulesFrom(rows) {
+  var out = {};
+  rows.forEach(function (r) {
+    var kind = String(r[0] || '').trim(), word = cleanText(r[1]);
+    if (kind && word) (out[kind] = out[kind] || []).push(word);
+  });
+  return out;
+}
+
+/** text に words のどれかが入っていれば、その言葉を返す。 */
+function firstHit_(text, words) {
+  var t = cleanText(text).toLowerCase();
+  for (var i = 0; i < (words || []).length; i++) {
+    if (t.indexOf(words[i].toLowerCase()) >= 0) return words[i];
+  }
+  return '';
+}
+
+/** アドレスが一覧（アドレスそのもの、またはドメイン）に当たるか。 */
+function addressIn_(email, list) {
+  var e = String(email || '').toLowerCase(), d = e.split('@')[1] || '';
+  return (list || []).some(function (v) {
+    v = String(v).toLowerCase();
+    return v.indexOf('@') >= 0 ? e === v : (d === v || d.slice(-(v.length + 1)) === '.' + v);
+  });
+}
+
+/**
+ * CS の返信の本文から担当者の名字を読む（「カスタマーサクセスチームの松村でございます」「…チーム礒部です」）。
+ * @param {string} text 抜粋
+ * @param {string[]} signatureWords 設定_振り分けの「CSの署名」
+ * @param {Array<{name:string, role:string}>} members
+ * @return {string} メンバーの氏名（見つからなければ ''）
+ */
+function csNameFromText(text, signatureWords, members) {
+  var t = cleanText(text);
+  for (var i = 0; i < (signatureWords || []).length; i++) {
+    var idx = t.indexOf(signatureWords[i]);
+    if (idx < 0) continue;
+    var after = t.slice(idx + signatureWords[i].length).replace(/^\s*の?\s*/, '');
+    var hit = members.filter(function (m) {
+      var family = surnameOf_(m.name);
+      return family && after.indexOf(family) === 0;
+    })[0];
+    if (hit) return hit.name;
+  }
+  return '';
+}
+
+/** 氏名から名字を取る（設定_メンバーは「礒部まどか」のように空白なしで書かれている）。 */
+function surnameOf_(name) {
+  var n = cleanText(name).replace(/\s+/g, '');
+  // 漢字2文字の名字が多い。3文字の名字（阿久津など）は名前の側がかなで始まる・漢字1字などで区別できないので、
+  // 前方一致で「長い名字から」試せるよう、2文字を基本にする
+  return n.slice(0, 2);
+}
+
+/**
+ * 会社名の辞書を作る。代理店の名前は外す（署名に代理店名が出るため）。
+ * @param {Array<string>} names 会社名（データ_契約・データ_ヨミ・データ_受注から）
+ * @param {Object} agencyIndex buildAgencyIndex の結果
+ * @return {Array<{key:string, name:string, full:string}>} キーの長い順。full は法人格つきの表記
+ */
+function buildCompanyDictionary(names, agencyIndex) {
+  var seen = {};
+  names.forEach(function (n) {
+    var k = nameKey(n);
+    if (k.length < 2 || agencyIndex[k] || seen[k]) return;
+    seen[k] = cleanText(n).replace(/\s+/g, '');
+  });
+  return Object.keys(seen).map(function (k) { return { key: k, name: seen[k], full: seen[k] }; })
+    .sort(function (a, b) { return b.key.length - a.key.length; });
+}
+
+/** 会社名と取り違えやすいので、法人格や「様」がついていないと会社名とみなさない長さ。 */
+var COMPANY_LOOSE_MIN_ = 5;
+
+/**
+ * 文中に出てくる会社名のうち、いちばん長いもの。次のどれかで出てきたときだけ会社名とみなす。
+ *  - 法人格つきの表記のまま（「株式会社ミナト」「ミナト株式会社」）
+ *  - 名前のすぐ後に「様」（「ミナト様」）
+ *  - 5文字以上の名前（短い名前は「いつも」「サクセス」のように普通の言葉と取り違えるため）
+ */
+function findCompanyInText(text, dict) {
+  var raw = cleanText(text).replace(/\s+/g, '');
+  var keyText = nameKey(text);
+  if (!keyText) return null;
+  for (var i = 0; i < dict.length; i++) {
+    var d = dict[i];
+    if (raw.indexOf(d.full) >= 0) return d;
+    if (keyText.indexOf(d.key + '様') >= 0) return d;
+    if (d.key.length >= COMPANY_LOOSE_MIN_ && keyText.indexOf(d.key) >= 0) return d;
+  }
+  return null;
+}
+
+/**
+ * スレッドを振り分ける。
+ * @param {Array<Object>} threads buildThreads の結果（除外されたスレッドは振り分けない）
+ * @param {Array<Object>} msgs データ_メールの各行 {threadId, date, fromEmail, fromName, fromKind, subject,
+ *   toCc, externalDomains, groups, excluded, excerpt}
+ * @param {Object} ctx {
+ *   rules: routeRulesFrom の結果,
+ *   csGroups, salesGroups: string[],
+ *   members: Array<{email, name, role}>,
+ *   agencyByDomain: Object<string,{id,name}>,
+ *   companies: buildCompanyDictionary の結果 }
+ * @return {Array<Object>} {threadId, lastDate, subject, route, reason, company, companyBy, agency, owner,
+ *   lastKind, externalWrote, excerpt, groups}
+ */
+function routeThreads(threads, msgs, ctx) {
+  var R = ctx.rules;
+  var byThread = {};
+  msgs.forEach(function (m) { if (!m.excluded) (byThread[m.threadId] = byThread[m.threadId] || []).push(m); });
+  var memberByEmail = {};
+  ctx.members.forEach(function (m) { memberByEmail[String(m.email).toLowerCase()] = m; });
+  var free = R['フリーメール'] || [];
+
+  // 1回目：文中の会社名とドメインから会社を特定し、ドメインと会社の対応を覚える
+  var learned = {};
+  var found = threads.filter(function (t) { return !t.excludeReason; }).map(function (t) {
+    var list = (byThread[t.threadId] || []).slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
+    var text = [t.subject].concat(list.map(function (m) { return m.excerpt; })).join(' ');
+    var company = findCompanyInText(text, ctx.companies);
+    var domains = String(t.externalDomains || '').split(/[、,\s]+/).filter(function (d) { return d; });
+    var agency = null, customerDomains = [];
+    domains.forEach(function (d) {
+      if (ctx.agencyByDomain[d]) { if (!agency) agency = ctx.agencyByDomain[d]; }
+      else if (!addressIn_('x@' + d, free)) customerDomains.push(d);
+    });
+    if (company && customerDomains.length === 1) learned[customerDomains[0]] = company;
+    return { t: t, list: list, company: company, companyBy: company ? '社名' : '', agency: agency, customerDomains: customerDomains };
+  });
+
+  return found.map(function (f) {
+    var t = f.t, list = f.list;
+    if (!f.company) {
+      var d = f.customerDomains.filter(function (x) { return learned[x]; })[0];
+      if (d) { f.company = learned[d]; f.companyBy = 'ドメイン（' + d + '）'; }
+    }
+    var external = list.filter(function (m) { return m.fromKind === SENDER_KIND.EXTERNAL; });
+    var lastExternal = external[external.length - 1];
+    var kwText = t.subject + ' ' + (lastExternal ? lastExternal.excerpt : (list[list.length - 1] || {}).excerpt || '');
+    var route, reason;
+
+    var apply = firstHit_(t.subject, R['申込']);
+    var csSender = list.filter(function (m) { return addressIn_(m.fromEmail, R['CSへ（送信元）']); })[0];
+    var onlyRecord = list.length && list.every(function (m) {
+      return m.fromKind === SENDER_KIND.AUTO || addressIn_(m.fromEmail, R['対応不要（送信元）']);
+    });
+
+    if (apply) {
+      route = ROUTE.APPLY; reason = '件名に「' + apply + '」';
+    } else if (csSender) {
+      route = ROUTE.CS; reason = '送信元 ' + csSender.fromEmail + '（お問い合わせフォーム）';
+    } else if (onlyRecord) {
+      route = ROUTE.NONE; reason = '自動の通知だけ（記録として残す）';
+    } else if (!lastExternal) {
+      var cs0 = firstHit_(kwText, R['CSへ']), sales0 = firstHit_(kwText, R['セールスへ']);
+      if (!f.customerDomains.length && !f.agency) {
+        // 社内だけのやり取り。CS への依頼の言葉があるときだけ CS に回す
+        if (cs0) { route = ROUTE.CS; reason = '社内から CS への連絡（「' + cs0 + '」）'; }
+        else if (sales0) { route = ROUTE.SALES; reason = '社内の連絡（「' + sales0 + '」）'; }
+        else { route = ROUTE.NONE; reason = '社内だけのやり取り'; }
+      } else {
+        // 最後に送った側（CS が引き継いで返信したなら CS）に置く
+        var lastMap = list.filter(function (m) { return m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES; }).pop();
+        route = !lastMap ? ROUTE.CHECK : lastMap.fromKind === SENDER_KIND.CS ? ROUTE.CS : ROUTE.SALES;
+        reason = route === ROUTE.CHECK ? 'こちらから送ったが、送った人が CS かセールスかわからない' : 'こちらから送って、先方の返信待ち';
+      }
+    } else {
+      var cs = firstHit_(kwText, R['CSへ']), sales = firstHit_(kwText, R['セールスへ']);
+      var base = '', baseWhy = '';
+      if (t.starterKind === SENDER_KIND.CS) { base = ROUTE.CS; baseWhy = 'CS が始めたスレッド'; }
+      else if (t.starterKind === SENDER_KIND.SALES) { base = ROUTE.SALES; baseWhy = 'セールスが始めたスレッド'; }
+      else {
+        var g = String(t.groups || '');
+        var toCs = ctx.csGroups.some(function (x) { return g.indexOf(x) >= 0; });
+        var toSales = ctx.salesGroups.some(function (x) { return g.indexOf(x) >= 0; });
+        if (toCs && !toSales) { base = ROUTE.CS; baseWhy = 'CS 宛てに届いた'; }
+        else if (toSales && !toCs) { base = ROUTE.SALES; baseWhy = 'セールス宛てに届いた'; }
+      }
+      if (cs && sales) { route = ROUTE.CHECK; reason = 'CS の話題（「' + cs + '」）とセールスの話題（「' + sales + '」）が混ざっている'; }
+      else if (cs) { route = ROUTE.CS; reason = '「' + cs + '」' + (base && base !== ROUTE.CS ? '（' + baseWhy + '。言葉で CS へ）' : ''); }
+      else if (sales) { route = ROUTE.SALES; reason = '「' + sales + '」' + (base && base !== ROUTE.SALES ? '（' + baseWhy + '。言葉でセールスへ）' : ''); }
+      else if (base) { route = base; reason = baseWhy; }
+      else { route = ROUTE.CHECK; reason = 'CS かセールスか決められない'; }
+      if (!f.company) {
+        // フリーメールからで会社がわからないものは、誰の話か決められないので要確認。
+        // 会社のドメインからなら、まだ取引のない見込み客のこともあるので、行き先はそのままにする
+        var fromFree = external.some(function (m) { return addressIn_(m.fromEmail, free); });
+        if (fromFree && route !== ROUTE.CHECK) {
+          route = ROUTE.CHECK; reason = 'フリーメールからで会社が特定できない（ルールでは ' + reason + '）';
+        } else {
+          reason += '（会社は特定できていない）';
+        }
+      }
+    }
+
+    // 担当：CS なら最後に返信した CS の人、セールスなら最後に送ったセールスの人
+    var owner = '';
+    for (var i = list.length - 1; i >= 0 && !owner; i--) {
+      var m = list[i];
+      var mem = memberByEmail[String(m.fromEmail).toLowerCase()];
+      if (route === ROUTE.CS && m.fromKind === SENDER_KIND.CS) {
+        owner = (mem && mem.role === 'CS') ? mem.name : csNameFromText(m.excerpt, R['CSの署名'], ctx.members.filter(function (x) { return x.role === 'CS'; }));
+      } else if ((route === ROUTE.SALES || route === ROUTE.APPLY) && m.fromKind === SENDER_KIND.SALES && mem) {
+        owner = mem.name;
+      }
+    }
+
+    return {
+      threadId: t.threadId, lastDate: t.lastDate, subject: t.subject, route: route, reason: reason,
+      company: f.company ? f.company.name : '', companyBy: f.companyBy, agency: f.agency ? f.agency.name : '',
+      owner: owner, lastKind: t.lastKind, externalWrote: !!lastExternal, excerpt: t.lastExcerpt, groups: t.groups
+    };
+  });
+}

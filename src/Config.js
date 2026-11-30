@@ -15,7 +15,9 @@ var SHEETS = {
   YOMI: 'データ_ヨミ',
   EXCLUDE: '設定_除外',
   MAILS: 'データ_メール',
-  THREADS: 'データ_スレッド'
+  THREADS: 'データ_スレッド',
+  ROUTE_RULES: '設定_振り分け',
+  ROUTES: 'データ_振り分け'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */

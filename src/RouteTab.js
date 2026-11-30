@@ -1,0 +1,182 @@
+/**
+ * 手順6：振り分けの結果を CSボードの「データ_振り分け」に書き出す。
+ * あわせて、CS に結果を確かめてもらう「振り分けの確認」シート（別ファイル）を作り、集計する。
+ */
+
+var ROUTE_HEADER = [
+  'スレッドID (thread_id)', '最後 (last_date)', '件名 (subject)', '行き先 (route)', '理由 (reason)',
+  '会社 (company)', '会社の手がかり (company_by)', '代理店 (agency)', '担当 (owner)', '最後の区分 (last_kind)',
+  '外部が書いた (external_wrote)', '最新の抜粋 (excerpt)', '届いたグループ (groups)'
+];
+
+/** 設定_代理店の「メールのドメイン」から、ドメイン → 代理店 の対応を作る。 */
+function agencyByDomain_() {
+  var out = {};
+  readTable_(SHEETS.AGENCIES).forEach(function (r) {
+    var id = String(r[0] || '').trim(), name = String(r[1] || '').trim();
+    if (!id || !name) return;
+    String(r[3] || '').split(/[、,\s]+/).forEach(function (d) {
+      d = d.trim().toLowerCase();
+      if (d && !out[d]) out[d] = { id: id, name: name };
+    });
+  });
+  return out;
+}
+
+/** 有効なメンバー（設定_メンバー）。 */
+function activeMembers_() {
+  return readTable_(SHEETS.MEMBERS).filter(function (r) {
+    return r[3] === true || String(r[3]).toUpperCase() === 'TRUE';
+  }).map(function (r) {
+    return { email: String(r[0]).trim().toLowerCase(), name: String(r[1] || '').trim(), role: String(r[2] || '').trim() };
+  });
+}
+
+/** データのタブから、指定した見出しの列の値を集める（タブがなければ空）。 */
+function columnValues_(sheetName, header, key) {
+  if (!hasTab_(sheetName)) return [];
+  var i = headerIndex(header, key);
+  return readTable_(sheetName).map(function (r) { return String(r[i] || ''); }).filter(function (v) { return v; });
+}
+
+function buildRouteTab() {
+  return withLock_(function () {
+    var settings = getGeneralSettings();
+    var list = function (key) {
+      return String(settings[key] || '').split(/[,、\s]+/).map(function (s) { return s.trim().toLowerCase(); }).filter(function (s) { return s; });
+    };
+    var agencies = getAgencyIndex();
+    var names = [].concat(
+      columnValues_(SHEETS.CONTRACTS, CONTRACT_HEADER, 'company'),
+      columnValues_(SHEETS.YOMI, YOMI_HEADER, 'company'),
+      columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company'));
+    var ctx = {
+      rules: routeRulesFrom(readTable_(SHEETS.ROUTE_RULES)),
+      csGroups: list('CSのグループアドレス'),
+      salesGroups: list('セールスのグループアドレス'),
+      members: activeMembers_(),
+      agencyByDomain: agencyByDomain_(),
+      companies: buildCompanyDictionary(names, agencies)
+    };
+
+    var T = function (k) { return headerIndex(THREAD_HEADER, k); };
+    var threadRows = displayRows_(SHEETS.THREADS, THREAD_HEADER.length);
+    var threads = threadRows.map(function (r) {
+      return {
+        threadId: r[T('thread_id')], subject: r[T('subject')], lastDate: normalizeDateTime(r[T('last_date')]),
+        starterKind: r[T('starter_kind')], lastKind: r[T('last_kind')], externalDomains: r[T('external_domains')],
+        groups: r[T('groups')], excludeReason: r[T('excluded')], lastExcerpt: r[T('excerpt')]
+      };
+    });
+    var M = function (k) { return headerIndex(MAIL_HEADER, k); };
+    var msgs = displayRows_(SHEETS.MAILS, MAIL_HEADER.length).map(function (r) {
+      return {
+        threadId: r[M('thread_id')], date: normalizeDateTime(r[M('date')]), fromEmail: r[M('from_email')],
+        fromName: r[M('from_name')], fromKind: r[M('from_kind')], subject: r[M('subject')],
+        externalDomains: r[M('external_domains')], groups: r[M('groups')], excluded: r[M('excluded')], excerpt: r[M('excerpt')]
+      };
+    });
+
+    var routed = routeThreads(threads, msgs, ctx);
+    var rows = routed.map(function (x) {
+      return [x.threadId, x.lastDate, x.subject, x.route, x.reason, x.company, x.companyBy, x.agency, x.owner,
+        x.lastKind, x.externalWrote, x.excerpt, x.groups];
+    });
+    replaceTextTab_(SHEETS.ROUTES, ROUTE_HEADER, rows);
+
+    var count = {};
+    routed.forEach(function (x) { count[x.route] = (count[x.route] || 0) + 1; });
+    var parts = Object.keys(ROUTE).map(function (k) { return ROUTE[k] + ' ' + (count[ROUTE[k]] || 0); });
+    var msg = '振り分け ' + rows.length + 'スレッド（' + parts.join('、') + '）';
+    log_('振り分け', 'OK', rows.length, msg);
+    return msg;
+  });
+}
+
+/** CSボードのタブを、見えている文字のまま読む（日時を日付型にしない）。 */
+function displayRows_(sheetName, width) {
+  var sh = board_().getSheetByName(sheetName);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, width).getDisplayValues().filter(function (r) { return r[0]; });
+}
+
+// ---- 振り分けの確認（CS に結果を見てもらう） ----
+
+var ROUTE_CHECK_KEY_ = 'ROUTE_CHECK_SHEET_ID';
+var ROUTE_CHECK_HEADER_ = ['スレッドID', '最後', '件名', '会社', '最新の抜粋', 'ルールの行き先', 'ルールの理由',
+  '合っている？', '正しい行き先（違うときだけ）', 'メモ'];
+
+/**
+ * 直近 days 日のスレッドの振り分け結果を、別のスプレッドシートに書き出す。
+ * CS（設定_メンバーの立場が CS）と管理者を編集者にする。CSボード本体の権限は変えない。
+ */
+function createRouteCheckSheet(days) {
+  var settings = getGeneralSettings();
+  var tz = boardTimeZone_(settings);
+  days = Number(days || settings['振り分けの確認の日数'] || 7);
+  var since = Utilities.formatDate(new Date(Date.now() - days * 86400000), tz, 'yyyy-MM-dd HH:mm');
+  var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
+  var rows = displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length)
+    .filter(function (r) { return normalizeDateTime(r[R('last_date')]) >= since; })
+    .map(function (r) {
+      return [r[R('thread_id')], r[R('last_date')], r[R('subject')], r[R('company')], r[R('excerpt')],
+        r[R('route')], r[R('reason')], '', '', ''];
+    });
+  if (!rows.length) return '直近 ' + days + '日のスレッドがありません';
+
+  var title = 'CSボード 振り分けの確認 ' + Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  var ss = SpreadsheetApp.create(title);
+  var sh = ss.getSheets()[0].setName('確認');
+  sh.getRange(1, 1, 1, ROUTE_CHECK_HEADER_.length).setValues([ROUTE_CHECK_HEADER_]).setFontWeight('bold');
+  sh.getRange(2, 1, rows.length, ROUTE_CHECK_HEADER_.length).setNumberFormat('@').setValues(safeRows_(rows));
+  sh.setFrozenRows(1);
+  sh.getRange(2, 8, rows.length, 1).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(['合っている', '違う'], true).build());
+  sh.getRange(2, 9, rows.length, 1).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(Object.keys(ROUTE).map(function (k) { return ROUTE[k]; }), true).build());
+  sh.hideColumns(1);
+  sh.setColumnWidth(3, 260); sh.setColumnWidth(5, 420); sh.setColumnWidth(7, 260);
+  sh.getRange(2, 5, rows.length, 1).setWrap(true);
+
+  var editors = activeMembers_().filter(function (m) { return m.role === 'CS' || m.role === '管理者'; })
+    .map(function (m) { return m.email; });
+  if (editors.length) ss.addEditors(editors);
+  PropertiesService.getScriptProperties().setProperty(ROUTE_CHECK_KEY_, ss.getId());
+  var msg = '振り分けの確認シートを作りました（' + rows.length + 'スレッド、直近' + days + '日）：' + ss.getUrl() +
+    '　CS と管理者を編集者にしました';
+  log_('振り分けの確認', 'OK', rows.length, msg);
+  return msg;
+}
+
+/**
+ * 振り分けの確認シートの印を集計する（一致率と、要確認に回った割合）。
+ * @return {{labeled:number, agree:number, checkShare:number, mistakes:Object}} と表示用の文
+ */
+function summarizeRouteCheck_(rows) {
+  var labeled = 0, agree = 0, check = 0, total = rows.length, mistakes = {};
+  rows.forEach(function (r) {
+    var rule = r[5], mark = r[7], right = r[8];
+    if (rule === ROUTE.CHECK) check++;
+    if (mark !== '合っている' && mark !== '違う') return;
+    labeled++;
+    if (mark === '合っている') { agree++; return; }
+    var k = rule + ' → ' + (right || '（正しい行き先の記入なし）');
+    mistakes[k] = (mistakes[k] || 0) + 1;
+  });
+  return { total: total, labeled: labeled, agree: agree, check: check, mistakes: mistakes };
+}
+
+function summarizeRouteCheck() {
+  var id = PropertiesService.getScriptProperties().getProperty(ROUTE_CHECK_KEY_);
+  if (!id) return 'まだ振り分けの確認シートを作っていません';
+  var sh = SpreadsheetApp.openById(id).getSheetByName('確認');
+  var rows = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, ROUTE_CHECK_HEADER_.length).getDisplayValues() : [];
+  var s = summarizeRouteCheck_(rows);
+  var pct = function (a, b) { return b ? Math.round(a * 1000 / b) / 10 + '%' : '—'; };
+  var top = Object.keys(s.mistakes).sort(function (a, b) { return s.mistakes[b] - s.mistakes[a]; })
+    .slice(0, 5).map(function (k) { return k + ' ' + s.mistakes[k] + '件'; });
+  var msg = '振り分けの確認：' + s.labeled + '/' + s.total + 'スレッドに印。一致率 ' + pct(s.agree, s.labeled) +
+    '、要確認に回った割合 ' + pct(s.check, s.total) + (top.length ? '。多い間違い：' + top.join('、') : '');
+  log_('振り分けの確認', 'OK', s.labeled, msg);
+  return msg;
+}

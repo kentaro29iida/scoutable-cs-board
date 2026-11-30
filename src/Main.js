@@ -12,7 +12,8 @@ function runAll() {
     runStep_('Zoho取引先の読み取り', importZohoAccounts),
     runStep_('Zoho商談の読み取り', importZohoDeals),
     runStep_('契約のまとめ', buildContractsTab),
-    runStep_('ヨミの判定', buildYomiTab)
+    runStep_('ヨミの判定', buildYomiTab),
+    runStep_('振り分け', buildRouteTab)
   ].map(function (r) { console.log(r.message); return r.message; });
 }
 
@@ -29,6 +30,9 @@ function onOpen() {
     .addSeparator()
     .addItem('メールを取り込む', 'menuImportMail')
     .addItem('メールを最初から取り込み直す', 'menuReimportMail')
+    .addItem('メールを振り分ける', 'menuBuildRoutes')
+    .addItem('振り分けの確認シートを作る（CS 用）', 'menuCreateRouteCheck')
+    .addItem('振り分けの確認を集計する', 'menuSummarizeRouteCheck')
     .addSeparator()
     .addItem('自動実行を設定する（設定_全般の間隔で）', 'menuInstallSchedules')
     .addItem('自動実行を止める', 'menuRemoveSchedules')
@@ -106,4 +110,16 @@ function menuRemoveSchedules() {
 
 function menuScheduleStatus() {
   SpreadsheetApp.getUi().alert(runStep_('定期実行の状態', scheduleStatus).message);
+}
+
+function menuBuildRoutes() {
+  SpreadsheetApp.getUi().alert(runStep_('振り分け', buildRouteTab).message);
+}
+
+function menuCreateRouteCheck() {
+  SpreadsheetApp.getUi().alert(runStep_('振り分けの確認', function () { return createRouteCheckSheet(); }).message);
+}
+
+function menuSummarizeRouteCheck() {
+  SpreadsheetApp.getUi().alert(runStep_('振り分けの確認', summarizeRouteCheck).message);
 }

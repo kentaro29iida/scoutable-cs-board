@@ -14,7 +14,8 @@ function runAll() {
     runStep_('Zoho取引先の読み取り', importZohoAccounts),
     runStep_('Zoho商談の読み取り', importZohoDeals),
     runStep_('契約のまとめ', buildContractsTab),
-    runStep_('ヨミの判定', buildYomiTab)
+    runStep_('ヨミの判定', buildYomiTab),
+    runStep_('振り分け', buildRouteTab)
   ].map(function (r) { console.log(r.message); return r.message; });
 }
 
@@ -31,6 +32,9 @@ function onOpen() {
     .addSeparator()
     .addItem('メールを取り込む', 'menuImportMail')
     .addItem('メールを最初から取り込み直す', 'menuReimportMail')
+    .addItem('メールを振り分ける', 'menuBuildRoutes')
+    .addItem('振り分けの確認シートを作る（CS 用）', 'menuCreateRouteCheck')
+    .addItem('振り分けの確認を集計する', 'menuSummarizeRouteCheck')
     .addSeparator()
     .addItem('自動実行を設定する（設定_全般の間隔で）', 'menuInstallSchedules')
     .addItem('自動実行を止める', 'menuRemoveSchedules')
@@ -108,6 +112,18 @@ function menuRemoveSchedules() {
 
 function menuScheduleStatus() {
   SpreadsheetApp.getUi().alert(runStep_('定期実行の状態', scheduleStatus).message);
+}
+
+function menuBuildRoutes() {
+  SpreadsheetApp.getUi().alert(runStep_('振り分け', buildRouteTab).message);
+}
+
+function menuCreateRouteCheck() {
+  SpreadsheetApp.getUi().alert(runStep_('振り分けの確認', function () { return createRouteCheckSheet(); }).message);
+}
+
+function menuSummarizeRouteCheck() {
+  SpreadsheetApp.getUi().alert(runStep_('振り分けの確認', summarizeRouteCheck).message);
 }
 
 // ===== Billing.js =====
@@ -226,7 +242,9 @@ var SHEETS = {
   YOMI: 'データ_ヨミ',
   EXCLUDE: '設定_除外',
   MAILS: 'データ_メール',
-  THREADS: 'データ_スレッド'
+  THREADS: 'データ_スレッド',
+  ROUTE_RULES: '設定_振り分け',
+  ROUTES: 'データ_振り分け'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */
@@ -1026,7 +1044,9 @@ function maskSecrets(text) {
 
 /** 抜粋：最新部分を1行にまとめ、秘密の値を伏せてから先頭 n 文字。 */
 function makeExcerpt(body, n) {
-  var t = maskSecrets(cleanText(latestText(body).replace(/\n+/g, ' ')));
+  // 長い URL（クリック計測のリンクなど）は抜粋の枠を食うので「(URL)」にする
+  var t = maskSecrets(cleanText(latestText(body).replace(/\n+/g, ' ')))
+    .replace(/[(（<]?\s*https?:\/\/\S{30,}\s*[)）>]?/g, '(URL)');
   return t.length > n ? t.slice(0, n).trim() + '…' : t;
 }
 
@@ -1598,6 +1618,436 @@ function withLock_(fn, kind) {
   try { return fn(); } finally { lock.releaseLock(); }
 }
 
+// ===== Route.js =====
+/**
+ * 手順6：スレッドの振り分けと、会社・担当の読み取り（純粋関数）。要件定義 §16.2・§17.2・§4.4。
+ *
+ * 行き先：
+ *   CS / セールス     … 対応一覧のそれぞれの列へ
+ *   申込受付          … 申込のメール（代理店の【利用申込書送付】、社内の【新規申込】など）
+ *   要確認            … どちらか決められない、CS とセールスの話題が混ざっている、会社が特定できない
+ *   対応不要          … 自動の通知（アカウント発行の控えなど）、社内だけのやり取り
+ * こちら（MAP）から送ったまま先方の返事がないスレッドは、始めた側（CS／セールス）に置き、
+ * 理由に「先方の返信待ち」と書く（状態の自動更新は手順7）。
+ *
+ * ルールの言葉はすべて設定_振り分けから渡す（コードに書かない）。
+ */
+
+var ROUTE = {
+  CS: 'CS',
+  SALES: 'セールス',
+  APPLY: '申込受付',
+  CHECK: '要確認',
+  NONE: '対応不要'
+};
+
+/**
+ * 設定_振り分けの行（[種類, 言葉, メモ]）を、種類ごとの言葉の一覧にする。
+ * @return {Object<string,string[]>}
+ */
+function routeRulesFrom(rows) {
+  var out = {};
+  rows.forEach(function (r) {
+    var kind = String(r[0] || '').trim(), word = cleanText(r[1]);
+    if (kind && word) (out[kind] = out[kind] || []).push(word);
+  });
+  return out;
+}
+
+/** text に words のどれかが入っていれば、その言葉を返す。 */
+function firstHit_(text, words) {
+  var t = cleanText(text).toLowerCase();
+  for (var i = 0; i < (words || []).length; i++) {
+    if (t.indexOf(words[i].toLowerCase()) >= 0) return words[i];
+  }
+  return '';
+}
+
+/** アドレスが一覧（アドレスそのもの、またはドメイン）に当たるか。 */
+function addressIn_(email, list) {
+  var e = String(email || '').toLowerCase(), d = e.split('@')[1] || '';
+  return (list || []).some(function (v) {
+    v = String(v).toLowerCase();
+    return v.indexOf('@') >= 0 ? e === v : (d === v || d.slice(-(v.length + 1)) === '.' + v);
+  });
+}
+
+/**
+ * CS の返信の本文から担当者の名字を読む（「カスタマーサクセスチームの松村でございます」「…チーム礒部です」）。
+ * @param {string} text 抜粋
+ * @param {string[]} signatureWords 設定_振り分けの「CSの署名」
+ * @param {Array<{name:string, role:string}>} members
+ * @return {string} メンバーの氏名（見つからなければ ''）
+ */
+function csNameFromText(text, signatureWords, members) {
+  var t = cleanText(text);
+  for (var i = 0; i < (signatureWords || []).length; i++) {
+    var idx = t.indexOf(signatureWords[i]);
+    if (idx < 0) continue;
+    var after = t.slice(idx + signatureWords[i].length).replace(/^\s*の?\s*/, '');
+    var hit = members.filter(function (m) {
+      var family = surnameOf_(m.name);
+      return family && after.indexOf(family) === 0;
+    })[0];
+    if (hit) return hit.name;
+  }
+  return '';
+}
+
+/** 氏名から名字を取る（設定_メンバーは「礒部まどか」のように空白なしで書かれている）。 */
+function surnameOf_(name) {
+  var n = cleanText(name).replace(/\s+/g, '');
+  // 漢字2文字の名字が多い。3文字の名字（阿久津など）は名前の側がかなで始まる・漢字1字などで区別できないので、
+  // 前方一致で「長い名字から」試せるよう、2文字を基本にする
+  return n.slice(0, 2);
+}
+
+/**
+ * 会社名の辞書を作る。代理店の名前は外す（署名に代理店名が出るため）。
+ * @param {Array<string>} names 会社名（データ_契約・データ_ヨミ・データ_受注から）
+ * @param {Object} agencyIndex buildAgencyIndex の結果
+ * @return {Array<{key:string, name:string, full:string}>} キーの長い順。full は法人格つきの表記
+ */
+function buildCompanyDictionary(names, agencyIndex) {
+  var seen = {};
+  names.forEach(function (n) {
+    var k = nameKey(n);
+    if (k.length < 2 || agencyIndex[k] || seen[k]) return;
+    seen[k] = cleanText(n).replace(/\s+/g, '');
+  });
+  return Object.keys(seen).map(function (k) { return { key: k, name: seen[k], full: seen[k] }; })
+    .sort(function (a, b) { return b.key.length - a.key.length; });
+}
+
+/** 会社名と取り違えやすいので、法人格や「様」がついていないと会社名とみなさない長さ。 */
+var COMPANY_LOOSE_MIN_ = 5;
+
+/**
+ * 文中に出てくる会社名のうち、いちばん長いもの。次のどれかで出てきたときだけ会社名とみなす。
+ *  - 法人格つきの表記のまま（「株式会社ミナト」「ミナト株式会社」）
+ *  - 名前のすぐ後に「様」（「ミナト様」）
+ *  - 5文字以上の名前（短い名前は「いつも」「サクセス」のように普通の言葉と取り違えるため）
+ */
+function findCompanyInText(text, dict) {
+  var raw = cleanText(text).replace(/\s+/g, '');
+  var keyText = nameKey(text);
+  if (!keyText) return null;
+  for (var i = 0; i < dict.length; i++) {
+    var d = dict[i];
+    if (raw.indexOf(d.full) >= 0) return d;
+    if (keyText.indexOf(d.key + '様') >= 0) return d;
+    if (d.key.length >= COMPANY_LOOSE_MIN_ && keyText.indexOf(d.key) >= 0) return d;
+  }
+  return null;
+}
+
+/**
+ * スレッドを振り分ける。
+ * @param {Array<Object>} threads buildThreads の結果（除外されたスレッドは振り分けない）
+ * @param {Array<Object>} msgs データ_メールの各行 {threadId, date, fromEmail, fromName, fromKind, subject,
+ *   toCc, externalDomains, groups, excluded, excerpt}
+ * @param {Object} ctx {
+ *   rules: routeRulesFrom の結果,
+ *   csGroups, salesGroups: string[],
+ *   members: Array<{email, name, role}>,
+ *   agencyByDomain: Object<string,{id,name}>,
+ *   companies: buildCompanyDictionary の結果 }
+ * @return {Array<Object>} {threadId, lastDate, subject, route, reason, company, companyBy, agency, owner,
+ *   lastKind, externalWrote, excerpt, groups}
+ */
+function routeThreads(threads, msgs, ctx) {
+  var R = ctx.rules;
+  var byThread = {};
+  msgs.forEach(function (m) { if (!m.excluded) (byThread[m.threadId] = byThread[m.threadId] || []).push(m); });
+  var memberByEmail = {};
+  ctx.members.forEach(function (m) { memberByEmail[String(m.email).toLowerCase()] = m; });
+  var free = R['フリーメール'] || [];
+
+  // 1回目：文中の会社名とドメインから会社を特定し、ドメインと会社の対応を覚える
+  var learned = {};
+  var found = threads.filter(function (t) { return !t.excludeReason; }).map(function (t) {
+    var list = (byThread[t.threadId] || []).slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
+    var text = [t.subject].concat(list.map(function (m) { return m.excerpt; })).join(' ');
+    var company = findCompanyInText(text, ctx.companies);
+    var domains = String(t.externalDomains || '').split(/[、,\s]+/).filter(function (d) { return d; });
+    var agency = null, customerDomains = [];
+    domains.forEach(function (d) {
+      if (ctx.agencyByDomain[d]) { if (!agency) agency = ctx.agencyByDomain[d]; }
+      else if (!addressIn_('x@' + d, free)) customerDomains.push(d);
+    });
+    if (company && customerDomains.length === 1) learned[customerDomains[0]] = company;
+    return { t: t, list: list, company: company, companyBy: company ? '社名' : '', agency: agency, customerDomains: customerDomains };
+  });
+
+  return found.map(function (f) {
+    var t = f.t, list = f.list;
+    if (!f.company) {
+      var d = f.customerDomains.filter(function (x) { return learned[x]; })[0];
+      if (d) { f.company = learned[d]; f.companyBy = 'ドメイン（' + d + '）'; }
+    }
+    var external = list.filter(function (m) { return m.fromKind === SENDER_KIND.EXTERNAL; });
+    var lastExternal = external[external.length - 1];
+    var kwText = t.subject + ' ' + (lastExternal ? lastExternal.excerpt : (list[list.length - 1] || {}).excerpt || '');
+    var route, reason;
+
+    var apply = firstHit_(t.subject, R['申込']);
+    var csSender = list.filter(function (m) { return addressIn_(m.fromEmail, R['CSへ（送信元）']); })[0];
+    var onlyRecord = list.length && list.every(function (m) {
+      return m.fromKind === SENDER_KIND.AUTO || addressIn_(m.fromEmail, R['対応不要（送信元）']);
+    });
+
+    if (apply) {
+      route = ROUTE.APPLY; reason = '件名に「' + apply + '」';
+    } else if (csSender) {
+      route = ROUTE.CS; reason = '送信元 ' + csSender.fromEmail + '（お問い合わせフォーム）';
+    } else if (onlyRecord) {
+      route = ROUTE.NONE; reason = '自動の通知だけ（記録として残す）';
+    } else if (!lastExternal) {
+      var cs0 = firstHit_(kwText, R['CSへ']), sales0 = firstHit_(kwText, R['セールスへ']);
+      if (!f.customerDomains.length && !f.agency) {
+        // 社内だけのやり取り。CS への依頼の言葉があるときだけ CS に回す
+        if (cs0) { route = ROUTE.CS; reason = '社内から CS への連絡（「' + cs0 + '」）'; }
+        else if (sales0) { route = ROUTE.SALES; reason = '社内の連絡（「' + sales0 + '」）'; }
+        else { route = ROUTE.NONE; reason = '社内だけのやり取り'; }
+      } else {
+        // 最後に送った側（CS が引き継いで返信したなら CS）に置く
+        var lastMap = list.filter(function (m) { return m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES; }).pop();
+        route = !lastMap ? ROUTE.CHECK : lastMap.fromKind === SENDER_KIND.CS ? ROUTE.CS : ROUTE.SALES;
+        reason = route === ROUTE.CHECK ? 'こちらから送ったが、送った人が CS かセールスかわからない' : 'こちらから送って、先方の返信待ち';
+      }
+    } else {
+      var cs = firstHit_(kwText, R['CSへ']), sales = firstHit_(kwText, R['セールスへ']);
+      var base = '', baseWhy = '';
+      if (t.starterKind === SENDER_KIND.CS) { base = ROUTE.CS; baseWhy = 'CS が始めたスレッド'; }
+      else if (t.starterKind === SENDER_KIND.SALES) { base = ROUTE.SALES; baseWhy = 'セールスが始めたスレッド'; }
+      else {
+        var g = String(t.groups || '');
+        var toCs = ctx.csGroups.some(function (x) { return g.indexOf(x) >= 0; });
+        var toSales = ctx.salesGroups.some(function (x) { return g.indexOf(x) >= 0; });
+        if (toCs && !toSales) { base = ROUTE.CS; baseWhy = 'CS 宛てに届いた'; }
+        else if (toSales && !toCs) { base = ROUTE.SALES; baseWhy = 'セールス宛てに届いた'; }
+      }
+      if (cs && sales) { route = ROUTE.CHECK; reason = 'CS の話題（「' + cs + '」）とセールスの話題（「' + sales + '」）が混ざっている'; }
+      else if (cs) { route = ROUTE.CS; reason = '「' + cs + '」' + (base && base !== ROUTE.CS ? '（' + baseWhy + '。言葉で CS へ）' : ''); }
+      else if (sales) { route = ROUTE.SALES; reason = '「' + sales + '」' + (base && base !== ROUTE.SALES ? '（' + baseWhy + '。言葉でセールスへ）' : ''); }
+      else if (base) { route = base; reason = baseWhy; }
+      else { route = ROUTE.CHECK; reason = 'CS かセールスか決められない'; }
+      if (!f.company) {
+        // フリーメールからで会社がわからないものは、誰の話か決められないので要確認。
+        // 会社のドメインからなら、まだ取引のない見込み客のこともあるので、行き先はそのままにする
+        var fromFree = external.some(function (m) { return addressIn_(m.fromEmail, free); });
+        if (fromFree && route !== ROUTE.CHECK) {
+          route = ROUTE.CHECK; reason = 'フリーメールからで会社が特定できない（ルールでは ' + reason + '）';
+        } else {
+          reason += '（会社は特定できていない）';
+        }
+      }
+    }
+
+    // 担当：CS なら最後に返信した CS の人、セールスなら最後に送ったセールスの人
+    var owner = '';
+    for (var i = list.length - 1; i >= 0 && !owner; i--) {
+      var m = list[i];
+      var mem = memberByEmail[String(m.fromEmail).toLowerCase()];
+      if (route === ROUTE.CS && m.fromKind === SENDER_KIND.CS) {
+        owner = (mem && mem.role === 'CS') ? mem.name : csNameFromText(m.excerpt, R['CSの署名'], ctx.members.filter(function (x) { return x.role === 'CS'; }));
+      } else if ((route === ROUTE.SALES || route === ROUTE.APPLY) && m.fromKind === SENDER_KIND.SALES && mem) {
+        owner = mem.name;
+      }
+    }
+
+    return {
+      threadId: t.threadId, lastDate: t.lastDate, subject: t.subject, route: route, reason: reason,
+      company: f.company ? f.company.name : '', companyBy: f.companyBy, agency: f.agency ? f.agency.name : '',
+      owner: owner, lastKind: t.lastKind, externalWrote: !!lastExternal, excerpt: t.lastExcerpt, groups: t.groups
+    };
+  });
+}
+
+// ===== RouteTab.js =====
+/**
+ * 手順6：振り分けの結果を CSボードの「データ_振り分け」に書き出す。
+ * あわせて、CS に結果を確かめてもらう「振り分けの確認」シート（別ファイル）を作り、集計する。
+ */
+
+var ROUTE_HEADER = [
+  'スレッドID (thread_id)', '最後 (last_date)', '件名 (subject)', '行き先 (route)', '理由 (reason)',
+  '会社 (company)', '会社の手がかり (company_by)', '代理店 (agency)', '担当 (owner)', '最後の区分 (last_kind)',
+  '外部が書いた (external_wrote)', '最新の抜粋 (excerpt)', '届いたグループ (groups)'
+];
+
+/** 設定_代理店の「メールのドメイン」から、ドメイン → 代理店 の対応を作る。 */
+function agencyByDomain_() {
+  var out = {};
+  readTable_(SHEETS.AGENCIES).forEach(function (r) {
+    var id = String(r[0] || '').trim(), name = String(r[1] || '').trim();
+    if (!id || !name) return;
+    String(r[3] || '').split(/[、,\s]+/).forEach(function (d) {
+      d = d.trim().toLowerCase();
+      if (d && !out[d]) out[d] = { id: id, name: name };
+    });
+  });
+  return out;
+}
+
+/** 有効なメンバー（設定_メンバー）。 */
+function activeMembers_() {
+  return readTable_(SHEETS.MEMBERS).filter(function (r) {
+    return r[3] === true || String(r[3]).toUpperCase() === 'TRUE';
+  }).map(function (r) {
+    return { email: String(r[0]).trim().toLowerCase(), name: String(r[1] || '').trim(), role: String(r[2] || '').trim() };
+  });
+}
+
+/** データのタブから、指定した見出しの列の値を集める（タブがなければ空）。 */
+function columnValues_(sheetName, header, key) {
+  if (!hasTab_(sheetName)) return [];
+  var i = headerIndex(header, key);
+  return readTable_(sheetName).map(function (r) { return String(r[i] || ''); }).filter(function (v) { return v; });
+}
+
+function buildRouteTab() {
+  return withLock_(function () {
+    var settings = getGeneralSettings();
+    var list = function (key) {
+      return String(settings[key] || '').split(/[,、\s]+/).map(function (s) { return s.trim().toLowerCase(); }).filter(function (s) { return s; });
+    };
+    var agencies = getAgencyIndex();
+    var names = [].concat(
+      columnValues_(SHEETS.CONTRACTS, CONTRACT_HEADER, 'company'),
+      columnValues_(SHEETS.YOMI, YOMI_HEADER, 'company'),
+      columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company'));
+    var ctx = {
+      rules: routeRulesFrom(readTable_(SHEETS.ROUTE_RULES)),
+      csGroups: list('CSのグループアドレス'),
+      salesGroups: list('セールスのグループアドレス'),
+      members: activeMembers_(),
+      agencyByDomain: agencyByDomain_(),
+      companies: buildCompanyDictionary(names, agencies)
+    };
+
+    var T = function (k) { return headerIndex(THREAD_HEADER, k); };
+    var threadRows = displayRows_(SHEETS.THREADS, THREAD_HEADER.length);
+    var threads = threadRows.map(function (r) {
+      return {
+        threadId: r[T('thread_id')], subject: r[T('subject')], lastDate: normalizeDateTime(r[T('last_date')]),
+        starterKind: r[T('starter_kind')], lastKind: r[T('last_kind')], externalDomains: r[T('external_domains')],
+        groups: r[T('groups')], excludeReason: r[T('excluded')], lastExcerpt: r[T('excerpt')]
+      };
+    });
+    var M = function (k) { return headerIndex(MAIL_HEADER, k); };
+    var msgs = displayRows_(SHEETS.MAILS, MAIL_HEADER.length).map(function (r) {
+      return {
+        threadId: r[M('thread_id')], date: normalizeDateTime(r[M('date')]), fromEmail: r[M('from_email')],
+        fromName: r[M('from_name')], fromKind: r[M('from_kind')], subject: r[M('subject')],
+        externalDomains: r[M('external_domains')], groups: r[M('groups')], excluded: r[M('excluded')], excerpt: r[M('excerpt')]
+      };
+    });
+
+    var routed = routeThreads(threads, msgs, ctx);
+    var rows = routed.map(function (x) {
+      return [x.threadId, x.lastDate, x.subject, x.route, x.reason, x.company, x.companyBy, x.agency, x.owner,
+        x.lastKind, x.externalWrote, x.excerpt, x.groups];
+    });
+    replaceTextTab_(SHEETS.ROUTES, ROUTE_HEADER, rows);
+
+    var count = {};
+    routed.forEach(function (x) { count[x.route] = (count[x.route] || 0) + 1; });
+    var parts = Object.keys(ROUTE).map(function (k) { return ROUTE[k] + ' ' + (count[ROUTE[k]] || 0); });
+    var msg = '振り分け ' + rows.length + 'スレッド（' + parts.join('、') + '）';
+    log_('振り分け', 'OK', rows.length, msg);
+    return msg;
+  });
+}
+
+/** CSボードのタブを、見えている文字のまま読む（日時を日付型にしない）。 */
+function displayRows_(sheetName, width) {
+  var sh = board_().getSheetByName(sheetName);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, width).getDisplayValues().filter(function (r) { return r[0]; });
+}
+
+// ---- 振り分けの確認（CS に結果を見てもらう） ----
+
+var ROUTE_CHECK_KEY_ = 'ROUTE_CHECK_SHEET_ID';
+var ROUTE_CHECK_HEADER_ = ['スレッドID', '最後', '件名', '会社', '最新の抜粋', 'ルールの行き先', 'ルールの理由',
+  '合っている？', '正しい行き先（違うときだけ）', 'メモ'];
+
+/**
+ * 直近 days 日のスレッドの振り分け結果を、別のスプレッドシートに書き出す。
+ * CS（設定_メンバーの立場が CS）と管理者を編集者にする。CSボード本体の権限は変えない。
+ */
+function createRouteCheckSheet(days) {
+  var settings = getGeneralSettings();
+  var tz = boardTimeZone_(settings);
+  days = Number(days || settings['振り分けの確認の日数'] || 7);
+  var since = Utilities.formatDate(new Date(Date.now() - days * 86400000), tz, 'yyyy-MM-dd HH:mm');
+  var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
+  var rows = displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length)
+    .filter(function (r) { return normalizeDateTime(r[R('last_date')]) >= since; })
+    .map(function (r) {
+      return [r[R('thread_id')], r[R('last_date')], r[R('subject')], r[R('company')], r[R('excerpt')],
+        r[R('route')], r[R('reason')], '', '', ''];
+    });
+  if (!rows.length) return '直近 ' + days + '日のスレッドがありません';
+
+  var title = 'CSボード 振り分けの確認 ' + Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  var ss = SpreadsheetApp.create(title);
+  var sh = ss.getSheets()[0].setName('確認');
+  sh.getRange(1, 1, 1, ROUTE_CHECK_HEADER_.length).setValues([ROUTE_CHECK_HEADER_]).setFontWeight('bold');
+  sh.getRange(2, 1, rows.length, ROUTE_CHECK_HEADER_.length).setNumberFormat('@').setValues(safeRows_(rows));
+  sh.setFrozenRows(1);
+  sh.getRange(2, 8, rows.length, 1).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(['合っている', '違う'], true).build());
+  sh.getRange(2, 9, rows.length, 1).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(Object.keys(ROUTE).map(function (k) { return ROUTE[k]; }), true).build());
+  sh.hideColumns(1);
+  sh.setColumnWidth(3, 260); sh.setColumnWidth(5, 420); sh.setColumnWidth(7, 260);
+  sh.getRange(2, 5, rows.length, 1).setWrap(true);
+
+  var editors = activeMembers_().filter(function (m) { return m.role === 'CS' || m.role === '管理者'; })
+    .map(function (m) { return m.email; });
+  if (editors.length) ss.addEditors(editors);
+  PropertiesService.getScriptProperties().setProperty(ROUTE_CHECK_KEY_, ss.getId());
+  var msg = '振り分けの確認シートを作りました（' + rows.length + 'スレッド、直近' + days + '日）：' + ss.getUrl() +
+    '　CS と管理者を編集者にしました';
+  log_('振り分けの確認', 'OK', rows.length, msg);
+  return msg;
+}
+
+/**
+ * 振り分けの確認シートの印を集計する（一致率と、要確認に回った割合）。
+ * @return {{labeled:number, agree:number, checkShare:number, mistakes:Object}} と表示用の文
+ */
+function summarizeRouteCheck_(rows) {
+  var labeled = 0, agree = 0, check = 0, total = rows.length, mistakes = {};
+  rows.forEach(function (r) {
+    var rule = r[5], mark = r[7], right = r[8];
+    if (rule === ROUTE.CHECK) check++;
+    if (mark !== '合っている' && mark !== '違う') return;
+    labeled++;
+    if (mark === '合っている') { agree++; return; }
+    var k = rule + ' → ' + (right || '（正しい行き先の記入なし）');
+    mistakes[k] = (mistakes[k] || 0) + 1;
+  });
+  return { total: total, labeled: labeled, agree: agree, check: check, mistakes: mistakes };
+}
+
+function summarizeRouteCheck() {
+  var id = PropertiesService.getScriptProperties().getProperty(ROUTE_CHECK_KEY_);
+  if (!id) return 'まだ振り分けの確認シートを作っていません';
+  var sh = SpreadsheetApp.openById(id).getSheetByName('確認');
+  var rows = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, ROUTE_CHECK_HEADER_.length).getDisplayValues() : [];
+  var s = summarizeRouteCheck_(rows);
+  var pct = function (a, b) { return b ? Math.round(a * 1000 / b) / 10 + '%' : '—'; };
+  var top = Object.keys(s.mistakes).sort(function (a, b) { return s.mistakes[b] - s.mistakes[a]; })
+    .slice(0, 5).map(function (k) { return k + ' ' + s.mistakes[k] + '件'; });
+  var msg = '振り分けの確認：' + s.labeled + '/' + s.total + 'スレッドに印。一致率 ' + pct(s.agree, s.labeled) +
+    '、要確認に回った割合 ' + pct(s.check, s.total) + (top.length ? '。多い間違い：' + top.join('、') : '');
+  log_('振り分けの確認', 'OK', s.labeled, msg);
+  return msg;
+}
+
 // ===== Schedule.js =====
 /**
  * 定期実行。メールは数分おき、シート（受注・請求・Zoho・契約・ヨミ）は数時間おきに動かす。
@@ -1613,7 +2063,12 @@ var SHEET_HOURS_ALLOWED_ = [1, 2, 4, 6, 8, 12];
 
 /** 定期実行から呼ばれる：メールの取り込み。 */
 function scheduledMail() {
-  runScheduled_('mail', 'メールの取り込み', importMail);
+  runScheduled_('mail', 'メールの取り込み', function () {
+    var r = importMail();
+    // 新しいメールが入ったときだけ、振り分けをやり直す
+    if (/^メール [1-9]\d*件を取り込み/.test(r)) r += ' ／ ' + runStep_('振り分け', buildRouteTab).message;
+    return r;
+  });
 }
 
 /**
