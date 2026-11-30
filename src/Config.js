@@ -20,7 +20,8 @@ var SHEETS = {
   ROUTES: 'データ_振り分け',
   TODOS: 'データ_やること',
   AUTO_LOG: 'データ_自動の記録',
-  MANUAL_STATES: '入力_状態'
+  MANUAL_STATES: '入力_状態',
+  DECISIONS: 'データ_決定報告'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */

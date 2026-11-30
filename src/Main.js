@@ -36,6 +36,7 @@ function onOpen() {
     .addItem('振り分けの確認を集計する', 'menuSummarizeRouteCheck')
     .addItem('やることの状態を更新する', 'menuBuildTodos')
     .addItem('自動の変更を元に戻す（番号を入力）', 'menuUndoAutoChange')
+    .addItem('決定報告を読み取る', 'menuImportDecisionChat')
     .addSeparator()
     .addItem('自動実行を設定する（設定_全般の間隔で）', 'menuInstallSchedules')
     .addItem('自動実行を止める', 'menuRemoveSchedules')
@@ -140,4 +141,8 @@ function menuUndoAutoChange() {
   var r1 = runStep_('自動の変更を元に戻す', function () { return undoAutoChange(no); });
   var r2 = r1.ok ? runStep_('やることの更新', buildTodoTab) : null;
   ui.alert(r1.message + (r2 ? '\n' + r2.message : ''));
+}
+
+function menuImportDecisionChat() {
+  SpreadsheetApp.getUi().alert(runStep_('決定報告の読み取り', importDecisionChat).message);
 }

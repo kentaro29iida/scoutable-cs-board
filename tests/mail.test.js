@@ -179,3 +179,10 @@ test('抜粋では長い URL を「(URL)」にする', () => {
   assert.strictEqual(ex, 'フォームに ログイン (URL) お名前 架空');
   assert.strictEqual(g.makeExcerpt('詳しくは https://ex.jp/a を', 200), '詳しくは https://ex.jp/a を', '短い URL は残す');
 });
+
+test('決定報告：投稿の全体が取り消し線か', () => {
+  assert.strictEqual(g.isStruckThrough('~【正規受注】架空商事~'), true);
+  assert.strictEqual(g.isStruckThrough('~【正規受注】~\n~架空商事~'), true);
+  assert.strictEqual(g.isStruckThrough('【正規受注】架空商事 ~開始 12/1~ → 開始 12/3'), false, '一部だけの取り消し線は訂正の書き込み');
+  assert.strictEqual(g.isStruckThrough('【正規受注】架空商事'), false);
+});

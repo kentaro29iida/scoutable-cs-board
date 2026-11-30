@@ -38,6 +38,7 @@ function onOpen() {
     .addItem('振り分けの確認を集計する', 'menuSummarizeRouteCheck')
     .addItem('やることの状態を更新する', 'menuBuildTodos')
     .addItem('自動の変更を元に戻す（番号を入力）', 'menuUndoAutoChange')
+    .addItem('決定報告を読み取る', 'menuImportDecisionChat')
     .addSeparator()
     .addItem('自動実行を設定する（設定_全般の間隔で）', 'menuInstallSchedules')
     .addItem('自動実行を止める', 'menuRemoveSchedules')
@@ -144,6 +145,10 @@ function menuUndoAutoChange() {
   ui.alert(r1.message + (r2 ? '\n' + r2.message : ''));
 }
 
+function menuImportDecisionChat() {
+  SpreadsheetApp.getUi().alert(runStep_('決定報告の読み取り', importDecisionChat).message);
+}
+
 // ===== Billing.js =====
 /**
  * 手順3：請求シート（顧客管理）を読み、CSボードの「データ_請求」に書き出す。読み取りのみ。
@@ -242,6 +247,69 @@ function importBilling() {
   });
 }
 
+// ===== Chat.js =====
+/**
+ * 手順8：決定報告ルーム（Google Chat）の投稿を読み、CSボードの「データ_決定報告」に書き出す（§4.5・§18.3）。
+ * cs-board@ がルームのメンバーになり、Chat API（拡張サービス）を読み取り専用の権限（chat.messages.readonly）で使う。
+ * 投稿・リアクション・既読はしない。
+ *
+ * 投稿はあとから訂正（取り消し線・編集）されるので、読み取り開始日からの投稿を毎回まとめて読み直す
+ * （1か月で数百件なので、1時間おきでも軽い）。読み取りのルール（見出し・項目）はこのあと実物を見て足す。
+ */
+
+var CHAT_HEADER = [
+  'メッセージID (message_id)', 'スレッドID (thread_id)', '日時 (created)', '更新日時 (updated)', '投稿者 (sender)',
+  'スレッドの返信 (is_reply)', '取り消し線 (struck)', '本文 (text)'
+];
+
+/**
+ * 投稿の全体が取り消し線か（訂正の印）。formattedText では取り消し線が「~ ~」で囲まれる。
+ * 空白や改行を除いて、取り消し線の外に文字が残らなければ全体が取り消し線とみなす。
+ */
+function isStruckThrough(formattedText) {
+  var t = String(formattedText || '').trim();
+  if (!t || t.indexOf('~') < 0) return false;
+  return t.replace(/~[^~]*~/g, '').replace(/\s+/g, '') === '';
+}
+
+/** Chat API のメッセージ1件を、データ_決定報告の1行にする。 */
+function chatRow_(m, tz) {
+  var fmt = function (iso) { return iso ? Utilities.formatDate(new Date(iso), tz, 'yyyy-MM-dd HH:mm') : ''; };
+  var sender = m.sender || {};
+  return [
+    m.name, (m.thread && m.thread.name) || '', fmt(m.createTime), fmt(m.lastUpdateTime),
+    sender.displayName || sender.name || '', m.threadReply === true, isStruckThrough(m.formattedText),
+    maskSecrets(String(m.text || ''))
+  ];
+}
+
+function importDecisionChat() {
+  return withLock_(function () {
+    var settings = getGeneralSettings();
+    var tz = boardTimeZone_(settings);
+    var spaceId = requireSetting_(settings, '決定報告ChatのスペースID');
+    var space = /^spaces\//.test(spaceId) ? spaceId : 'spaces/' + spaceId;
+    var startDay = normalizeDateCell(requireSetting_(settings, '決定報告の読み取り開始日'), tz);
+    var since = Utilities.formatDate(Utilities.parseDate(startDay, tz, 'yyyy-MM-dd'), 'UTC', "yyyy-MM-dd'T'HH:mm:ss'Z'");
+
+    var rows = [], token = null;
+    do {
+      var res = Chat.Spaces.Messages.list(space, {
+        pageSize: 1000, pageToken: token, orderBy: 'createTime asc', filter: 'createTime > "' + since + '"'
+      });
+      (res.messages || []).forEach(function (m) { if (!m.deleteTime) rows.push(chatRow_(m, tz)); });
+      token = res.nextPageToken;
+    } while (token);
+
+    replaceTextTab_(SHEETS.DECISIONS, CHAT_HEADER, rows);
+    var struck = rows.filter(function (r) { return r[6] === true; }).length;
+    var replies = rows.filter(function (r) { return r[5] === true; }).length;
+    var msg = '決定報告 ' + rows.length + '件を読み取り（' + startDay + '〜。スレッドの返信 ' + replies + '件、取り消し線 ' + struck + '件）';
+    log_('決定報告の読み取り', 'OK', rows.length, msg);
+    return msg;
+  });
+}
+
 // ===== Config.js =====
 /**
  * 設定タブの読み取り。設定はコードに書かず、CSボードのスプレッドシートの「設定_」タブに置く（§11）。
@@ -265,7 +333,8 @@ var SHEETS = {
   ROUTES: 'データ_振り分け',
   TODOS: 'データ_やること',
   AUTO_LOG: 'データ_自動の記録',
-  MANUAL_STATES: '入力_状態'
+  MANUAL_STATES: '入力_状態',
+  DECISIONS: 'データ_決定報告'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */
