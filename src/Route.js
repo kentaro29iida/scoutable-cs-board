@@ -171,6 +171,7 @@ function routeThreads(threads, msgs, ctx) {
 
     var apply = firstHit_(t.subject, R['申込']);
     var csSender = list.filter(function (m) { return addressIn_(m.fromEmail, R['CSへ（送信元）']); })[0];
+    var salesSender = list.filter(function (m) { return addressIn_(m.fromEmail, R['セールスへ（送信元）']); })[0];
     var onlyRecord = list.length && list.every(function (m) {
       return m.fromKind === SENDER_KIND.AUTO || addressIn_(m.fromEmail, R['対応不要（送信元）']);
     });
@@ -179,6 +180,8 @@ function routeThreads(threads, msgs, ctx) {
       route = ROUTE.APPLY; reason = '件名に「' + apply + '」';
     } else if (csSender) {
       route = ROUTE.CS; reason = '送信元 ' + csSender.fromEmail + '（お問い合わせフォーム）';
+    } else if (salesSender) {
+      route = ROUTE.SALES; reason = '送信元 ' + salesSender.fromEmail + '（LP などからの問い合わせの通知）';
     } else if (onlyRecord) {
       route = ROUTE.NONE; reason = '自動の通知だけ（記録として残す）';
     } else if (!lastExternal) {

@@ -8,6 +8,7 @@ const rules = g.routeRulesFrom([
   ['セールスへ', '見積'], ['セールスへ', '契約書'], ['セールスへ', '料金'],
   ['申込', '【利用申込書送付】'], ['申込', '【新規申込】'],
   ['CSへ（送信元）', 'info@form.example'],
+  ['セールスへ（送信元）', 'lp.example'],
   ['対応不要（送信元）', 'no-reply@service.example'],
   ['フリーメール', 'freemail.example'],
   ['CSの署名', 'カスタマーサクセスチーム'],
@@ -145,4 +146,10 @@ test('会社のドメインからなら、会社が特定できなくても行�
   const r = route([t], msgs)[t.threadId];
   assert.strictEqual(r.route, 'セールス');
   assert.match(r.reason, /会社は特定できていない/);
+});
+
+test('LP の問い合わせ通知（自動の送信元でも）はセールスへ', () => {
+  const t = T({ subject: '問い合わせがありました #1', starterKind: '自動' });
+  const msgs = [M({ threadId: t.threadId, date: '2026-12-01 09:00', fromEmail: 'noreply@lp.example', fromKind: '自動', excerpt: 'お問い合わせ内容' })];
+  assert.strictEqual(route([t], msgs)[t.threadId].route, 'セールス');
 });
