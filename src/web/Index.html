@@ -38,7 +38,7 @@ h1{margin:0;font-size:20px}
 .strip b{color:var(--stripText)}
 .strip button{margin-left:auto;border:0;background:none;color:var(--cs);font:inherit;cursor:pointer}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 10px}
-.panel .row{display:grid;grid-template-columns:150px minmax(0,1fr) 110px 14px;gap:10px;align-items:center;padding:7px 4px;border-top:1px solid #F0EEE9}
+.panel .row{display:grid;grid-template-columns:150px minmax(0,1fr) 110px 52px 14px;gap:10px;align-items:center;padding:7px 4px;border-top:1px solid #F0EEE9}
 .panel .row .st{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .panel .row .ch,.it .ch{color:#A3A099;font-size:15px;text-align:right}
 .panel .row .tw{min-width:0}
@@ -49,7 +49,11 @@ h1{margin:0;font-size:20px}
 .panel .grp{font-weight:700;font-size:12px;color:var(--stripText);padding:8px 4px 2px;border-top:1px solid #F0EEE9}
 .panel .grp:first-child{border-top:0}
 .panel .grp .n{color:var(--mut);font-weight:400;margin-left:6px}
-.panel.rev .row{grid-template-columns:110px minmax(0,1fr) 92px 92px 14px}
+.panel.rev .row{grid-template-columns:110px minmax(0,1fr) 92px 92px 52px 14px}
+.done-btn{border:1px solid #9FC5A8;background:#F1FAF3;color:var(--ok);border-radius:6px;padding:3px 0;font:inherit;font-size:12px;
+  cursor:pointer;width:48px}
+.done-btn:hover{background:#DFF2E4}
+.done-btn:disabled{opacity:.4;cursor:default}
 .panel .row .who{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .it .c3{font-weight:700}
 .kd{display:inline-block;font-size:10px;padding:1px 6px;border-radius:4px;white-space:nowrap}
@@ -125,7 +129,8 @@ h1{margin:0;font-size:20px}
 .mail .h .k{font-size:10px;padding:0 5px;border-radius:4px;background:#ECEAE4;color:var(--mut)}
 .mail .b{white-space:pre-wrap;word-break:break-word;margin-top:4px}
 .hist{font-size:11px;color:var(--mut)}
-@media (max-width:760px){.it{grid-template-columns:24px 30px 1fr 56px 14px}.it .c3,.it .c4{display:none}.panel .row{grid-template-columns:1fr 14px}.panel .row .st,.panel .row .dt{grid-column:1}}
+@media (max-width:760px){.it{grid-template-columns:24px 30px 1fr 56px 14px}.it .c3,.it .c4{display:none}
+  .panel .row,.panel.rev .row{grid-template-columns:1fr 52px 14px}.panel .row .st,.panel .row .dt,.panel .row .who,.panel .row .cell{grid-column:1}}
 </style>
 </head>
 <body>
@@ -145,9 +150,9 @@ h1{margin:0;font-size:20px}
         <button data-f="me">自分</button><button data-f="cs">CS</button><button data-f="sales">セールス</button><button data-f="all" class="on">すべて</button>
       </div>
     </div>
-    <div class="strip" id="waitStrip"><b id="waitTitle"></b><span class="mut">先方から返信が来たら、または返事がないまま期日が来たら、自動で下のリストに戻ります。行を押すと中身を見て状態を変えられます</span><button id="waitBtn">一覧を開く</button></div>
+    <div class="strip" id="waitStrip"><b id="waitTitle"></b><span class="mut">先方から返信が来たら、または返事がないまま期日が来たら、自動で下のリストに戻ります。片づいたものは「解決」</span><button id="waitBtn">一覧を開く</button></div>
     <div class="panel" id="waitPanel" hidden></div>
-    <div class="strip" id="revStrip"><b id="revTitle"></b><span class="mut">システムが決めきれなかったものと、決定報告と受注シートのずれ。行を押すと、見比べて片づけられます</span><span class="mut" id="revHidden"></span><button id="revBtn">中身を見る</button></div>
+    <div class="strip" id="revStrip"><b id="revTitle"></b><span class="mut">システムが決めきれなかったものと、決定報告と受注シートのずれ。片づいたものは「解決」、中身を見るときは行を押す</span><span class="mut" id="revHidden"></span><button id="revBtn">中身を見る</button></div>
     <div class="panel rev" id="revPanel" hidden></div>
     <div id="groups"></div>
     <div class="foot" id="foot"></div>
@@ -220,7 +225,7 @@ function render() {
     var tw = el('span', 'tw');
     tw.append(el('b', t.company ? null : 'unk', short(t.company) || '（会社未特定）'), el('span', 'sub', t.subject));
     r.append(el('span', 'st', t.state + (t.followOn ? '（' + md(t.followOn) + ' まで）' : '')), tw,
-      el('span', 'mut cell', (t.owner || '担当未定')), el('span', 'ch', '›'));
+      el('span', 'mut cell', (t.owner || '担当未定')), doneButton(t.canOperate, function () { resolveWaiting(t); }), el('span', 'ch', '›'));
     clickable(r, t.threadId); wp.append(r);
   });
   if (!d.board.waiting.length) wp.append(el('div', 'empty', '先方待ち・社内待ちはありません'));
@@ -247,13 +252,14 @@ function render() {
     tw.append(line, el('span', 'sub', mail ? x.title + '　' + x.detail : x.detail));
     var who = el('span', 'who' + (x.reviewer ? '' : ' unk'), x.reviewer || '未割当');
     who.title = x.reviewer ? '担当：' + x.reviewer + '（' + x.reviewerBy + '）' : '';
-    r.append(kd, tw, who, el('span', 'mut dt', x.date.slice(5, 16)), el('span', 'ch', '›'));
+    r.append(kd, tw, who, el('span', 'mut dt', x.date.slice(5, 16)), doneButton(d.canResolve, function () { resolveReview(x); }),
+      el('span', 'ch', '›'));
     if (mail) clickable(r, x.threadId);
     else { r.tabIndex = 0; r.setAttribute('role', 'button'); r.onclick = function () { openReview(x.key); };
       r.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openReview(x.key); } }; }
     rp.append(r);
   });
-  document.getElementById('revHidden').textContent = d.reviewsHidden ? '（確認済みにした ' + d.reviewsHidden + '件は出していません）' : '';
+  document.getElementById('revHidden').textContent = d.reviewsHidden ? '（解決にした ' + d.reviewsHidden + '件は出していません）' : '';
   if (!d.reviews.length) rp.append(el('div', 'empty', '要確認はありません'));
 
   var gs = document.getElementById('groups'); gs.textContent = '';
@@ -311,6 +317,40 @@ function render() {
 }
 // 要確認の帯の左の短い名前（長い名前は行を押した先に出す）
 var REVIEW_LABEL = { '記入漏れの候補': '記入漏れ？', '決定報告に報告がない': '報告なし', '1件の報告に受注シートが複数行': '複数行', '食い違い': '食い違い' };
+// 帯の「解決」ボタン（行を開かずに片づける）
+function doneButton(enabled, fn) {
+  var b = el('button', 'done-btn', '解決'); b.type = 'button';
+  b.disabled = !enabled || busy;
+  b.title = enabled ? 'これで片づいた（帯から外す。元に戻せます）' : '片づける権限がありません';
+  b.onclick = function (e) { e.stopPropagation(); if (!busy) fn(); };
+  b.onkeydown = function (e) { e.stopPropagation(); };
+  return b;
+}
+function resolveWaiting(t) {
+  busy = true; render();
+  google.script.run.withSuccessHandler(function (r) {
+    busy = false;
+    if (!r.ok) { toast(r.message); load(true); return; }
+    toast((short(t.company) || '（会社未特定）') + '：解決にしました（完了）', function () {
+      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(true); }).setTodoStateFromWeb(t.threadId, r.before, '完了');
+    });
+    load(true);
+  }).withFailureHandler(function (e) { busy = false; toast('できませんでした：' + e.message); load(true); })
+    .resolveWaitingFromWeb(t.threadId, t.state);
+}
+function resolveReview(x) {
+  busy = true; render();
+  google.script.run.withSuccessHandler(function (r) {
+    busy = false;
+    if (!r.ok) { toast(r.message); load(true); return; }
+    toast((short(x.company) || '（会社未特定）') + '：' + r.message, function () {
+      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(true); }).resolveReviewFromWeb(x.key, '戻す', '');
+    });
+    if (OPEN_REV === x.key) closeDetail();
+    load(true);
+  }).withFailureHandler(function (e) { busy = false; toast('できませんでした：' + e.message); load(true); })
+    .resolveReviewFromWeb(x.key, '確認済み', '');
+}
 function clickable(node, threadId) {
   node.tabIndex = 0; node.setAttribute('role', 'button');
   node.onclick = function () { openDetail(threadId); };
@@ -404,8 +444,8 @@ function renderReview(d) {
       google.script.run.withSuccessHandler(function (r) { busy = false; toast(r.message); load(true); openReview(it.key); })
         .withFailureHandler(function (e) { busy = false; toast('照合し直せませんでした：' + e.message); openReview(it.key); }).rematchFromWeb();
     };
-    var note = el('input', 'note-in full'); note.type = 'text'; note.placeholder = 'メモ（任意）：例　受注シートが正しい／報告不要の受注';
-    var ok = el('button', 'btn full', '確認済みにする（このままでよい）'); ok.style.justifySelf = 'start';
+    var note = el('input', 'note-in full'); note.type = 'text'; note.placeholder = 'メモ（書かなくてよい）';
+    var ok = el('button', 'btn full', '解決（このままでよい）'); ok.style.justifySelf = 'start';
     ok.onclick = function () {
       ok.disabled = true;
       google.script.run.withSuccessHandler(function (r) {
@@ -416,7 +456,7 @@ function renderReview(d) {
       }).withFailureHandler(function (e) { ok.disabled = false; toast('できませんでした：' + e.message); }).resolveReviewFromWeb(it.key, '確認済み', note.value);
     };
     box.append(re, el('div', 'hist full', '受注シートを直したら押してください。ずれがなくなれば、この件は要確認から消えます。'), note, ok,
-      el('div', 'hist full', 'どちらも正しい・報告が要らない受注など、直すものがないときに。だれがいつ確認したかは「入力_要確認の対応」に残ります。'));
+      el('div', 'hist full', '直すものがないときに。帯の「解決」と同じです。だれがいつ解決したかは自動で残ります。'));
     dr.append(box);
   }
 

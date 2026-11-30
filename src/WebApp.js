@@ -100,14 +100,20 @@ function boardPayload_(role, tz, now, today) {
     .map(function (x) { return x.values; })
     .filter(function (r) { return normalizeDateTime(r[R('last_date')]) >= since14; })
     .map(function (r) {
-      return { kind: 'メールの振り分け', threadId: r[R('thread_id')], company: r[R('company')], title: r[R('subject')],
-               detail: r[R('reason')], date: normalizeDateTime(r[R('last_date')]), todo: reviewTodo('メールの振り分け', ''),
-               owner: r[R('owner')] };
+      return { kind: 'メールの振り分け', key: 'thread:' + r[R('thread_id')], threadId: r[R('thread_id')], company: r[R('company')],
+               title: r[R('subject')], detail: r[R('reason')], date: normalizeDateTime(r[R('last_date')]),
+               todo: reviewTodo('メールの振り分け', ''), owner: r[R('owner')] };
     });
+  var hidden = 0;
   var resolved = resolvedReviewKeys_();
+  // 「解決」を押したメールの振り分けは出さない（新しいメールが来て要確認のままなら、また出す）
+  reviews = reviews.filter(function (x) {
+    var done = resolved[x.key];
+    if (done && String(done.at) >= String(x.date)) { hidden++; return false; }
+    return true;
+  });
   var DM = function (k) { return headerIndex(DECISION_MATCH_HEADER, k); };
   var since30 = Utilities.formatDate(new Date(now.getTime() - 30 * 86400000), tz, 'yyyy-MM-dd');
-  var hidden = 0;
   displayRows_(SHEETS.DECISION_MATCH, DECISION_MATCH_HEADER.length).forEach(function (r) {
     var result = r[DM('result')], posted = normalizeDateTime(r[DM('posted')]);
     if (posted < since30) return;
@@ -494,10 +500,16 @@ function resolveReviewFromWeb(key, action, note) {
   var at = Utilities.formatDate(new Date(), boardTimeZone_(), 'yyyy-MM-dd HH:mm:ss');
   withLock_(function () {
     appendDataRows_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER,
-      [[at, '決定報告と受注シート', key, action, me.name || me.email, String(note || '').slice(0, 200)]]);
+      [[at, /^thread:/.test(key) ? 'メールの振り分け' : '決定報告と受注シート', key, action, me.name || me.email,
+        String(note || '').slice(0, 200)]]);
   });
-  return { ok: true, message: action === '確認済み' ? '確認済みにしました（要確認から外れます）' :
+  return { ok: true, message: action === '確認済み' ? '解決にしました（要確認から外れます）' :
     action === '担当' ? '担当を ' + note + ' さんにしました' : '要確認に戻しました' };
+}
+
+/** 帯の「解決」（先方待ち・社内待ち）：やることを完了にする。setTodoStateFromWeb と同じ確かめをする。 */
+function resolveWaitingFromWeb(threadId, expected) {
+  return setTodoStateFromWeb(threadId, TODO_STATE.DONE, expected);
 }
 
 /** 受注シートを直したあとに、受注シートを読み直して決定報告と照合し直す。 */
