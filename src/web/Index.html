@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<base target="_top">
+<style>
+:root{--bg:#F6F5F1;--card:#FFFFFF;--line:#E2E0DA;--text:#1B1C1E;--mut:#5B5E66;--cs:#2643C9;--sales:#B85A00;--hot:#9F1D12;
+  --strip:#FFF8E6;--stripLine:#D9B45A;--stripText:#6B4700;--ok:#1D6B2C}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:12px/1.5 "Hiragino Sans","Noto Sans JP","Yu Gothic UI",sans-serif}
+header{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:10px 20px;background:#1F2A44;color:#fff}
+header .logo{font-weight:700;font-size:15px}
+header nav{display:flex;gap:4px}
+header nav a{color:#C9D2E8;text-decoration:none;padding:6px 10px;border-radius:7px;font-size:13px}
+header nav a.on{background:rgba(255,255,255,.14);color:#fff}
+header nav a.soon{opacity:.55;pointer-events:none}
+header .me{margin-left:auto;font-size:12px;color:#C9D2E8}
+main{display:flex;gap:12px;flex-wrap:wrap;padding:14px 20px 28px}
+.col{flex:999 1 640px;min-width:0;display:flex;flex-direction:column;gap:10px}
+aside{flex:0 1 270px;min-width:230px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;align-self:flex-start}
+h1{margin:0;font-size:20px}
+.head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px}
+.mut{color:var(--mut)}
+.seg{margin-left:auto;display:flex;border:1px solid var(--line);border-radius:7px;overflow:hidden;background:#fff}
+.seg button{border:0;background:none;padding:5px 12px;font:inherit;cursor:pointer;color:var(--mut)}
+.seg button.on{background:var(--text);color:#fff}
+.strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:9px 14px;border-radius:10px;font-size:13px;
+  background:var(--strip);border:1px dashed var(--stripLine)}
+.strip b{color:var(--stripText)}
+.strip button{margin-left:auto;border:0;background:none;color:var(--cs);font:inherit;cursor:pointer}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 10px}
+.panel .row{display:grid;grid-template-columns:170px 1fr 140px;gap:10px;padding:6px 0;border-top:1px solid #F0EEE9}
+.panel .row:first-child{border-top:0}
+.sec{font-weight:700;font-size:13px;padding:6px 2px 2px}
+.sec .n{color:var(--mut);font-weight:400;margin-left:6px}
+.sec.over{color:var(--hot)}
+.list{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.it{display:grid;grid-template-columns:24px 30px minmax(220px,1fr) 170px 150px 70px;gap:8px;align-items:center;padding:7px 10px;border-top:1px solid #F0EEE9}
+.it:first-child{border-top:0}
+.it.over{background:#FFF5F3}
+.it .do{min-width:0}
+.it .do b{display:block;font-weight:600}
+.it .do .sub{display:block;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.it .hot b{color:var(--hot)}
+.u{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px;font-weight:700;font-size:11px;color:#fff}
+.u-S{background:var(--hot)}.u-A{background:#B26A00}.u-B{background:#2F63C4}.u-C{background:#8A8D93}
+.rl{display:inline-block;font-size:10px;padding:0 5px;border-radius:4px;margin-right:4px;color:#fff}
+.rl-cs{background:var(--cs)}.rl-sales{background:var(--sales)}.rl-check{background:#8A3D99}
+.due{text-align:right;font-variant-numeric:tabular-nums}
+.due.hot{color:var(--hot);font-weight:700}
+.empty{padding:14px;color:var(--mut)}
+.cell{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.alog{border-top:1px solid #F0EEE9;padding:7px 0}
+.alog:first-of-type{border-top:0}
+.alog .t{color:var(--mut);font-size:11px}
+.alog button{border:0;background:none;color:var(--cs);font:inherit;font-size:11px;cursor:pointer;float:right}
+.alog .to{font-weight:700}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1B1C1E;color:#fff;padding:9px 14px;border-radius:9px;
+  display:none;gap:14px;align-items:center;font-size:13px;z-index:10}
+.toast button{border:0;background:none;color:#9DB4FF;font:inherit;cursor:pointer}
+.foot{font-size:11px;color:var(--mut)}
+@media (max-width:760px){.it{grid-template-columns:24px 30px 1fr 70px}.it .c3,.it .c4{display:none}.panel .row{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">CSボード</span>
+  <nav aria-label="メインメニュー"><a class="on" href="#">対応一覧</a><a class="soon" href="#">ヨミ（準備中）</a><a class="soon" href="#">契約中（準備中）</a></nav>
+  <span class="me" id="me"></span>
+</header>
+<main>
+  <div class="col">
+    <div class="head">
+      <h1>今日のやること</h1>
+      <span class="mut" id="today"></span>
+      <span id="counts"></span>
+      <div class="seg" role="group" aria-label="表示する範囲">
+        <button data-f="me">自分</button><button data-f="cs">CS</button><button data-f="sales">セールス</button><button data-f="all" class="on">すべて</button>
+      </div>
+    </div>
+    <div class="strip" id="waitStrip"><b id="waitTitle"></b><span class="mut">先方から返信が来たら、または返事がないまま期日が来たら、自動で下のリストに戻ります</span><button id="waitBtn">一覧を開く</button></div>
+    <div class="panel" id="waitPanel" hidden></div>
+    <div class="strip" id="revStrip"><b id="revTitle"></b><span class="mut">システムが決めきれなかったものと、決定報告と受注シートのずれ</span><button id="revBtn">中身を見る</button></div>
+    <div class="panel" id="revPanel" hidden></div>
+    <div id="groups"></div>
+    <div class="foot" id="foot"></div>
+  </div>
+  <aside aria-label="最近自動で動いたもの">
+    <div style="display:flex;align-items:baseline"><b style="font-size:13px">最近自動で動いたもの</b></div>
+    <div class="mut" style="font-size:11px;margin-bottom:4px">間違いに気づいたら「元に戻す」</div>
+    <div id="alog"></div>
+  </aside>
+</main>
+<div class="toast" id="toast" role="status"><span id="toastMsg"></span><button id="toastUndo" hidden>元に戻す</button></div>
+<script>
+var DATA = null, FILTER = 'all', busy = false;
+function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function md(d) { return d ? Number(d.slice(5, 7)) + '/' + Number(d.slice(8, 10)) : ''; }
+function short(n) { return String(n || '').replace(/株式会社|有限会社|合同会社|医療法人(社団|財団)?|社会福祉法人|学校法人|一般社団法人|公益財団法人|[(（]株[)）]/g, '').trim(); }
+function toast(msg, undo) {
+  var t = document.getElementById('toast'); document.getElementById('toastMsg').textContent = msg;
+  var b = document.getElementById('toastUndo'); b.hidden = !undo; b.onclick = undo || null;
+  t.style.display = 'flex'; clearTimeout(toast._t); toast._t = setTimeout(function () { t.style.display = 'none'; }, 8000);
+}
+function roleOk(t) {
+  if (FILTER === 'all') return true;
+  if (FILTER === 'cs') return t.route === 'CS';
+  if (FILTER === 'sales') return t.route === 'セールス';
+  return t.owner && DATA && t.owner === DATA.me.name;
+}
+function render() {
+  var d = DATA; if (!d) return;
+  document.getElementById('me').textContent = d.me.name + '（' + d.me.role + '）';
+  var w = ['日', '月', '火', '水', '木', '金', '土'][new Date(d.today + 'T00:00:00').getDay()];
+  document.getElementById('today').textContent = Number(d.today.slice(5, 7)) + '月' + Number(d.today.slice(8, 10)) + '日（' + w + '）';
+  var c = d.board.counts, counts = document.getElementById('counts'); counts.textContent = '';
+  var b1 = el('b', null, String(c.overdue)); b1.style.color = '#9F1D12';
+  counts.append(b1, ' 期限切れ　', el('b', null, String(c.today)), ' 今日　', el('b', null, String(c.later)), ' 明日以降');
+
+  document.getElementById('waitTitle').textContent = '先方待ち・社内待ち ' + d.board.waiting.length + '件';
+  var wp = document.getElementById('waitPanel'); wp.textContent = '';
+  d.board.waiting.forEach(function (t) {
+    var r = el('div', 'row');
+    r.append(el('span', null, t.state + (t.followOn ? '（' + md(t.followOn) + ' まで）' : '')),
+      el('span', 'cell', short(t.company) + '　' + t.subject), el('span', 'mut cell', (t.owner || '担当未定')));
+    wp.append(r);
+  });
+  if (!d.board.waiting.length) wp.append(el('div', 'empty', '先方待ち・社内待ちはありません'));
+
+  document.getElementById('revTitle').textContent = '要確認 ' + d.reviews.length + '件';
+  var rp = document.getElementById('revPanel'); rp.textContent = '';
+  d.reviews.forEach(function (x) {
+    var r = el('div', 'row');
+    r.append(el('span', 'mut', x.kind), el('span', 'cell', short(x.company) + '　' + x.title + '：' + x.detail), el('span', 'mut', x.date.slice(5, 16)));
+    rp.append(r);
+  });
+  if (!d.reviews.length) rp.append(el('div', 'empty', '要確認はありません'));
+
+  var gs = document.getElementById('groups'); gs.textContent = '';
+  d.board.groups.forEach(function (g) {
+    var items = g.items.filter(roleOk);
+    var h = el('div', 'sec' + (g.overdue ? ' over' : ''), g.name + (g.name === '今日' ? '（' + md(d.today) + '）' : ''));
+    h.append(el('span', 'n', items.length + '件')); gs.append(h);
+    var list = el('div', 'list');
+    if (!items.length) list.append(el('div', 'empty', 'ありません'));
+    items.forEach(function (t) {
+      var row = el('div', 'it' + (g.overdue ? ' over' : ''));
+      var cb = el('input'); cb.type = 'checkbox'; cb.disabled = !t.canOperate || busy;
+      cb.setAttribute('aria-label', short(t.company) + '：' + t.todo + 'を完了にする');
+      cb.onchange = function () { setState(t, '完了'); };
+      var u = el('span', 'u u-' + t.urgency, t.urgency);
+      var dodiv = el('span', 'do' + (t.hot ? ' hot' : ''));
+      dodiv.append(el('b', null, t.todo), el('span', 'sub', t.subject + '　' + (t.excerpt || '').slice(0, 80)));
+      dodiv.title = t.reason;
+      var co = el('span', 'cell c3', short(t.company) || '（会社未特定）');
+      var who = el('span', 'cell c4');
+      var rl = t.route === 'CS' ? 'rl rl-cs' : t.route === 'セールス' ? 'rl rl-sales' : 'rl rl-check';
+      who.append(el('span', rl, t.route), document.createTextNode(t.owner || '未割当'));
+      var due = el('span', 'due' + (g.overdue ? ' hot' : ''), md(t.due));
+      row.append(cb, u, dodiv, co, who, due); list.append(row);
+    });
+    gs.append(list);
+  });
+
+  var al = document.getElementById('alog'); al.textContent = '';
+  d.autoLog.forEach(function (x) {
+    var a = el('div', 'alog');
+    var top = el('div', 't', x.at.slice(5, 16));
+    if (d.canUndo && !x.undone && x.before) { var ub = el('button', null, '元に戻す'); ub.onclick = function () { undo(x.no); }; top.append(ub); }
+    if (x.undone) top.append(el('span', null, '　（元に戻した）'));
+    var tx = el('div'); tx.append(el('b', null, short(x.company) || '（会社未特定）'), document.createTextNode('　' + x.before + ' → '),
+      el('span', 'to', x.after));
+    var why = el('div', 'mut', x.reason); why.style.fontSize = '11px';
+    a.append(top, tx, why); al.append(a);
+  });
+  if (!d.autoLog.length) al.append(el('div', 'empty', 'まだありません'));
+  document.getElementById('foot').textContent = 'メールの取り込み ' + (d.lastMail || '—') + '　／　画面の更新 ' + d.generatedAt.slice(11, 16) +
+    '（1分ごとに自動で更新）。チェックを入れると完了（元に戻せます）。';
+}
+function load() {
+  google.script.run.withSuccessHandler(function (d) { DATA = d; render(); })
+    .withFailureHandler(function (e) { toast('読み込めませんでした：' + e.message); }).getBoardData();
+}
+function setState(t, state) {
+  busy = true; render();
+  google.script.run.withSuccessHandler(function (r) {
+    busy = false;
+    if (!r.ok) { toast(r.message); load(); return; }
+    toast(short(t.company) + '：' + r.message, function () {
+      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(); }).setTodoStateFromWeb(t.threadId, r.before, state);
+    });
+    load();
+  }).withFailureHandler(function (e) { busy = false; toast('変えられませんでした：' + e.message); load(); })
+    .setTodoStateFromWeb(t.threadId, state, t.state);
+}
+function undo(no) {
+  google.script.run.withSuccessHandler(function (r) { toast(r.message); load(); })
+    .withFailureHandler(function (e) { toast('元に戻せませんでした：' + e.message); }).undoFromWeb(no);
+}
+document.querySelectorAll('.seg button').forEach(function (b) {
+  b.onclick = function () { FILTER = b.dataset.f; document.querySelectorAll('.seg button').forEach(function (x) { x.classList.toggle('on', x === b); }); render(); };
+});
+document.getElementById('waitBtn').onclick = function () { var p = document.getElementById('waitPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '一覧を開く' : '閉じる'; };
+document.getElementById('revBtn').onclick = function () { var p = document.getElementById('revPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '中身を見る' : '閉じる'; };
+load();
+setInterval(function () { if (!busy && document.visibilityState === 'visible') load(); }, 60000);
+</script>
+</body>
+</html>

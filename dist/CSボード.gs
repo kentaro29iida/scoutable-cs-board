@@ -251,6 +251,85 @@ function importBilling() {
   });
 }
 
+// ===== Board.js =====
+/**
+ * 手順9：対応一覧（今日のやること）に出す形を作る（純粋関数）。要件定義 §20.2・§7.2。
+ *
+ *   緊急度 S：設定_振り分けの「緊急度S」の言葉（エラー・送れない・解約 など）が先方のメールにある
+ *   緊急度 A：先方（お客様・代理店）からの依頼の既定
+ *   緊急度 B：社内からの連絡、追いかけ
+ *   緊急度 C：完了の候補（完了にしてよいかの確認だけ）
+ *   期限：依頼は受けた日（即日回答）、追いかけは追いかけの日、完了の候補は返信の日
+ * 先方待ち・社内待ちは一覧に入れず、上の帯にまとめる。
+ */
+
+var BOARD_SHOWN_STATES_ = ['未着手', '対応中', '追いかけ', '完了の候補'];
+var BOARD_WAITING_STATES_ = ['先方待ち', '社内待ち'];
+var URGENCY_ORDER_ = { S: 0, A: 1, B: 2, C: 3 };
+
+/**
+ * やること1件に、緊急度・期限・すること（動詞で始まる文）をつける。
+ * @param {Object} t データ_やることの1件 {threadId, route, state, owner, company, subject, since, followOn, reason, excerpt}
+ * @param {Object<string,string[]>} rules routeRulesFrom の結果（「緊急度S」の言葉を使う）
+ */
+function decorateTodo(t, rules) {
+  var day = String(t.since || '').slice(0, 10);
+  var fromInternal = /社内から連絡/.test(t.reason);
+  var hot = firstHit_(t.subject + ' ' + t.excerpt, rules['緊急度S']);
+  var urgency, todo, due;
+  if (t.state === '追いかけ') {
+    urgency = 'B'; todo = '返事がないので追いかける'; due = t.followOn || day;
+  } else if (t.state === '完了の候補') {
+    urgency = 'C'; todo = '完了にしてよいか確かめる'; due = day;
+  } else {
+    urgency = hot ? 'S' : (fromInternal ? 'B' : 'A');
+    todo = hot ? '「' + hot + '」の件に対応する' : (t.state === '対応中' ? '続きに対応する' : '返信する');
+    due = day;
+  }
+  return Object.assign({}, t, { urgency: urgency, todo: todo, due: due, hot: !!hot });
+}
+
+/**
+ * 対応一覧のまとまり（期限切れ／今日／明日以降）と、帯（先方待ち・社内待ち）を作る。
+ * @param {Array<Object>} todos データ_やることの行
+ * @param {string} today 'yyyy-MM-dd'
+ * @param {Object} rules
+ * @return {{groups:Array<{name:string, items:Array}>, waiting:Array, counts:Object}}
+ */
+function buildBoardList(todos, today, rules) {
+  var shown = todos.filter(function (t) { return BOARD_SHOWN_STATES_.indexOf(t.state) >= 0; })
+    .map(function (t) { return decorateTodo(t, rules); });
+  var byUrg = function (a, b) {
+    return URGENCY_ORDER_[a.urgency] - URGENCY_ORDER_[b.urgency] || String(a.due).localeCompare(String(b.due)) ||
+      String(a.since).localeCompare(String(b.since));
+  };
+  var over = shown.filter(function (t) { return t.due < today; }).sort(byUrg);
+  var now = shown.filter(function (t) { return t.due === today; }).sort(byUrg);
+  var later = shown.filter(function (t) { return t.due > today; }).sort(byUrg);
+  var waiting = todos.filter(function (t) { return BOARD_WAITING_STATES_.indexOf(t.state) >= 0; })
+    .sort(function (a, b) { return String(a.followOn || '9').localeCompare(String(b.followOn || '9')); });
+  return {
+    groups: [
+      { name: '期限切れ', overdue: true, items: over },
+      { name: '今日', overdue: false, items: now },
+      { name: '明日以降', overdue: false, items: later }
+    ],
+    waiting: waiting,
+    counts: { overdue: over.length, today: now.length, later: later.length, waiting: waiting.length }
+  };
+}
+
+/**
+ * 画面を開いた人が何をできるか（§24.2）。設定_メンバーの立場で決める。
+ * @param {string} role CS／セールス／管理者／見るだけ
+ * @param {string} route やることの行き先（CS／セールス／要確認）
+ */
+function canOperate(role, route) {
+  if (role === '管理者' || role === 'CS') return true;
+  if (role === 'セールス') return route === 'セールス';
+  return false;
+}
+
 // ===== Chat.js =====
 /**
  * 手順8：決定報告ルーム（Google Chat）の投稿を読み、CSボードの「データ_決定報告」に書き出す（§4.5・§18.3）。
@@ -3022,6 +3101,140 @@ function undoAutoChange(no, by) {
   });
 }
 
+// ===== WebApp.js =====
+/**
+ * 手順9：CSボードの画面（Webアプリ）。要件定義 §20・§24。
+ *
+ * - 公開範囲は map-on.co.jp の中だけ（appsscript.json の webapp.access = DOMAIN）。インターネットには公開しない。
+ * - 画面を開いた人が設定_メンバーにいなければ、何も表示しない。
+ * - Webアプリは cs-board@ の権限で動き、画面に出す項目だけを返す。シートそのものは見る人に共有しない。
+ * - 操作（完了にする・元に戻すなど）は、設定_メンバーの立場で分ける（canOperate）。
+ */
+
+/** 画面を開いた人。設定_メンバーにいなければ allowed = false。 */
+function currentViewer_() {
+  var email = '';
+  try { email = String(Session.getActiveUser().getEmail() || '').toLowerCase(); } catch (e) { /* 取れなければ見せない */ }
+  var m = email ? activeMembers_().filter(function (x) { return x.email === email; })[0] : null;
+  return { email: email, name: m ? m.name : '', role: m ? m.role : '', allowed: !!m };
+}
+
+function doGet() {
+  var me = currentViewer_();
+  if (!me.allowed) {
+    return HtmlService.createHtmlOutput(
+      '<meta charset="utf-8"><div style="font-family:sans-serif;padding:32px;color:#1B1C1E">' +
+      '<h1 style="font-size:18px">CSボードを見る権限がありません</h1>' +
+      '<p style="font-size:14px;color:#5B5E66">スカウト事業部のメンバーとして登録されたアカウントで開いてください。' +
+      '登録が必要なときは管理者に連絡してください。</p></div>').setTitle('CSボード');
+  }
+  return HtmlService.createHtmlOutput(WEB_INDEX_HTML_)
+    .setTitle('CSボード')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+/** 画面に出すデータ（google.script.run から呼ぶ）。 */
+function getBoardData() {
+  var me = currentViewer_();
+  if (!me.allowed) throw new Error('見る権限がありません');
+  var settings = getGeneralSettings();
+  var tz = boardTimeZone_(settings);
+  var now = new Date();
+  var today = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
+  var rules = routeRulesFrom(readTable_(SHEETS.ROUTE_RULES));
+
+  var T = function (k) { return headerIndex(TODO_HEADER, k); };
+  var todos = displayRows_(SHEETS.TODOS, TODO_HEADER.length).map(function (r) {
+    return { threadId: r[T('thread_id')], route: r[T('route')], state: r[T('state')], owner: r[T('owner')],
+             company: r[T('company')], subject: r[T('subject')], since: normalizeDateTime(r[T('since')]),
+             followOn: r[T('follow_on')], reason: r[T('reason')], lastDate: normalizeDateTime(r[T('last_date')]),
+             excerpt: r[T('excerpt')], manual: String(r[T('manual')]).toUpperCase() === 'TRUE' };
+  });
+  var board = buildBoardList(todos, today, rules);
+  board.groups.forEach(function (g) {
+    g.items.forEach(function (t) { t.canOperate = canOperate(me.role, t.route); });
+  });
+
+  // 要確認：振り分けで決められなかったスレッドと、決定報告と受注シートの食い違い・記入漏れの候補
+  var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
+  var since14 = Utilities.formatDate(new Date(now.getTime() - 14 * 86400000), tz, 'yyyy-MM-dd');
+  var reviews = displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length)
+    .filter(function (r) { return r[R('route')] === ROUTE.CHECK && normalizeDateTime(r[R('last_date')]) >= since14; })
+    .map(function (r) {
+      return { kind: 'メールの振り分け', company: r[R('company')], title: r[R('subject')], detail: r[R('reason')],
+               date: normalizeDateTime(r[R('last_date')]) };
+    });
+  var DM = function (k) { return headerIndex(DECISION_MATCH_HEADER, k); };
+  var since30 = Utilities.formatDate(new Date(now.getTime() - 30 * 86400000), tz, 'yyyy-MM-dd');
+  displayRows_(SHEETS.DECISION_MATCH, DECISION_MATCH_HEADER.length).forEach(function (r) {
+    var result = r[DM('result')], posted = normalizeDateTime(r[DM('posted')]);
+    if (posted < since30) return;
+    if (!/^食い違い|^記入漏れの候補|^決定報告に報告がない/.test(result)) return;
+    reviews.push({ kind: '決定報告と受注シート', company: r[DM('company')], title: result.replace(/（.*$/, ''),
+                   detail: r[DM('notes')] || result, date: posted });
+  });
+  reviews.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
+
+  // 最近自動で動いたもの（新しい順に20件）
+  var L = function (k) { return headerIndex(AUTO_LOG_HEADER, k); };
+  var autoLog = displayRows_(SHEETS.AUTO_LOG, AUTO_LOG_HEADER.length).map(function (r) {
+    return { no: r[L('no')], at: normalizeDateTime(r[L('at')]), company: r[L('company')], subject: r[L('subject')],
+             before: r[L('before')], after: r[L('after')], reason: r[L('reason')], undone: r[L('undone')] };
+  }).sort(function (a, b) { return String(b.at).localeCompare(String(a.at)) || Number(b.no) - Number(a.no); }).slice(0, 20);
+
+  var st = PropertiesService.getScriptProperties().getProperty('STATUS_mail');
+  return {
+    me: { name: me.name, role: me.role, email: me.email },
+    today: today,
+    board: board,
+    reviews: reviews,
+    autoLog: autoLog,
+    canUndo: me.role === '管理者' || me.role === 'CS',
+    lastMail: st ? JSON.parse(st).at : '',
+    generatedAt: Utilities.formatDate(now, tz, 'yyyy-MM-dd HH:mm:ss')
+  };
+}
+
+/**
+ * 画面から状態を変える（完了にする、など）。人の操作として入力_状態に残す。
+ * 画面を開いたあとにだれかが先に変えていたら、上書きせずに知らせる。
+ * @param {string} threadId
+ * @param {string} state 新しい状態（TODO_STATE のどれか）
+ * @param {string} expected 画面に出ていた状態
+ */
+function setTodoStateFromWeb(threadId, state, expected) {
+  var me = currentViewer_();
+  if (!me.allowed) throw new Error('見る権限がありません');
+  // 画面からはどの状態にもできる（「元に戻す」で前の状態に戻すため）
+  var allowed = Object.keys(TODO_STATE).map(function (k) { return TODO_STATE[k]; });
+  if (allowed.indexOf(state) < 0) throw new Error('この状態にはできません：' + state);
+  var T = function (k) { return headerIndex(TODO_HEADER, k); };
+  var row = displayRows_(SHEETS.TODOS, TODO_HEADER.length).filter(function (r) { return r[T('thread_id')] === threadId; })[0];
+  if (!row) return { ok: false, message: 'このやることは見つかりませんでした。画面を読み直してください' };
+  if (!canOperate(me.role, row[T('route')])) return { ok: false, message: 'このやることを変える権限がありません' };
+  if (expected && row[T('state')] !== expected) {
+    var who = latestManualStates_()[threadId];
+    return { ok: false, message: (who && who.by ? who.by + ' さん' : 'ほかの人か自動の更新') + 'が先に「' + row[T('state')] + '」にしています' };
+  }
+  var tz = boardTimeZone_();
+  var at = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
+  withLock_(function () {
+    appendDataRows_(SHEETS.MANUAL_STATES, MANUAL_HEADER, [[at, threadId, state, me.name || me.email, '画面から']]);
+  });
+  buildTodoTab();
+  return { ok: true, message: '「' + state + '」にしました', before: row[T('state')] };
+}
+
+/** 画面の「最近自動で動いたもの」から元に戻す。CS と管理者だけ。 */
+function undoFromWeb(no) {
+  var me = currentViewer_();
+  if (!me.allowed) throw new Error('見る権限がありません');
+  if (me.role !== '管理者' && me.role !== 'CS') return { ok: false, message: '元に戻す権限がありません' };
+  var msg = undoAutoChange(no, me.name || me.email);
+  buildTodoTab();
+  return { ok: true, message: msg };
+}
+
 // ===== Yomi.js =====
 /**
  * 手順4：ヨミ（トライアルのお客様）の段階を判定し、CSボードの「データ_ヨミ」に書き出す（§20.4）。
@@ -3361,3 +3574,6 @@ function importZohoDeals() {
     return msg;
   });
 }
+
+// ===== web/Index.html =====
+var WEB_INDEX_HTML_ = "<!doctype html>\n<html lang=\"ja\">\n<head>\n<meta charset=\"utf-8\">\n<base target=\"_top\">\n<style>\n:root{--bg:#F6F5F1;--card:#FFFFFF;--line:#E2E0DA;--text:#1B1C1E;--mut:#5B5E66;--cs:#2643C9;--sales:#B85A00;--hot:#9F1D12;\n  --strip:#FFF8E6;--stripLine:#D9B45A;--stripText:#6B4700;--ok:#1D6B2C}\n*{box-sizing:border-box}\nbody{margin:0;background:var(--bg);color:var(--text);font:12px/1.5 \"Hiragino Sans\",\"Noto Sans JP\",\"Yu Gothic UI\",sans-serif}\nheader{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:10px 20px;background:#1F2A44;color:#fff}\nheader .logo{font-weight:700;font-size:15px}\nheader nav{display:flex;gap:4px}\nheader nav a{color:#C9D2E8;text-decoration:none;padding:6px 10px;border-radius:7px;font-size:13px}\nheader nav a.on{background:rgba(255,255,255,.14);color:#fff}\nheader nav a.soon{opacity:.55;pointer-events:none}\nheader .me{margin-left:auto;font-size:12px;color:#C9D2E8}\nmain{display:flex;gap:12px;flex-wrap:wrap;padding:14px 20px 28px}\n.col{flex:999 1 640px;min-width:0;display:flex;flex-direction:column;gap:10px}\naside{flex:0 1 270px;min-width:230px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;align-self:flex-start}\nh1{margin:0;font-size:20px}\n.head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px}\n.mut{color:var(--mut)}\n.seg{margin-left:auto;display:flex;border:1px solid var(--line);border-radius:7px;overflow:hidden;background:#fff}\n.seg button{border:0;background:none;padding:5px 12px;font:inherit;cursor:pointer;color:var(--mut)}\n.seg button.on{background:var(--text);color:#fff}\n.strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:9px 14px;border-radius:10px;font-size:13px;\n  background:var(--strip);border:1px dashed var(--stripLine)}\n.strip b{color:var(--stripText)}\n.strip button{margin-left:auto;border:0;background:none;color:var(--cs);font:inherit;cursor:pointer}\n.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 10px}\n.panel .row{display:grid;grid-template-columns:170px 1fr 140px;gap:10px;padding:6px 0;border-top:1px solid #F0EEE9}\n.panel .row:first-child{border-top:0}\n.sec{font-weight:700;font-size:13px;padding:6px 2px 2px}\n.sec .n{color:var(--mut);font-weight:400;margin-left:6px}\n.sec.over{color:var(--hot)}\n.list{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}\n.it{display:grid;grid-template-columns:24px 30px minmax(220px,1fr) 170px 150px 70px;gap:8px;align-items:center;padding:7px 10px;border-top:1px solid #F0EEE9}\n.it:first-child{border-top:0}\n.it.over{background:#FFF5F3}\n.it .do{min-width:0}\n.it .do b{display:block;font-weight:600}\n.it .do .sub{display:block;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.it .hot b{color:var(--hot)}\n.u{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px;font-weight:700;font-size:11px;color:#fff}\n.u-S{background:var(--hot)}.u-A{background:#B26A00}.u-B{background:#2F63C4}.u-C{background:#8A8D93}\n.rl{display:inline-block;font-size:10px;padding:0 5px;border-radius:4px;margin-right:4px;color:#fff}\n.rl-cs{background:var(--cs)}.rl-sales{background:var(--sales)}.rl-check{background:#8A3D99}\n.due{text-align:right;font-variant-numeric:tabular-nums}\n.due.hot{color:var(--hot);font-weight:700}\n.empty{padding:14px;color:var(--mut)}\n.cell{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.alog{border-top:1px solid #F0EEE9;padding:7px 0}\n.alog:first-of-type{border-top:0}\n.alog .t{color:var(--mut);font-size:11px}\n.alog button{border:0;background:none;color:var(--cs);font:inherit;font-size:11px;cursor:pointer;float:right}\n.alog .to{font-weight:700}\n.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1B1C1E;color:#fff;padding:9px 14px;border-radius:9px;\n  display:none;gap:14px;align-items:center;font-size:13px;z-index:10}\n.toast button{border:0;background:none;color:#9DB4FF;font:inherit;cursor:pointer}\n.foot{font-size:11px;color:var(--mut)}\n@media (max-width:760px){.it{grid-template-columns:24px 30px 1fr 70px}.it .c3,.it .c4{display:none}.panel .row{grid-template-columns:1fr}}\n</style>\n</head>\n<body>\n<header>\n  <span class=\"logo\">CSボード</span>\n  <nav aria-label=\"メインメニュー\"><a class=\"on\" href=\"#\">対応一覧</a><a class=\"soon\" href=\"#\">ヨミ（準備中）</a><a class=\"soon\" href=\"#\">契約中（準備中）</a></nav>\n  <span class=\"me\" id=\"me\"></span>\n</header>\n<main>\n  <div class=\"col\">\n    <div class=\"head\">\n      <h1>今日のやること</h1>\n      <span class=\"mut\" id=\"today\"></span>\n      <span id=\"counts\"></span>\n      <div class=\"seg\" role=\"group\" aria-label=\"表示する範囲\">\n        <button data-f=\"me\">自分</button><button data-f=\"cs\">CS</button><button data-f=\"sales\">セールス</button><button data-f=\"all\" class=\"on\">すべて</button>\n      </div>\n    </div>\n    <div class=\"strip\" id=\"waitStrip\"><b id=\"waitTitle\"></b><span class=\"mut\">先方から返信が来たら、または返事がないまま期日が来たら、自動で下のリストに戻ります</span><button id=\"waitBtn\">一覧を開く</button></div>\n    <div class=\"panel\" id=\"waitPanel\" hidden></div>\n    <div class=\"strip\" id=\"revStrip\"><b id=\"revTitle\"></b><span class=\"mut\">システムが決めきれなかったものと、決定報告と受注シートのずれ</span><button id=\"revBtn\">中身を見る</button></div>\n    <div class=\"panel\" id=\"revPanel\" hidden></div>\n    <div id=\"groups\"></div>\n    <div class=\"foot\" id=\"foot\"></div>\n  </div>\n  <aside aria-label=\"最近自動で動いたもの\">\n    <div style=\"display:flex;align-items:baseline\"><b style=\"font-size:13px\">最近自動で動いたもの</b></div>\n    <div class=\"mut\" style=\"font-size:11px;margin-bottom:4px\">間違いに気づいたら「元に戻す」</div>\n    <div id=\"alog\"></div>\n  </aside>\n</main>\n<div class=\"toast\" id=\"toast\" role=\"status\"><span id=\"toastMsg\"></span><button id=\"toastUndo\" hidden>元に戻す</button></div>\n<script>\nvar DATA = null, FILTER = 'all', busy = false;\nfunction el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }\nfunction md(d) { return d ? Number(d.slice(5, 7)) + '/' + Number(d.slice(8, 10)) : ''; }\nfunction short(n) { return String(n || '').replace(/株式会社|有限会社|合同会社|医療法人(社団|財団)?|社会福祉法人|学校法人|一般社団法人|公益財団法人|[(（]株[)）]/g, '').trim(); }\nfunction toast(msg, undo) {\n  var t = document.getElementById('toast'); document.getElementById('toastMsg').textContent = msg;\n  var b = document.getElementById('toastUndo'); b.hidden = !undo; b.onclick = undo || null;\n  t.style.display = 'flex'; clearTimeout(toast._t); toast._t = setTimeout(function () { t.style.display = 'none'; }, 8000);\n}\nfunction roleOk(t) {\n  if (FILTER === 'all') return true;\n  if (FILTER === 'cs') return t.route === 'CS';\n  if (FILTER === 'sales') return t.route === 'セールス';\n  return t.owner && DATA && t.owner === DATA.me.name;\n}\nfunction render() {\n  var d = DATA; if (!d) return;\n  document.getElementById('me').textContent = d.me.name + '（' + d.me.role + '）';\n  var w = ['日', '月', '火', '水', '木', '金', '土'][new Date(d.today + 'T00:00:00').getDay()];\n  document.getElementById('today').textContent = Number(d.today.slice(5, 7)) + '月' + Number(d.today.slice(8, 10)) + '日（' + w + '）';\n  var c = d.board.counts, counts = document.getElementById('counts'); counts.textContent = '';\n  var b1 = el('b', null, String(c.overdue)); b1.style.color = '#9F1D12';\n  counts.append(b1, ' 期限切れ　', el('b', null, String(c.today)), ' 今日　', el('b', null, String(c.later)), ' 明日以降');\n\n  document.getElementById('waitTitle').textContent = '先方待ち・社内待ち ' + d.board.waiting.length + '件';\n  var wp = document.getElementById('waitPanel'); wp.textContent = '';\n  d.board.waiting.forEach(function (t) {\n    var r = el('div', 'row');\n    r.append(el('span', null, t.state + (t.followOn ? '（' + md(t.followOn) + ' まで）' : '')),\n      el('span', 'cell', short(t.company) + '　' + t.subject), el('span', 'mut cell', (t.owner || '担当未定')));\n    wp.append(r);\n  });\n  if (!d.board.waiting.length) wp.append(el('div', 'empty', '先方待ち・社内待ちはありません'));\n\n  document.getElementById('revTitle').textContent = '要確認 ' + d.reviews.length + '件';\n  var rp = document.getElementById('revPanel'); rp.textContent = '';\n  d.reviews.forEach(function (x) {\n    var r = el('div', 'row');\n    r.append(el('span', 'mut', x.kind), el('span', 'cell', short(x.company) + '　' + x.title + '：' + x.detail), el('span', 'mut', x.date.slice(5, 16)));\n    rp.append(r);\n  });\n  if (!d.reviews.length) rp.append(el('div', 'empty', '要確認はありません'));\n\n  var gs = document.getElementById('groups'); gs.textContent = '';\n  d.board.groups.forEach(function (g) {\n    var items = g.items.filter(roleOk);\n    var h = el('div', 'sec' + (g.overdue ? ' over' : ''), g.name + (g.name === '今日' ? '（' + md(d.today) + '）' : ''));\n    h.append(el('span', 'n', items.length + '件')); gs.append(h);\n    var list = el('div', 'list');\n    if (!items.length) list.append(el('div', 'empty', 'ありません'));\n    items.forEach(function (t) {\n      var row = el('div', 'it' + (g.overdue ? ' over' : ''));\n      var cb = el('input'); cb.type = 'checkbox'; cb.disabled = !t.canOperate || busy;\n      cb.setAttribute('aria-label', short(t.company) + '：' + t.todo + 'を完了にする');\n      cb.onchange = function () { setState(t, '完了'); };\n      var u = el('span', 'u u-' + t.urgency, t.urgency);\n      var dodiv = el('span', 'do' + (t.hot ? ' hot' : ''));\n      dodiv.append(el('b', null, t.todo), el('span', 'sub', t.subject + '　' + (t.excerpt || '').slice(0, 80)));\n      dodiv.title = t.reason;\n      var co = el('span', 'cell c3', short(t.company) || '（会社未特定）');\n      var who = el('span', 'cell c4');\n      var rl = t.route === 'CS' ? 'rl rl-cs' : t.route === 'セールス' ? 'rl rl-sales' : 'rl rl-check';\n      who.append(el('span', rl, t.route), document.createTextNode(t.owner || '未割当'));\n      var due = el('span', 'due' + (g.overdue ? ' hot' : ''), md(t.due));\n      row.append(cb, u, dodiv, co, who, due); list.append(row);\n    });\n    gs.append(list);\n  });\n\n  var al = document.getElementById('alog'); al.textContent = '';\n  d.autoLog.forEach(function (x) {\n    var a = el('div', 'alog');\n    var top = el('div', 't', x.at.slice(5, 16));\n    if (d.canUndo && !x.undone && x.before) { var ub = el('button', null, '元に戻す'); ub.onclick = function () { undo(x.no); }; top.append(ub); }\n    if (x.undone) top.append(el('span', null, '　（元に戻した）'));\n    var tx = el('div'); tx.append(el('b', null, short(x.company) || '（会社未特定）'), document.createTextNode('　' + x.before + ' → '),\n      el('span', 'to', x.after));\n    var why = el('div', 'mut', x.reason); why.style.fontSize = '11px';\n    a.append(top, tx, why); al.append(a);\n  });\n  if (!d.autoLog.length) al.append(el('div', 'empty', 'まだありません'));\n  document.getElementById('foot').textContent = 'メールの取り込み ' + (d.lastMail || '—') + '　／　画面の更新 ' + d.generatedAt.slice(11, 16) +\n    '（1分ごとに自動で更新）。チェックを入れると完了（元に戻せます）。';\n}\nfunction load() {\n  google.script.run.withSuccessHandler(function (d) { DATA = d; render(); })\n    .withFailureHandler(function (e) { toast('読み込めませんでした：' + e.message); }).getBoardData();\n}\nfunction setState(t, state) {\n  busy = true; render();\n  google.script.run.withSuccessHandler(function (r) {\n    busy = false;\n    if (!r.ok) { toast(r.message); load(); return; }\n    toast(short(t.company) + '：' + r.message, function () {\n      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(); }).setTodoStateFromWeb(t.threadId, r.before, state);\n    });\n    load();\n  }).withFailureHandler(function (e) { busy = false; toast('変えられませんでした：' + e.message); load(); })\n    .setTodoStateFromWeb(t.threadId, state, t.state);\n}\nfunction undo(no) {\n  google.script.run.withSuccessHandler(function (r) { toast(r.message); load(); })\n    .withFailureHandler(function (e) { toast('元に戻せませんでした：' + e.message); }).undoFromWeb(no);\n}\ndocument.querySelectorAll('.seg button').forEach(function (b) {\n  b.onclick = function () { FILTER = b.dataset.f; document.querySelectorAll('.seg button').forEach(function (x) { x.classList.toggle('on', x === b); }); render(); };\n});\ndocument.getElementById('waitBtn').onclick = function () { var p = document.getElementById('waitPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '一覧を開く' : '閉じる'; };\ndocument.getElementById('revBtn').onclick = function () { var p = document.getElementById('revPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '中身を見る' : '閉じる'; };\nload();\nsetInterval(function () { if (!busy && document.visibilityState === 'visible') load(); }, 60000);\n</script>\n</body>\n</html>\n";
