@@ -96,9 +96,16 @@ function buildOrdersCheckTab() {
       return { row: r[O('row')], date: normalizeDateCell(r[O('order_date')], tz), key: String(r[O('company_key')] || ''),
                company: r[O('company')], end: normalizeDateCell(r[O('end')], tz) };
     });
+    var contracts = {};
+    if (hasTab_(SHEETS.CONTRACTS)) {
+      var K = function (k) { return headerIndex(CONTRACT_HEADER, k); };
+      readTable_(SHEETS.CONTRACTS).forEach(function (r) {
+        contracts[String(r[K('company_key')])] = { billingIds: String(r[K('billing_ids')] || ''), billingEnd: normalizeDateCell(r[K('billing_end')], tz) };
+      });
+    }
     var holidays = String(settings['休業日（土日以外）'] || '').split(/[、,\s]+/)
       .map(function (d) { return normalizeDateCell(d, tz); }).filter(function (d) { return d; });
-    var res = checkOrdersReflection({ threads: threads, csMails: csMails, orders: orders }, {
+    var res = checkOrdersReflection({ threads: threads, csMails: csMails, orders: orders, contracts: contracts }, {
       cancelWords: rules['解約申請の件名'] || [], applyWords: rules['受注シートに載るはずの申込'] || [],
       applyDays: Number(settings['申込から受注シートに載るまでの営業日数'] || 2),
       today: Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'), holidays: holidays

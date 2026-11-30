@@ -38,7 +38,8 @@ function stopDatesInText(text) {
  * @param {Object} input {
  *   threads: データ_振り分けの行 {threadId, subject, route, company, lastDate, firstDate},
  *   csMails: CS が送ったメール {threadId, date, excerpt}（会社はスレッドの会社を使う）,
- *   orders: データ_受注の行 {row, date, key, company, end} }
+ *   orders: データ_受注の行 {row, date, key, company, end},
+ *   contracts: 会社の照合キー → データ_契約の {billingIds, billingEnd}（orders にない会社の請求の状態を出すため） }
  * @param {Object} ctx {cancelWords: 解約申請の件名の言葉, applyWords: 受注シートに載るはずの申込の件名の言葉,
  *   applyDays: 申込から受注シートに載るまでの営業日数, today, holidays}
  * @return {Array<Object>} {type, key, company, date, detail, threadId, orderRow}
@@ -68,8 +69,12 @@ function checkOrdersReflection(input, ctx) {
       var stop = stops.sort().pop();
       var rows = ordersByKey[key] || [];
       if (!rows.length) {
+        // orders を使い始める前からのお客様は、請求シートで管理されている。請求の状態も出す（請求の止め忘れを防ぐ）
+        var c = (input.contracts || {})[key];
+        var bill = !c || !c.billingIds ? '請求シートにもない'
+          : '請求シート ' + c.billingIds + (c.billingEnd ? ' の満了日 ' + c.billingEnd + (c.billingEnd > stop ? '（停止日より後）' : '') : ' に満了日の記載なし');
         out.push({ type: ORDERS_CHECK_TYPE.CANCEL, key: 'orders:cancel|' + key + '|' + stop, company: t.company, date: day,
-                   detail: '停止日 ' + stop + '。受注シートにこの会社が見つからない', threadId: t.threadId, orderRow: '' });
+                   detail: '停止日 ' + stop + '。受注シートにこの会社の行がない。' + bill, threadId: t.threadId, orderRow: '' });
         return;
       }
       var latest = rows.filter(function (o) { return o.end; }).sort(function (a, b) { return String(a.end).localeCompare(String(b.end)); }).pop();

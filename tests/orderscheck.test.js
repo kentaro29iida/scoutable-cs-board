@@ -34,3 +34,15 @@ test('申込：決まった営業日数たっても orders に行がなければ
   assert.strictEqual(g.checkOrdersReflection({ threads: [t], csMails: [], orders: [{ row: 3, key: '架空工業', date: '2026-12-01' }] }, ctx).length, 0);
   assert.strictEqual(g.checkOrdersReflection({ threads: [t], csMails: [], orders: [] }, Object.assign({}, ctx, { today: '2026-12-02' })).length, 0);
 });
+
+test('解約：受注シートにない会社は、請求シートの状態も出す', () => {
+  const threads = [
+    { threadId: 'app', subject: '【休止・解約申請】架空工業株式会社', company: '架空工業株式会社', firstDate: '2026-11-30 14:00' },
+    { threadId: 'r', subject: '解約', company: '架空工業株式会社', firstDate: '2026-11-30 15:00' },
+  ];
+  const csMails = [{ threadId: 'r', date: '2026-11-30 16:00', excerpt: 'サーバー停止日は2026年12月31日となります' }];
+  const one = (contracts) => J(g.checkOrdersReflection({ threads, csMails, orders: [], contracts }, ctx))[0].detail;
+  assert.match(one({ '架空工業': { billingIds: 'B-001', billingEnd: '2027-02-28' } }), /請求シート B-001 の満了日 2027-02-28（停止日より後）/);
+  assert.match(one({ '架空工業': { billingIds: 'B-001', billingEnd: '' } }), /請求シート B-001 に満了日の記載なし/);
+  assert.match(one({}), /請求シートにもない/);
+});

@@ -356,7 +356,7 @@ function canOperate(role, route) {
 function reviewTodo(kind, result) {
   if (kind === 'メールの振り分け') return 'CS かセールスか（対応不要か）を決める';
   result = String(result || '');
-  if (/^解約が受注シートに反映されていない/.test(result)) return '受注シートの稼働終了予定日（T列）を停止日に直す';
+  if (/^解約が受注シートに反映されていない/.test(result)) return '終了日を停止日に直す（受注シートの T列。受注シートにないお客様は請求シート）';
   if (/^申込が受注シートにない/.test(result)) return '受注シートに申込を書く（書かない申込なら解決）';
   if (/^記入漏れの候補/.test(result)) return '受注シートに書く（受注でなければ確認済みにする）';
   if (/^決定報告に報告がない/.test(result)) return '決定報告が要る受注か確かめる';
@@ -1491,9 +1491,16 @@ function buildOrdersCheckTab() {
       return { row: r[O('row')], date: normalizeDateCell(r[O('order_date')], tz), key: String(r[O('company_key')] || ''),
                company: r[O('company')], end: normalizeDateCell(r[O('end')], tz) };
     });
+    var contracts = {};
+    if (hasTab_(SHEETS.CONTRACTS)) {
+      var K = function (k) { return headerIndex(CONTRACT_HEADER, k); };
+      readTable_(SHEETS.CONTRACTS).forEach(function (r) {
+        contracts[String(r[K('company_key')])] = { billingIds: String(r[K('billing_ids')] || ''), billingEnd: normalizeDateCell(r[K('billing_end')], tz) };
+      });
+    }
     var holidays = String(settings['休業日（土日以外）'] || '').split(/[、,\s]+/)
       .map(function (d) { return normalizeDateCell(d, tz); }).filter(function (d) { return d; });
-    var res = checkOrdersReflection({ threads: threads, csMails: csMails, orders: orders }, {
+    var res = checkOrdersReflection({ threads: threads, csMails: csMails, orders: orders, contracts: contracts }, {
       cancelWords: rules['解約申請の件名'] || [], applyWords: rules['受注シートに載るはずの申込'] || [],
       applyDays: Number(settings['申込から受注シートに載るまでの営業日数'] || 2),
       today: Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'), holidays: holidays
@@ -2615,7 +2622,8 @@ function stopDatesInText(text) {
  * @param {Object} input {
  *   threads: データ_振り分けの行 {threadId, subject, route, company, lastDate, firstDate},
  *   csMails: CS が送ったメール {threadId, date, excerpt}（会社はスレッドの会社を使う）,
- *   orders: データ_受注の行 {row, date, key, company, end} }
+ *   orders: データ_受注の行 {row, date, key, company, end},
+ *   contracts: 会社の照合キー → データ_契約の {billingIds, billingEnd}（orders にない会社の請求の状態を出すため） }
  * @param {Object} ctx {cancelWords: 解約申請の件名の言葉, applyWords: 受注シートに載るはずの申込の件名の言葉,
  *   applyDays: 申込から受注シートに載るまでの営業日数, today, holidays}
  * @return {Array<Object>} {type, key, company, date, detail, threadId, orderRow}
@@ -2645,8 +2653,12 @@ function checkOrdersReflection(input, ctx) {
       var stop = stops.sort().pop();
       var rows = ordersByKey[key] || [];
       if (!rows.length) {
+        // orders を使い始める前からのお客様は、請求シートで管理されている。請求の状態も出す（請求の止め忘れを防ぐ）
+        var c = (input.contracts || {})[key];
+        var bill = !c || !c.billingIds ? '請求シートにもない'
+          : '請求シート ' + c.billingIds + (c.billingEnd ? ' の満了日 ' + c.billingEnd + (c.billingEnd > stop ? '（停止日より後）' : '') : ' に満了日の記載なし');
         out.push({ type: ORDERS_CHECK_TYPE.CANCEL, key: 'orders:cancel|' + key + '|' + stop, company: t.company, date: day,
-                   detail: '停止日 ' + stop + '。受注シートにこの会社が見つからない', threadId: t.threadId, orderRow: '' });
+                   detail: '停止日 ' + stop + '。受注シートにこの会社の行がない。' + bill, threadId: t.threadId, orderRow: '' });
         return;
       }
       var latest = rows.filter(function (o) { return o.end; }).sort(function (a, b) { return String(a.end).localeCompare(String(b.end)); }).pop();
