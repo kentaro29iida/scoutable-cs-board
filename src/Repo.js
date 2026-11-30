@@ -35,6 +35,7 @@ function replaceDataTab_(sheetName, header, rows) {
   sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
   if (rows.length) sh.getRange(2, 1, rows.length, header.length).setValues(safeRows_(rows));
   sh.setFrozenRows(1);
+  touchBoard_();
 }
 
 /**
@@ -68,4 +69,71 @@ function withLock_(fn, kind) {
   var lock = kind === 'mail' ? LockService.getDocumentLock() : LockService.getScriptLock();
   if (!lock.tryLock(30 * 1000)) throw new Error('ほかの処理が動いているため中止しました');
   try { return fn(); } finally { lock.releaseLock(); }
+}
+
+// ---- 軽く読むための道具（画面から使う） ----
+
+var BOARD_VERSION_KEY_ = 'BOARD_VERSION';
+
+/**
+ * CSボードのデータを書き換えたことを残す（更新の印）。画面は印が変わっていなければ読み直さない。
+ * データを書く関数（replaceTextTab_・appendDataRows_・replaceDataTab_ など）から呼ぶ。
+ */
+function touchBoard_() {
+  try { PropertiesService.getScriptProperties().setProperty(BOARD_VERSION_KEY_, String(Date.now())); } catch (e) { /* 印が残せなくても書き込みは続ける */ }
+}
+
+/** いまの更新の印。 */
+function boardVersion_() {
+  return PropertiesService.getScriptProperties().getProperty(BOARD_VERSION_KEY_) || '0';
+}
+
+/**
+ * タブのうち、指定した列が value と同じ行だけを、見えている文字のまま読む（タブ全体は読まない）。
+ * @param {string} sheetName
+ * @param {number} width 読む列の数
+ * @param {number} colIndex 探す列（0 始まり）
+ * @param {string} value
+ * @return {Array<{rowNo:number, values:Array<string>}>} 上から順
+ */
+function rowsWhere_(sheetName, width, colIndex, value) {
+  if (value === '' || value == null) return [];
+  var sh = board_().getSheetByName(sheetName);
+  if (!sh || sh.getLastRow() < 2) return [];
+  var cells = sh.getRange(2, colIndex + 1, sh.getLastRow() - 1, 1).createTextFinder(String(value))
+    .matchEntireCell(true).matchCase(true).findAll();
+  if (!cells.length) return [];
+  var nums = cells.map(function (c) { return c.getRow(); }).sort(function (a, b) { return a - b; });
+  var first = nums[0], last = nums[nums.length - 1];
+  // 近くに固まっていればまとめて1回で、離れていれば1行ずつ読む
+  if (last - first < 200) {
+    var block = sh.getRange(first, 1, last - first + 1, width).getDisplayValues();
+    return nums.map(function (n) { return { rowNo: n, values: block[n - first] }; });
+  }
+  return nums.map(function (n) { return { rowNo: n, values: sh.getRange(n, 1, 1, width).getDisplayValues()[0] }; });
+}
+
+/** タブの下から n 行だけを、見えている文字のまま読む（新しい記録が下に足されるタブ用）。 */
+function tailRows_(sheetName, width, n) {
+  var sh = board_().getSheetByName(sheetName);
+  if (!sh || sh.getLastRow() < 2) return [];
+  var count = Math.min(n, sh.getLastRow() - 1);
+  return sh.getRange(sh.getLastRow() - count + 1, 1, count, width).getDisplayValues().filter(function (r) { return r[0]; });
+}
+
+/**
+ * 画面から何度も読むもの（設定・メンバー・振り分けの言葉など）を、数分だけ覚えておく。
+ * 覚えておけない大きさのとき、または読めないときは、そのつど読む。
+ */
+function webCache_(key, seconds, fn) {
+  var cache = CacheService.getScriptCache();
+  var hit = null;
+  try { hit = cache.get(key); } catch (e) { /* 覚えたものが読めなければ読み直す */ }
+  if (hit) { try { return JSON.parse(hit); } catch (e) { /* 壊れていれば読み直す */ } }
+  var value = fn();
+  try {
+    var s = JSON.stringify(value);
+    if (s.length < 90000) cache.put(key, s, seconds);
+  } catch (e) { /* 覚えられなくても結果は返す */ }
+  return value;
 }

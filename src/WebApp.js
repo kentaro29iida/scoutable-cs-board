@@ -11,8 +11,33 @@
 function currentViewer_() {
   var email = '';
   try { email = String(Session.getActiveUser().getEmail() || '').toLowerCase(); } catch (e) { /* 取れなければ見せない */ }
-  var m = email ? activeMembers_().filter(function (x) { return x.email === email; })[0] : null;
+  var m = email ? webMembers_().filter(function (x) { return x.email === email; })[0] : null;
   return { email: email, name: m ? m.name : '', role: m ? m.role : '', allowed: !!m };
+}
+
+/** 設定_メンバー（5分だけ覚えておく。メンバーを変えたら、画面に効くまで最大5分）。 */
+function webMembers_() {
+  return webCache_('members', 300, activeMembers_);
+}
+
+/** 設定_全般（5分だけ覚えておく）。タイムゾーンもここで決まる。 */
+function webSettings_() {
+  var settings = webCache_('settings', 300, function () {
+    var raw = getGeneralSettings(), out = {};
+    // 日付の設定は文字にしてから覚える（覚えるときに日付型のままだと形が変わるため）
+    Object.keys(raw).forEach(function (k) {
+      var v = raw[k];
+      out[k] = (v instanceof Date) ? Utilities.formatDate(v, boardTimeZone_(raw), 'yyyy-MM-dd') : v;
+    });
+    return out;
+  });
+  BOARD_TZ_ = String(settings['タイムゾーン'] || '').trim() || BOARD_TZ_;
+  return settings;
+}
+
+/** 設定_振り分けの言葉（5分だけ覚えておく）。 */
+function webRouteRules_() {
+  return routeRulesFrom(webCache_('routeRules', 300, function () { return readTable_(SHEETS.ROUTE_RULES); }));
 }
 
 function doGet() {
@@ -29,34 +54,51 @@ function doGet() {
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
-/** 画面に出すデータ（google.script.run から呼ぶ）。 */
-function getBoardData() {
+/**
+ * 画面に出すデータ（google.script.run から1分ごとに呼ぶ）。
+ * 画面が持っている印（clientVersion）がいまの印と同じなら、データは読まずに最終読み込みの時刻だけ返す。
+ * 印が変わっていれば作り直し、同じ立場の人のあいだで10分だけ使い回す（印が変われば作り直す）。
+ * @param {string=} clientVersion 前回受け取った version
+ */
+function getBoardData(clientVersion) {
   var me = currentViewer_();
   if (!me.allowed) throw new Error('見る権限がありません');
-  var settings = getGeneralSettings();
+  var settings = webSettings_();
   var tz = boardTimeZone_(settings);
   var now = new Date();
   var today = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
-  var rules = routeRulesFrom(readTable_(SHEETS.ROUTE_RULES));
+  var version = boardVersion_() + '|' + today;
+  var head = { version: version, today: today, freshness: dataFreshness_(settings, now, tz),
+               generatedAt: Utilities.formatDate(now, tz, 'yyyy-MM-dd HH:mm:ss') };
+  if (clientVersion && clientVersion === version) return Object.assign({ same: true }, head);
+
+  var payload = webCache_('board|' + version + '|' + me.role, 600, function () { return boardPayload_(me.role, tz, now, today); });
+  return Object.assign(payload, head, { same: false, me: { name: me.name, role: me.role, email: me.email } });
+}
+
+/** 画面のデータの本体（立場ごとに同じなので使い回せる）。 */
+function boardPayload_(role, tz, now, today) {
+  var rules = webRouteRules_();
 
   var T = function (k) { return headerIndex(TODO_HEADER, k); };
   var todos = displayRows_(SHEETS.TODOS, TODO_HEADER.length).map(function (r) {
     return { threadId: r[T('thread_id')], route: r[T('route')], state: r[T('state')], owner: r[T('owner')],
              company: r[T('company')], subject: r[T('subject')], since: normalizeDateTime(r[T('since')]),
              followOn: r[T('follow_on')], reason: r[T('reason')], lastDate: normalizeDateTime(r[T('last_date')]),
-             excerpt: r[T('excerpt')], manual: String(r[T('manual')]).toUpperCase() === 'TRUE' };
+             excerpt: String(r[T('excerpt')]).slice(0, 120), manual: String(r[T('manual')]).toUpperCase() === 'TRUE' };
   });
   var board = buildBoardList(todos, today, rules);
   board.groups.forEach(function (g) {
-    g.items.forEach(function (t) { t.canOperate = canOperate(me.role, t.route); });
+    g.items.forEach(function (t) { t.canOperate = canOperate(role, t.route); });
   });
-  board.waiting.forEach(function (t) { t.canOperate = canOperate(me.role, t.route); });
+  board.waiting.forEach(function (t) { t.canOperate = canOperate(role, t.route); });
 
-  // 要確認：振り分けで決められなかったスレッドと、決定報告と受注シートの食い違い・記入漏れの候補
+  // 要確認：振り分けで決められなかったスレッド（要確認の行だけを探して読む）と、決定報告と受注シートのずれ
   var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
   var since14 = Utilities.formatDate(new Date(now.getTime() - 14 * 86400000), tz, 'yyyy-MM-dd');
-  var reviews = displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length)
-    .filter(function (r) { return r[R('route')] === ROUTE.CHECK && normalizeDateTime(r[R('last_date')]) >= since14; })
+  var reviews = rowsWhere_(SHEETS.ROUTES, ROUTE_HEADER.length, R('route'), ROUTE.CHECK)
+    .map(function (x) { return x.values; })
+    .filter(function (r) { return normalizeDateTime(r[R('last_date')]) >= since14; })
     .map(function (r) {
       return { kind: 'メールの振り分け', threadId: r[R('thread_id')], company: r[R('company')], title: r[R('subject')],
                detail: r[R('reason')], date: normalizeDateTime(r[R('last_date')]), todo: reviewTodo('メールの振り分け', '') };
@@ -80,28 +122,23 @@ function getBoardData() {
   });
   reviews.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
 
-  // 最近自動で動いたもの（1スレッド1件にまとめ、新しい順に20件）
+  // 最近自動で動いたもの（新しい記録300行から、1スレッド1件にまとめて新しい順に20件）
   var L = function (k) { return headerIndex(AUTO_LOG_HEADER, k); };
-  var autoLog = groupAutoLog(displayRows_(SHEETS.AUTO_LOG, AUTO_LOG_HEADER.length).map(function (r) {
+  var autoLog = groupAutoLog(tailRows_(SHEETS.AUTO_LOG, AUTO_LOG_HEADER.length, 300).map(function (r) {
     return { no: r[L('no')], at: normalizeDateTime(r[L('at')]), threadId: r[L('thread_id')], company: r[L('company')],
              subject: r[L('subject')], before: r[L('before')], after: r[L('after')], reason: r[L('reason')], undone: r[L('undone')] };
   }), 20);
 
-  var freshness = dataFreshness_(settings, now, tz);
   return {
-    me: { name: me.name, role: me.role, email: me.email },
-    today: today,
     board: board,
     reviews: reviews,
     autoLog: autoLog,
-    canUndo: me.role === '管理者' || me.role === 'CS',
-    canResolve: canResolveReview_(me.role),
+    canUndo: role === '管理者' || role === 'CS',
+    canResolve: canResolveReview_(role),
     reviewsHidden: hidden,
     // 担当を直すときの選択肢（名前と立場だけ）
-    members: activeMembers_().filter(function (m) { return ['CS', 'セールス', '管理者'].indexOf(m.role) >= 0 && m.name; })
-      .map(function (m) { return { name: m.name, role: m.role }; }),
-    freshness: freshness,
-    generatedAt: Utilities.formatDate(now, tz, 'yyyy-MM-dd HH:mm:ss')
+    members: webMembers_().filter(function (m) { return ['CS', 'セールス', '管理者'].indexOf(m.role) >= 0 && m.name; })
+      .map(function (m) { return { name: m.name, role: m.role }; })
   };
 }
 
@@ -119,8 +156,9 @@ function setTodoStateFromWeb(threadId, state, expected) {
   var allowed = Object.keys(TODO_STATE).map(function (k) { return TODO_STATE[k]; });
   if (allowed.indexOf(state) < 0) throw new Error('この状態にはできません：' + state);
   var T = function (k) { return headerIndex(TODO_HEADER, k); };
-  var row = displayRows_(SHEETS.TODOS, TODO_HEADER.length).filter(function (r) { return r[T('thread_id')] === threadId; })[0];
-  if (!row) return { ok: false, message: 'このやることは見つかりませんでした。画面を読み直してください' };
+  var hit = rowsWhere_(SHEETS.TODOS, TODO_HEADER.length, T('thread_id'), threadId)[0];
+  if (!hit) return { ok: false, message: 'このやることは見つかりませんでした。画面を読み直してください' };
+  var row = hit.values;
   if (!canOperate(me.role, row[T('route')])) return { ok: false, message: 'このやることを変える権限がありません' };
   if (expected && row[T('state')] !== expected) {
     var who = latestManualStates_()[threadId];
@@ -163,14 +201,15 @@ function getTodoDetail(threadId) {
   var me = currentViewer_();
   if (!me.allowed) throw new Error('見る権限がありません');
   var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
-  var r = displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length).filter(function (x) { return x[R('thread_id')] === threadId; })[0];
+  var r = (rowsWhere_(SHEETS.ROUTES, ROUTE_HEADER.length, R('thread_id'), threadId)[0] || {}).values;
   if (!r) return { ok: false, message: 'このスレッドは見つかりませんでした。画面を読み直してください' };
   var T = function (k) { return headerIndex(TODO_HEADER, k); };
-  var todo = displayRows_(SHEETS.TODOS, TODO_HEADER.length).filter(function (x) { return x[T('thread_id')] === threadId; })[0];
+  var todo = (rowsWhere_(SHEETS.TODOS, TODO_HEADER.length, T('thread_id'), threadId)[0] || {}).values;
 
   var M = function (k) { return headerIndex(MAIL_HEADER, k); };
-  var mails = displayRows_(SHEETS.MAILS, MAIL_HEADER.length)
-    .filter(function (x) { return x[M('thread_id')] === threadId && !x[M('excluded')]; })
+  var mails = rowsWhere_(SHEETS.MAILS, MAIL_HEADER.length, M('thread_id'), threadId)
+    .map(function (x) { return x.values; })
+    .filter(function (x) { return !x[M('excluded')]; })
     .map(function (x) {
       return { date: normalizeDateTime(x[M('date')]), fromName: x[M('from_name')], fromEmail: x[M('from_email')],
                fromKind: x[M('from_kind')], subject: x[M('subject')], excerpt: x[M('excerpt')],
@@ -181,8 +220,8 @@ function getTodoDetail(threadId) {
 
   // 会社を覚えさせられるドメイン：先方のドメインから、フリーメールと代理店を除いたもの
   var TH = function (k) { return headerIndex(THREAD_HEADER, k); };
-  var th = displayRows_(SHEETS.THREADS, THREAD_HEADER.length).filter(function (x) { return x[TH('thread_id')] === threadId; })[0];
-  var rules = routeRulesFrom(readTable_(SHEETS.ROUTE_RULES));
+  var th = (rowsWhere_(SHEETS.THREADS, THREAD_HEADER.length, TH('thread_id'), threadId)[0] || {}).values;
+  var rules = webRouteRules_();
   var agencyDomains = agencyByDomain_();
   var domains = String(th ? th[TH('external_domains')] : '').split(/[、,\s]+/).filter(function (d) {
     return d && !agencyDomains[d] && !addressIn_('x@' + d, rules['フリーメール'] || []);
@@ -190,11 +229,10 @@ function getTodoDetail(threadId) {
   var known = knownDomains_();
 
   var F = ROUTE_FIX_HEADER;
-  var history = (hasTab_(SHEETS.ROUTE_FIXES) ? displayRows_(SHEETS.ROUTE_FIXES, F.length) : [])
-    .filter(function (x) { return x[1] === threadId; })
-    .map(function (x) { return { at: normalizeDateTime(x[0]), field: x[2], value: x[3], by: x[4] }; });
-  displayRows_(SHEETS.MANUAL_STATES, MANUAL_HEADER.length).forEach(function (x) {
-    if (x[1] === threadId) history.push({ at: normalizeDateTime(x[0]), field: '状態', value: x[2], by: x[3] });
+  var history = rowsWhere_(SHEETS.ROUTE_FIXES, F.length, 1, threadId)
+    .map(function (h) { var x = h.values; return { at: normalizeDateTime(x[0]), field: x[2], value: x[3], by: x[4] }; });
+  rowsWhere_(SHEETS.MANUAL_STATES, MANUAL_HEADER.length, 1, threadId).forEach(function (h) {
+    var x = h.values; history.push({ at: normalizeDateTime(x[0]), field: '状態', value: x[2], by: x[3] });
   });
   history.sort(function (a, b) { return b.at.localeCompare(a.at); });
 
@@ -222,13 +260,16 @@ function getTodoDetail(threadId) {
 function getCompanyNames() {
   var me = currentViewer_();
   if (!me.allowed) throw new Error('見る権限がありません');
-  var seen = {}, out = [];
-  [].concat(columnValues_(SHEETS.CONTRACTS, CONTRACT_HEADER, 'company'), columnValues_(SHEETS.YOMI, YOMI_HEADER, 'company'),
-    columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company')).forEach(function (n) {
-    n = String(n).trim();
-    if (n && !seen[n]) { seen[n] = true; out.push(n); }
+  // 受注・契約の読み直しは1時間おきなので、10分だけ覚えておく
+  return webCache_('companies', 600, function () {
+    var seen = {}, out = [];
+    [].concat(columnValues_(SHEETS.CONTRACTS, CONTRACT_HEADER, 'company'), columnValues_(SHEETS.YOMI, YOMI_HEADER, 'company'),
+      columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company')).forEach(function (n) {
+      n = String(n).trim();
+      if (n && !seen[n]) { seen[n] = true; out.push(n); }
+    });
+    return out.sort();
   });
-  return out.sort();
 }
 
 /**
@@ -243,11 +284,9 @@ function fixRouteFromWeb(threadId, changes) {
   changes = changes || {};
   var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
   var sh = board_().getSheetByName(SHEETS.ROUTES);
-  var rows = displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length);
-  var idx = -1;
-  for (var i = 0; i < rows.length; i++) if (rows[i][R('thread_id')] === threadId) { idx = i; break; }
-  if (idx < 0) return { ok: false, message: 'このスレッドは見つかりませんでした。画面を読み直してください' };
-  var cur = rows[idx];
+  var hit = rowsWhere_(SHEETS.ROUTES, ROUTE_HEADER.length, R('thread_id'), threadId)[0];
+  if (!hit) return { ok: false, message: 'このスレッドは見つかりませんでした。画面を読み直してください' };
+  var cur = hit.values;
   if (!canFixRoute(me.role, cur[R('route')])) return { ok: false, message: 'この行を直す権限がありません' };
 
   var routes = Object.keys(ROUTE).map(function (k) { return ROUTE[k]; });
@@ -275,7 +314,7 @@ function fixRouteFromWeb(threadId, changes) {
   if (learn) {
     if (!(trim(changes.company) || cur[R('company')])) return { ok: false, message: '覚えさせる会社名を入れてください' };
     var TH = function (k) { return headerIndex(THREAD_HEADER, k); };
-    var th = displayRows_(SHEETS.THREADS, THREAD_HEADER.length).filter(function (x) { return x[TH('thread_id')] === threadId; })[0];
+    var th = (rowsWhere_(SHEETS.THREADS, THREAD_HEADER.length, TH('thread_id'), threadId)[0] || {}).values;
     var doms = String(th ? th[TH('external_domains')] : '').split(/[、,\s]+/);
     if (doms.indexOf(learn) < 0) throw new Error('このスレッドのドメインではありません：' + learn);
   }
@@ -292,16 +331,20 @@ function fixRouteFromWeb(threadId, changes) {
     // 同じドメインのほかのスレッドも変わるので、振り分けを作り直す
     buildRouteTab();
   } else {
-    // この1行だけに直しを当てる（自動の理由はそのまま）
+    // この1行だけに直しを当てる（自動の理由はそのまま）。読んだあとに振り分けが作り直されていることもあるので、探し直す
     withLock_(function () {
+      var now = rowsWhere_(SHEETS.ROUTES, ROUTE_HEADER.length, R('thread_id'), threadId)[0];
+      if (!now) return;
+      var v = now.values;
       var x = {
-        threadId: cur[R('thread_id')], lastDate: cur[R('last_date')], subject: cur[R('subject')], route: cur[R('route')],
-        reason: cur[R('reason')], company: cur[R('company')], companyBy: cur[R('company_by')], agency: cur[R('agency')],
-        owner: cur[R('owner')], lastKind: cur[R('last_kind')], externalWrote: cur[R('external_wrote')],
-        excerpt: cur[R('excerpt')], groups: cur[R('groups')]
+        threadId: v[R('thread_id')], lastDate: v[R('last_date')], subject: v[R('subject')], route: v[R('route')],
+        reason: v[R('reason')], company: v[R('company')], companyBy: v[R('company_by')], agency: v[R('agency')],
+        owner: v[R('owner')], lastKind: v[R('last_kind')], externalWrote: v[R('external_wrote')],
+        excerpt: v[R('excerpt')], groups: v[R('groups')]
       };
       var fixed = applyRouteFix(x, routeFixes_()[threadId]);
-      sh.getRange(idx + 2, 1, 1, ROUTE_HEADER.length).setNumberFormat('@').setValues(safeRows_([routeRow_(fixed)]));
+      sh.getRange(now.rowNo, 1, 1, ROUTE_HEADER.length).setNumberFormat('@').setValues(safeRows_([routeRow_(fixed)]));
+      touchBoard_();
     });
   }
   buildTodoTab();
@@ -372,15 +415,19 @@ function chatLink_(messageName, threadName) {
 function getDecisionDetail(key) {
   var me = currentViewer_();
   if (!me.allowed) throw new Error('見る権限がありません');
-  var settings = getGeneralSettings();
-  var x = displayRows_(SHEETS.DECISION_MATCH, DECISION_MATCH_HEADER.length).map(decisionMatchRow_)
-    .filter(function (y) { return y.key === key; })[0];
+  var settings = webSettings_();
+  // キーの先頭はメッセージID、2つ目は受注シートの行。どちらかの列で探して、その行だけ読む
+  var parts = String(key || '').split('|');
+  var DMI = function (k) { return headerIndex(DECISION_MATCH_HEADER, k); };
+  var cands = parts[0] ? rowsWhere_(SHEETS.DECISION_MATCH, DECISION_MATCH_HEADER.length, DMI('message_id'), parts[0])
+    : rowsWhere_(SHEETS.DECISION_MATCH, DECISION_MATCH_HEADER.length, DMI('order_row'), parts[1]);
+  var x = cands.map(function (h) { return decisionMatchRow_(h.values); }).filter(function (y) { return y.key === key; })[0];
   if (!x) return { ok: false, message: 'この件はもうありません（照合し直して、ずれがなくなった可能性があります）。画面を読み直してください' };
 
   var post = null;
   if (x.messageId) {
     var C = function (k) { return headerIndex(CHAT_HEADER, k); };
-    var p = displayRows_(SHEETS.DECISIONS, CHAT_HEADER.length).filter(function (r) { return r[C('message_id')] === x.messageId; })[0];
+    var p = (rowsWhere_(SHEETS.DECISIONS, CHAT_HEADER.length, C('message_id'), x.messageId)[0] || {}).values;
     if (p) post = { posted: normalizeDateTime(p[C('created')]), sender: p[C('sender')], text: p[C('text')],
                     link: chatLink_(p[C('message_id')], p[C('thread_id')]) };
   }
@@ -388,7 +435,7 @@ function getDecisionDetail(key) {
   if (x.orderRow && hasTab_(SHEETS.ORDERS)) {
     var O = function (k) { return headerIndex(ORDER_HEADER, k); };
     var tz = boardTimeZone_(settings);
-    var o = readTable_(SHEETS.ORDERS).filter(function (r) { return String(r[O('row')]) === String(x.orderRow); })[0];
+    var o = (rowsWhere_(SHEETS.ORDERS, ORDER_HEADER.length, O('row'), x.orderRow)[0] || {}).values;
     if (o) {
       var d = function (k) { return normalizeDateCell(o[O(k)], tz) || String(o[O(k)] || ''); };
       order = { row: x.orderRow, date: d('order_date'), kind: o[O('kind')], company: o[O('company')], operator: o[O('operator')],
@@ -396,9 +443,8 @@ function getDecisionDetail(key) {
                 raw: o[O('raw_name')], flags: o[O('flags')], notes: o[O('notes')] };
     }
   }
-  var history = (hasTab_(SHEETS.REVIEW_DONE) ? displayRows_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER.length) : [])
-    .filter(function (r) { return r[2] === key; })
-    .map(function (r) { return { at: r[0], action: r[3], by: r[4] }; }).reverse();
+  var history = rowsWhere_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER.length, 2, key)
+    .map(function (h) { var r = h.values; return { at: r[0], action: r[3], by: r[4] }; }).reverse();
   x.todo = reviewTodo('決定報告と受注シート', x.result);
   return {
     ok: true, item: x, post: post, order: order, history: history,

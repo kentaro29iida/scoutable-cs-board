@@ -153,7 +153,7 @@ h1{margin:0;font-size:20px}
 <datalist id="companyList"></datalist>
 <div class="toast" id="toast" role="status"><span id="toastMsg"></span><button id="toastUndo" hidden>元に戻す</button></div>
 <script>
-var DATA = null, FILTER = 'all', busy = false, OPEN = null, DETAIL = null, COMPANIES = null, OPEN_REV = null;
+var DATA = null, VERSION = '', FILTER = 'all', busy = false, OPEN = null, DETAIL = null, COMPANIES = null, OPEN_REV = null;
 function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 function md(d) { return d ? Number(d.slice(5, 7)) + '/' + Number(d.slice(8, 10)) : ''; }
 function short(n) { return String(n || '').replace(/株式会社|有限会社|合同会社|医療法人(社団|財団)?|社会福祉法人|学校法人|一般社団法人|公益財団法人|[(（]株[)）]/g, '').trim(); }
@@ -296,7 +296,7 @@ function openReview(key) {
   var x = el('button', 'x', '閉じる ×'); x.onclick = closeDetail; dr.append(x, el('div', 'empty', '読み込み中…'));
   google.script.run.withSuccessHandler(function (d) {
     if (OPEN_REV !== key) return;
-    if (!d.ok) { toast(d.message); closeDetail(); load(); return; }
+    if (!d.ok) { toast(d.message); closeDetail(); load(true); return; }
     renderReview(d);
   }).withFailureHandler(function (e) { toast('読み込めませんでした：' + e.message); closeDetail(); }).getDecisionDetail(key);
 }
@@ -341,7 +341,7 @@ function renderReview(d) {
     var re = el('button', 'btn pri full', '照合し直す（受注シートを直したあと）'); re.style.justifySelf = 'start';
     re.onclick = function () {
       re.disabled = true; re.textContent = '受注シートを読み直しています…（数十秒かかることがあります）'; busy = true;
-      google.script.run.withSuccessHandler(function (r) { busy = false; toast(r.message); load(); openReview(it.key); })
+      google.script.run.withSuccessHandler(function (r) { busy = false; toast(r.message); load(true); openReview(it.key); })
         .withFailureHandler(function (e) { busy = false; toast('照合し直せませんでした：' + e.message); openReview(it.key); }).rematchFromWeb();
     };
     var note = el('input', 'note-in full'); note.type = 'text'; note.placeholder = 'メモ（任意）：例　受注シートが正しい／報告不要の受注';
@@ -350,9 +350,9 @@ function renderReview(d) {
       ok.disabled = true;
       google.script.run.withSuccessHandler(function (r) {
         toast(short(it.company) + '：' + r.message, function () {
-          google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(); }).resolveReviewFromWeb(it.key, '戻す', '');
+          google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(true); }).resolveReviewFromWeb(it.key, '戻す', '');
         });
-        closeDetail(); load();
+        closeDetail(); load(true);
       }).withFailureHandler(function (e) { ok.disabled = false; toast('できませんでした：' + e.message); }).resolveReviewFromWeb(it.key, '確認済み', note.value);
     };
     box.append(re, el('div', 'hist full', '受注シートを直したら押してください。ずれがなくなれば、この件は要確認から消えます。'), note, ok,
@@ -482,33 +482,39 @@ function saveFix(btn) {
   google.script.run.withSuccessHandler(function (r) {
     busy = false;
     var undo = (r.ok && ch.route) ? function () {
-      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(); if (OPEN === id) openDetail(id); })
+      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(true); if (OPEN === id) openDetail(id); })
         .fixRouteFromWeb(id, { route: prevRoute });
     } : null;
     toast((d.company ? short(d.company) + '：' : '') + r.message, undo);
-    load(); if (OPEN === id) openDetail(id);
+    load(true); if (OPEN === id) openDetail(id);
   }).withFailureHandler(function (e) { busy = false; toast('直せませんでした：' + e.message); if (OPEN === id) openDetail(id); })
     .fixRouteFromWeb(id, ch);
 }
-function load() {
-  google.script.run.withSuccessHandler(function (d) { DATA = d; render(); })
-    .withFailureHandler(function (e) { toast('読み込めませんでした：' + e.message); }).getBoardData();
+// 1分ごとの読み直しでは、前回の印を送る。データが変わっていなければ、最終読み込みの時刻だけが返る。
+// 自分で操作したあとは force で読み直す。
+function load(force) {
+  google.script.run.withSuccessHandler(function (d) {
+    if (d.same && DATA) { DATA.freshness = d.freshness; DATA.generatedAt = d.generatedAt; }
+    else DATA = d;
+    VERSION = d.version || '';
+    render();
+  }).withFailureHandler(function (e) { toast('読み込めませんでした：' + e.message); }).getBoardData(force ? '' : VERSION);
 }
 function setState(t, state) {
   busy = true; render();
   google.script.run.withSuccessHandler(function (r) {
     busy = false;
-    if (!r.ok) { toast(r.message); load(); return; }
+    if (!r.ok) { toast(r.message); load(true); return; }
     toast((short(t.company) || '（会社未特定）') + '：' + r.message, function () {
-      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(); if (OPEN === t.threadId) openDetail(t.threadId); })
+      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(true); if (OPEN === t.threadId) openDetail(t.threadId); })
         .setTodoStateFromWeb(t.threadId, r.before, state);
     });
-    load(); if (OPEN === t.threadId) openDetail(t.threadId);
-  }).withFailureHandler(function (e) { busy = false; toast('変えられませんでした：' + e.message); load(); })
+    load(true); if (OPEN === t.threadId) openDetail(t.threadId);
+  }).withFailureHandler(function (e) { busy = false; toast('変えられませんでした：' + e.message); load(true); })
     .setTodoStateFromWeb(t.threadId, state, t.state);
 }
 function undo(no) {
-  google.script.run.withSuccessHandler(function (r) { toast(r.message); load(); })
+  google.script.run.withSuccessHandler(function (r) { toast(r.message); load(true); })
     .withFailureHandler(function (e) { toast('元に戻せませんでした：' + e.message); }).undoFromWeb(no);
 }
 document.querySelectorAll('.seg button').forEach(function (b) {
@@ -517,8 +523,10 @@ document.querySelectorAll('.seg button').forEach(function (b) {
 document.getElementById('waitBtn').onclick = function () { var p = document.getElementById('waitPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '一覧を開く' : '閉じる'; };
 document.getElementById('revBtn').onclick = function () { var p = document.getElementById('revPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '中身を見る' : '閉じる'; };
 document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && (OPEN || OPEN_REV)) closeDetail(); });
-load();
-setInterval(function () { if (!busy && document.visibilityState === 'visible') load(); }, 60000);
+load(true);
+setInterval(function () { if (!busy && document.visibilityState === 'visible') load(false); }, 60000);
+// 別のタブから戻ってきたときは、すぐ確かめる
+document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && !busy) load(false); });
 </script>
 </body>
 </html>

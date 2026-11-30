@@ -121,6 +121,7 @@ function undoAutoChange(no, by) {
     who = who || '不明';
     appendDataRows_(SHEETS.MANUAL_STATES, MANUAL_HEADER, [[at, row[L('thread_id')], before, who, '自動の記録 ' + no + ' を元に戻す']]);
     sh.getRange(idx + 2, L('undone') + 1).setNumberFormat('@').setValue(at + ' ' + who);
+    touchBoard_();
     return '番号 ' + no + '（' + row[L('company')] + '）を「' + row[L('after')] + '」から「' + before + '」に戻しました';
   });
 }

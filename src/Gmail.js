@@ -146,6 +146,7 @@ function replaceTextTab_(sheetName, header, rows) {
   sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
   if (rows.length) sh.getRange(2, 1, rows.length, header.length).setNumberFormat('@').setValues(safeRows_(rows));
   sh.setFrozenRows(1);
+  touchBoard_();
 }
 
 /** CSボードのタブの末尾に行を足す（タブがなければ見出しつきで作る）。 */
@@ -161,6 +162,7 @@ function appendDataRows_(sheetName, header, rows) {
   // 日時が勝手に日付型にならないよう、書式を文字にしてから書く
   var range = sh.getRange(sh.getLastRow() + 1, 1, rows.length, header.length);
   range.setNumberFormat('@').setValues(safeRows_(rows));
+  touchBoard_();
 }
 
 /**
