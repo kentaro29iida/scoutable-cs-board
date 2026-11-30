@@ -45,6 +45,17 @@ function boardTimeZone_(settings) {
   return tz || BOARD_TZ_ || Session.getScriptTimeZone();
 }
 
+/**
+ * 日付の設定値を 'yyyy-MM-dd' で返す。シートで日付型になっていても、文字で書かれていても読む。読めなければ止める。
+ */
+function requireDateSetting_(settings, key, tz) {
+  var v = settings[key];
+  if (v === '' || v == null) throw new Error('設定_全般の「' + key + '」が空です');
+  var d = normalizeDateCell(v, tz);
+  if (!d) throw new Error('設定_全般の「' + key + '」を日付として読めません（' + v + '）。2026-11-01 のように書いてください');
+  return d;
+}
+
 /** 設定_全般の「、」区切りの値を配列にする。空なら止める。 */
 function requireList_(settings, key) {
   var list = requireSetting_(settings, key).split(/[、,]/).map(function (x) { return x.trim(); }).filter(function (x) { return x; });

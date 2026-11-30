@@ -289,7 +289,7 @@ function importDecisionChat() {
     var tz = boardTimeZone_(settings);
     var spaceId = requireSetting_(settings, '決定報告ChatのスペースID');
     var space = /^spaces\//.test(spaceId) ? spaceId : 'spaces/' + spaceId;
-    var startDay = normalizeDateCell(requireSetting_(settings, '決定報告の読み取り開始日'), tz);
+    var startDay = requireDateSetting_(settings, '決定報告の読み取り開始日', tz);
     var since = Utilities.formatDate(Utilities.parseDate(startDay, tz, 'yyyy-MM-dd'), 'UTC', "yyyy-MM-dd'T'HH:mm:ss'Z'");
 
     var rows = [], token = null;
@@ -356,6 +356,17 @@ var BOARD_TZ_ = '';
 function boardTimeZone_(settings) {
   var tz = settings ? String(settings['タイムゾーン'] || '').trim() : BOARD_TZ_;
   return tz || BOARD_TZ_ || Session.getScriptTimeZone();
+}
+
+/**
+ * 日付の設定値を 'yyyy-MM-dd' で返す。シートで日付型になっていても、文字で書かれていても読む。読めなければ止める。
+ */
+function requireDateSetting_(settings, key, tz) {
+  var v = settings[key];
+  if (v === '' || v == null) throw new Error('設定_全般の「' + key + '」が空です');
+  var d = normalizeDateCell(v, tz);
+  if (!d) throw new Error('設定_全般の「' + key + '」を日付として読めません（' + v + '）。2026-11-01 のように書いてください');
+  return d;
 }
 
 /** 設定_全般の「、」区切りの値を配列にする。空なら止める。 */
@@ -759,7 +770,7 @@ function importMail() {
     var props = PropertiesService.getScriptProperties();
     var cursor = Number(props.getProperty(MAIL_CURSOR_KEY_) || 0);
     if (!cursor) {
-      var startDay = normalizeDateCell(requireSetting_(settings, 'メールの取り込み開始日'), tz);
+      var startDay = requireDateSetting_(settings, 'メールの取り込み開始日', tz);
       cursor = Utilities.parseDate(startDay, tz, 'yyyy-MM-dd').getTime();
     }
     // 前の回でスレッドの更新に失敗していたら、データ_メールの全件から作り直す

@@ -177,7 +177,7 @@ function importMail() {
     var props = PropertiesService.getScriptProperties();
     var cursor = Number(props.getProperty(MAIL_CURSOR_KEY_) || 0);
     if (!cursor) {
-      var startDay = normalizeDateCell(requireSetting_(settings, 'メールの取り込み開始日'), tz);
+      var startDay = requireDateSetting_(settings, 'メールの取り込み開始日', tz);
       cursor = Utilities.parseDate(startDay, tz, 'yyyy-MM-dd').getTime();
     }
     // 前の回でスレッドの更新に失敗していたら、データ_メールの全件から作り直す

@@ -39,7 +39,7 @@ function importDecisionChat() {
     var tz = boardTimeZone_(settings);
     var spaceId = requireSetting_(settings, '決定報告ChatのスペースID');
     var space = /^spaces\//.test(spaceId) ? spaceId : 'spaces/' + spaceId;
-    var startDay = normalizeDateCell(requireSetting_(settings, '決定報告の読み取り開始日'), tz);
+    var startDay = requireDateSetting_(settings, '決定報告の読み取り開始日', tz);
     var since = Utilities.formatDate(Utilities.parseDate(startDay, tz, 'yyyy-MM-dd'), 'UTC', "yyyy-MM-dd'T'HH:mm:ss'Z'");
 
     var rows = [], token = null;
