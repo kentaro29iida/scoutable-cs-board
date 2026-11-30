@@ -127,6 +127,18 @@ function boardPayload_(role, tz, now, today) {
     x.todo = reviewTodo(x.kind, result);
     reviews.push(x);
   });
+  // 受注シート（orders）への反映漏れ（解約・申込）
+  if (hasTab_(SHEETS.ORDERS_CHECK)) {
+    var OC = function (k) { return headerIndex(ORDERS_CHECK_HEADER, k); };
+    displayRows_(SHEETS.ORDERS_CHECK, ORDERS_CHECK_HEADER.length).forEach(function (r) {
+      var key = r[OC('key')];
+      if (resolved[key]) { hidden++; return; }
+      reviews.push({ kind: '受注シートへの反映', key: key, threadId: r[OC('thread_id')], company: r[OC('company')],
+                     title: r[OC('type')], detail: r[OC('detail')], date: r[OC('date')], orderRow: r[OC('order_row')],
+                     todo: reviewTodo('受注シートへの反映', r[OC('type')]) });
+    });
+  }
+
   // 種別ごとに並べ、CS の担当を振る（担当の終了日を過ぎた人は除く）
   var csNames = availableCs_(today);
   var companyOwner = {}, coAt = {};
@@ -501,7 +513,7 @@ function resolveReviewFromWeb(key, action, note) {
   var at = Utilities.formatDate(new Date(), boardTimeZone_(), 'yyyy-MM-dd HH:mm:ss');
   withLock_(function () {
     appendDataRows_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER,
-      [[at, /^thread:/.test(key) ? 'メールの振り分け' : '決定報告と受注シート', key, action, me.name || me.email,
+      [[at, /^thread:/.test(key) ? 'メールの振り分け' : /^orders:/.test(key) ? '受注シートへの反映' : '決定報告と受注シート', key, action, me.name || me.email,
         String(note || '').slice(0, 200)]]);
   });
   return { ok: true, message: action === '確認済み' ? '解決にしました（要確認から外れます）' :

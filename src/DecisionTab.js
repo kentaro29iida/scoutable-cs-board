@@ -66,3 +66,50 @@ function buildDecisionMatchTab() {
     return msg;
   });
 }
+
+// ---- 受注シート（orders）への反映漏れ ----
+
+var ORDERS_CHECK_HEADER = [
+  '種類 (type)', '会社 (company)', '日付 (date)', '中身 (detail)', 'スレッドID (thread_id)', '受注シートの行 (order_row)', 'キー (key)'
+];
+
+/** 休止・解約申請と申込のメールが、受注シート（orders）に反映されたかを確かめ、「データ_受注シートへの反映」に書く。 */
+function buildOrdersCheckTab() {
+  return withLock_(function () {
+    var settings = getGeneralSettings();
+    var tz = boardTimeZone_(settings);
+    var rules = routeRulesFrom(readTable_(SHEETS.ROUTE_RULES));
+    var TH = function (k) { return headerIndex(THREAD_HEADER, k); };
+    var firstDate = {};
+    displayRows_(SHEETS.THREADS, THREAD_HEADER.length).forEach(function (r) { firstDate[r[TH('thread_id')]] = normalizeDateTime(r[TH('first_date')]); });
+    var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
+    var threads = displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length).map(function (r) {
+      return { threadId: r[R('thread_id')], subject: r[R('subject')], route: r[R('route')], company: r[R('company')],
+               lastDate: normalizeDateTime(r[R('last_date')]), firstDate: firstDate[r[R('thread_id')]] || '' };
+    });
+    var M = function (k) { return headerIndex(MAIL_HEADER, k); };
+    var csMails = displayRows_(SHEETS.MAILS, MAIL_HEADER.length).filter(function (r) {
+      return !r[M('excluded')] && r[M('from_kind')] === SENDER_KIND.CS;
+    }).map(function (r) { return { threadId: r[M('thread_id')], date: normalizeDateTime(r[M('date')]), excerpt: r[M('excerpt')] }; });
+    var O = function (k) { return headerIndex(ORDER_HEADER, k); };
+    var orders = (hasTab_(SHEETS.ORDERS) ? readTable_(SHEETS.ORDERS) : []).map(function (r) {
+      return { row: r[O('row')], date: normalizeDateCell(r[O('order_date')], tz), key: String(r[O('company_key')] || ''),
+               company: r[O('company')], end: normalizeDateCell(r[O('end')], tz) };
+    });
+    var holidays = String(settings['休業日（土日以外）'] || '').split(/[、,\s]+/)
+      .map(function (d) { return normalizeDateCell(d, tz); }).filter(function (d) { return d; });
+    var res = checkOrdersReflection({ threads: threads, csMails: csMails, orders: orders }, {
+      cancelWords: rules['解約申請の件名'] || [], applyWords: rules['受注シートに載るはずの申込'] || [],
+      applyDays: Number(settings['申込から受注シートに載るまでの営業日数'] || 2),
+      today: Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'), holidays: holidays
+    });
+    replaceTextTab_(SHEETS.ORDERS_CHECK, ORDERS_CHECK_HEADER, res.map(function (x) {
+      return [x.type, x.company, x.date, x.detail, x.threadId, x.orderRow, x.key];
+    }));
+    var count = {};
+    res.forEach(function (x) { count[x.type] = (count[x.type] || 0) + 1; });
+    var msg = '受注シートへの反映：' + (res.length ? Object.keys(count).map(function (k) { return k + ' ' + count[k] + '件'; }).join('、') : '漏れなし');
+    log_('受注シートへの反映', res.length ? '確認' : 'OK', res.length, msg);
+    return msg;
+  });
+}

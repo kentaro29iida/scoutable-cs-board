@@ -17,6 +17,7 @@ function runAll() {
     runStep_('やることの更新', buildTodoTab),
     runStep_('決定報告の読み取り', importDecisionChat),
     runStep_('決定報告の照合', buildDecisionMatchTab),
+    runStep_('受注シートへの反映', buildOrdersCheckTab),
     runStep_('チャットの読み取り', importChatRequests),
     runStep_('やることの更新（チャットの依頼を含む）', buildTodoTab)
   ].map(function (r) { console.log(r.message); return r.message; });
@@ -161,5 +162,6 @@ function menuImportChatRequests() {
 function menuImportDecisionChat() {
   var a = runStep_('決定報告の読み取り', importDecisionChat);
   var b = a.ok ? runStep_('決定報告の照合', buildDecisionMatchTab) : null;
-  SpreadsheetApp.getUi().alert(a.message + (b ? '\n' + b.message : ''));
+  var c = runStep_('受注シートへの反映', buildOrdersCheckTab);
+  SpreadsheetApp.getUi().alert(a.message + (b ? '\n' + b.message : '') + '\n' + c.message);
 }

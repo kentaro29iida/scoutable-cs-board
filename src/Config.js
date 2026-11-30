@@ -29,7 +29,8 @@ var SHEETS = {
   HEADINGS: '設定_見出し',
   FIELD_ALIASES: '設定_項目名の別名',
   CHAT_SPACES: '設定_チャット',
-  CHAT_MSGS: 'データ_チャット'
+  CHAT_MSGS: 'データ_チャット',
+  ORDERS_CHECK: 'データ_受注シートへの反映'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */

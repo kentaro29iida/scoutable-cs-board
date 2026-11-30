@@ -57,7 +57,7 @@ h1{margin:0;font-size:20px}
 .panel .row .who{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .it .c3{font-weight:700}
 .kd{display:inline-block;font-size:10px;padding:1px 6px;border-radius:4px;white-space:nowrap}
-.kd-mail{background:#EDE7F3;color:#5B2A70}.kd-chat{background:#E3F4EC;color:#1D6B2C}.kd-dec{background:#E6EEF8;color:#1F4E8C}
+.kd-mail{background:#EDE7F3;color:#5B2A70}.kd-ord{background:#FCEBDD;color:#8A3B00}.kd-chat{background:#E3F4EC;color:#1D6B2C}.kd-dec{background:#E6EEF8;color:#1F4E8C}
 .cmp{width:100%;border-collapse:collapse;font-size:12px}
 .cmp th,.cmp td{border-top:1px solid #F0EEE9;padding:5px 6px;text-align:left;vertical-align:top}
 .cmp th{color:var(--mut);font-weight:400;width:64px}
@@ -235,6 +235,7 @@ function render() {
   var lastType = null;
   d.reviews.forEach(function (x) {
     var type = x.kind === 'メールの振り分け' ? 'メールの振り分け' : x.title;
+    var ordersKind = x.kind === '受注シートへの反映';
     if (type !== lastType) {
       lastType = type;
       var gh = el('div', 'grp', type);
@@ -243,7 +244,7 @@ function render() {
     }
     var r = el('div', 'row click');
     var mail = x.kind === 'メールの振り分け';
-    var kd = el('span', 'st'); kd.append(el('span', 'kd ' + (mail ? 'kd-mail' : 'kd-dec'), mail ? 'メール' : '決定報告'),
+    var kd = el('span', 'st'); kd.append(el('span', 'kd ' + (mail ? 'kd-mail' : ordersKind ? 'kd-ord' : 'kd-dec'), mail ? 'メール' : ordersKind ? '受注シート' : '決定報告'),
       document.createTextNode(' ' + (mail ? '振り分け' : REVIEW_LABEL[x.title] || x.title)));
     kd.title = mail ? 'メールの振り分け' : x.title;
     var tw = el('span', 'tw');
@@ -254,7 +255,7 @@ function render() {
     who.title = x.reviewer ? '担当：' + x.reviewer + '（' + x.reviewerBy + '）' : '';
     r.append(kd, tw, who, el('span', 'mut dt', x.date.slice(5, 16)), doneButton(d.canResolve, function () { resolveReview(x); }),
       el('span', 'ch', '›'));
-    if (mail) clickable(r, x.threadId);
+    if (mail || ordersKind) clickable(r, x.threadId);
     else { r.tabIndex = 0; r.setAttribute('role', 'button'); r.onclick = function () { openReview(x.key); };
       r.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openReview(x.key); } }; }
     rp.append(r);
@@ -319,7 +320,8 @@ function render() {
   document.getElementById('foot').textContent = '画面は1分ごとに自動で更新（読み込みの間隔は、上の「最終読み込み」の時刻にカーソルを合わせると出ます）。チェックを入れると完了（元に戻せます）。行を押すと、理由とメールを見て直せます。';
 }
 // 要確認の帯の左の短い名前（長い名前は行を押した先に出す）
-var REVIEW_LABEL = { '記入漏れの候補': '記入漏れ？', '決定報告に報告がない': '報告なし', '1件の報告に受注シートが複数行': '複数行', '食い違い': '食い違い' };
+var REVIEW_LABEL = { '記入漏れの候補': '記入漏れ？', '決定報告に報告がない': '報告なし', '1件の報告に受注シートが複数行': '複数行', '食い違い': '食い違い',
+  '解約が受注シートに反映されていない': '解約未反映', '申込が受注シートにない': '申込未記入' };
 // 帯の「解決」ボタン（行を開かずに片づける）
 function doneButton(enabled, fn) {
   var b = el('button', 'done-btn', '解決'); b.type = 'button';

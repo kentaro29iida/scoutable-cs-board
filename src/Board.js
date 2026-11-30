@@ -87,6 +87,8 @@ function canOperate(role, route) {
 function reviewTodo(kind, result) {
   if (kind === 'メールの振り分け') return 'CS かセールスか（対応不要か）を決める';
   result = String(result || '');
+  if (/^解約が受注シートに反映されていない/.test(result)) return '受注シートの稼働終了予定日（T列）を停止日に直す';
+  if (/^申込が受注シートにない/.test(result)) return '受注シートに申込を書く（書かない申込なら解決）';
   if (/^記入漏れの候補/.test(result)) return '受注シートに書く（受注でなければ確認済みにする）';
   if (/^決定報告に報告がない/.test(result)) return '決定報告が要る受注か確かめる';
   if (/^食い違い/.test(result)) return 'どちらが正しいか確かめて、違う方を直す';
@@ -154,7 +156,8 @@ function groupAutoLog(entries, limit) {
 // ---- 要確認の並び（種別ごと）と、CS の担当の振り方 ----
 
 /** 要確認の種別の並び。 */
-var REVIEW_TYPE_ORDER = ['メールの振り分け', '記入漏れの候補', '食い違い', '決定報告に報告がない', '1件の報告に受注シートが複数行'];
+var REVIEW_TYPE_ORDER = ['メールの振り分け', '解約が受注シートに反映されていない', '申込が受注シートにない',
+  '記入漏れの候補', '食い違い', '決定報告に報告がない', '1件の報告に受注シートが複数行'];
 
 /** 要確認1件の種別。 */
 function reviewType(x) {

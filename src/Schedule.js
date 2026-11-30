@@ -89,6 +89,8 @@ function scheduledSheets() {
         todo += ' ／ ' + runStep_('やることの更新', buildTodoTab).message;
       }
     }
+    // 受注シートへの反映漏れ（申込から日がたつだけで変わるので、毎回確かめる）
+    todo += ' ／ ' + runStep_('受注シートへの反映', buildOrdersCheckTab).message;
     var sig = sourcesSignature_();
     if (sig && props.getProperty('SHEETS_SIGNATURE') === sig) {
       // シートは同じでも、決定報告が増えていれば照合し直す
