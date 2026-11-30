@@ -278,3 +278,31 @@ test('手がかりの取り違えを防ぐ：自社名で始まる名前・人�
   assert.strictEqual(r2[0].company, '株式会社ミナト商事');
   assert.strictEqual(r2[1].company, '');
 });
+
+test('担当が決まらないとき：同じ会社のほかのやり取りで返信した人 → （セールスは）Zoho 商談の担当', () => {
+  const c2 = Object.assign({}, ctx, { dealOwners: { '架空工業': '森田一郎' } });
+  const old = T({ subject: 'ミナト商事様 アカウントの件', groups: 'cs-team@ourco.jp', externalDomains: 'minato.example' });
+  const now = T({ subject: '【休止・解約申請】株式会社ミナト商事', groups: 'cs-team@ourco.jp' });
+  const sales = T({ subject: '架空工業株式会社様 見積のご依頼', externalDomains: 'kaku.example' });
+  const msgs = [
+    M({ threadId: old.threadId, date: '2026-11-20 10:00', fromEmail: 'a@minato.example', fromKind: '外部', excerpt: 'ログインできません' }),
+    M({ threadId: old.threadId, date: '2026-11-20 11:00', fromEmail: 'cs-team@ourco.jp', fromKind: 'CS', excerpt: 'カスタマーサクセスチームの山川でございます' }),
+    M({ threadId: now.threadId, date: '2026-12-01 10:00', fromEmail: 'form@ourco.jp', fromKind: '社内', excerpt: 'アカウントの解約の申請がありました' }),
+    M({ threadId: sales.threadId, date: '2026-12-01 10:00', fromEmail: 'b@kaku.example', fromKind: '外部', excerpt: '見積をお願いします' }),
+  ];
+  const r = Object.fromEntries(g.routeThreads([old, now, sales], msgs, c2).map((x) => [x.threadId, x]));
+  assert.strictEqual(r[now.threadId].route, 'CS');
+  assert.strictEqual(r[now.threadId].owner, '山川花子');
+  assert.match(r[now.threadId].ownerBy, /同じ会社のほかのやり取り/);
+  assert.strictEqual(r[sales.threadId].owner, '森田一郎');
+  assert.strictEqual(r[sales.threadId].ownerBy, 'Zoho 商談の担当');
+});
+
+test('フォームの通知（自動）の「company」欄から会社名を出す', () => {
+  const hints = J(g.companyHints('You have a new response in\n\ncompany\n\n株式会社カクウハウジング\n\naddress\n\n架空県').map((h) => h.name));
+  assert.strictEqual(hints[0], '株式会社カクウハウジング');
+  const t = T({ subject: '【スカウタブル】無料トライアルにお申し込みがありました #1' });
+  const r = g.routeThreads([t], [M({ threadId: t.threadId, date: '2026-12-01 10:00', fromEmail: 'noreply@lp.example', fromKind: '自動',
+    excerpt: 'You have a new response in', companyHints: hints.join('、') })], ctx)[0];
+  assert.strictEqual(r.company, '株式会社カクウハウジング');
+});

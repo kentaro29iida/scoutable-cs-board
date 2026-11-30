@@ -244,7 +244,7 @@ function getTodoDetail(threadId) {
     route: route, routeReason: r[R('reason')],
     company: r[R('company')], companyBy: r[R('company_by')], agency: r[R('agency')],
     owner: todo ? todo[T('owner')] : r[R('owner')],
-    fixed: r[R('fixed')],
+    fixed: r[R('fixed')], ownerBy: r[R('owner_by')],
     state: todo ? todo[T('state')] : '', stateReason: todo ? todo[T('reason')] : '（やることにしていない行き先です）',
     followOn: todo ? todo[T('follow_on')] : '',
     domains: domains.map(function (d) { return { domain: d, company: known[d] || '' }; }),
@@ -341,7 +341,7 @@ function fixRouteFromWeb(threadId, changes) {
         threadId: v[R('thread_id')], lastDate: v[R('last_date')], subject: v[R('subject')], route: v[R('route')],
         reason: v[R('reason')], company: v[R('company')], companyBy: v[R('company_by')], agency: v[R('agency')],
         owner: v[R('owner')], lastKind: v[R('last_kind')], externalWrote: v[R('external_wrote')],
-        excerpt: v[R('excerpt')], groups: v[R('groups')]
+        excerpt: v[R('excerpt')], groups: v[R('groups')], ownerBy: v[R('owner_by')]
       };
       var fixed = applyRouteFix(x, routeFixes_()[threadId]);
       sh.getRange(now.rowNo, 1, 1, ROUTE_HEADER.length).setNumberFormat('@').setValues(safeRows_([routeRow_(fixed)]));

@@ -39,7 +39,7 @@ h1{margin:0;font-size:20px}
 .strip button{margin-left:auto;border:0;background:none;color:var(--cs);font:inherit;cursor:pointer}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 10px}
 .panel .row{display:grid;grid-template-columns:150px minmax(0,1fr) 110px 14px;gap:10px;align-items:center;padding:7px 4px;border-top:1px solid #F0EEE9}
-.panel .row .st{white-space:nowrap}
+.panel .row .st{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .panel .row .ch,.it .ch{color:#A3A099;font-size:15px;text-align:right}
 .panel .row .tw{min-width:0}
 .panel .row .tw b{display:block;font-weight:600}
@@ -206,7 +206,8 @@ function render() {
     var r = el('div', 'row click');
     var mail = x.kind === 'メールの振り分け';
     var kd = el('span', 'st'); kd.append(el('span', 'kd ' + (mail ? 'kd-mail' : 'kd-dec'), mail ? 'メール' : '決定報告'),
-      document.createTextNode(' ' + (mail ? '振り分け' : x.title)));
+      document.createTextNode(' ' + (mail ? '振り分け' : REVIEW_LABEL[x.title] || x.title)));
+    kd.title = mail ? 'メールの振り分け' : x.title;
     var tw = el('span', 'tw');
     tw.append(el('b', null, (short(x.company) || '（会社未特定）') + '：' + x.todo), el('span', 'sub', mail ? x.title + '　' + x.detail : x.detail));
     r.append(kd, tw, el('span', 'mut dt', x.date.slice(5, 16)), el('span', 'ch', '›'));
@@ -270,6 +271,8 @@ function render() {
   if (!d.autoLog.length) al.append(el('div', 'empty', 'まだありません'));
   document.getElementById('foot').textContent = '画面は1分ごとに自動で更新（読み込みの間隔は、上の「最終読み込み」の時刻にカーソルを合わせると出ます）。チェックを入れると完了（元に戻せます）。行を押すと、理由とメールを見て直せます。';
 }
+// 要確認の帯の左の短い名前（長い名前は行を押した先に出す）
+var REVIEW_LABEL = { '記入漏れの候補': '記入漏れ？', '決定報告に報告がない': '報告なし', '1件の報告に受注シートが複数行': '複数行', '食い違い': '食い違い' };
 function clickable(node, threadId) {
   node.tabIndex = 0; node.setAttribute('role', 'button');
   node.onclick = function () { openDetail(threadId); };
@@ -414,8 +417,10 @@ function renderDetail() {
   why(w, '行き先', d.route, d.routeReason);
   why(w, '会社', d.company || '（会社未特定）', d.company ? '手がかり：' + (d.companyBy || '—') + (d.agency ? '　代理店：' + d.agency : '')
     : '件名・本文に登録済みの会社名がなく、送信元のドメインもまだ会社とつながっていません。下の「直す」で決められます。', !d.company);
-  why(w, '担当', d.owner || '未割当', d.owner ? '' : (d.route === 'セールス' ? 'セールスのだれもまだ送っていません。' :
-    'CS のだれもまだ返信していないか、署名から名前を読み取れませんでした。') + '下の「直す」で決められます。', !d.owner);
+  why(w, '担当', d.owner || '未割当', d.owner ? (d.ownerBy ? '手がかり：' + d.ownerBy : '') :
+    (d.route === 'セールス' ? 'このスレッドでも同じ会社のほかのやり取りでもセールスのだれも送っておらず、Zoho 商談の担当も見つかりません。' :
+    'このスレッドでも同じ会社のほかのやり取りでも CS のだれも返信していません（署名から名前を読み取れないときも）。') +
+    '下の「直す」で決められます。', !d.owner);
   if (d.fixed) why(w, '人の直し', d.fixed, '直したものは、自動の更新でも上書きされません');
   dr.append(w);
 

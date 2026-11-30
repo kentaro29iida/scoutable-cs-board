@@ -174,7 +174,7 @@ function routeThreads(threads, msgs, ctx) {
     return { t: t, list: list, company: company, companyBy: companyBy, agency: agency, customerDomains: customerDomains };
   });
 
-  return found.map(function (f) {
+  var out = found.map(function (f) {
     var t = f.t, list = f.list;
     if (!f.company) {
       var d = f.customerDomains.filter(function (x) { return learned[x]; })[0];
@@ -249,15 +249,11 @@ function routeThreads(threads, msgs, ctx) {
     }
 
     // 担当：CS なら最後に返信した CS の人、セールスなら最後に送ったセールスの人
-    var owner = '';
+    var owner = '', ownerBy = '';
+    var side = route === ROUTE.CS ? 'CS' : (route === ROUTE.SALES || route === ROUTE.APPLY) ? 'SALES' : '';
     for (var i = list.length - 1; i >= 0 && !owner; i--) {
-      var m = list[i];
-      var mem = memberByEmail[String(m.fromEmail).toLowerCase()];
-      if (route === ROUTE.CS && m.fromKind === SENDER_KIND.CS) {
-        owner = (mem && mem.role === 'CS') ? mem.name : csNameFromText(m.excerpt, R['CSの署名'], ctx.members.filter(function (x) { return x.role === 'CS'; }));
-      } else if ((route === ROUTE.SALES || route === ROUTE.APPLY) && m.fromKind === SENDER_KIND.SALES && mem) {
-        owner = mem.name;
-      }
+      var who = replierOf_(list[i]);
+      if (who && who.side === side) { owner = who.name; ownerBy = 'このスレッドで返信した人'; }
     }
 
     // 会社がわからず代理店だけわかるものは、代理店の名前を出す（代理店そのものとのやり取りのことが多い）
@@ -266,9 +262,46 @@ function routeThreads(threads, msgs, ctx) {
     return {
       threadId: t.threadId, lastDate: t.lastDate, subject: t.subject, route: route, reason: reason,
       company: f.company ? f.company.name : '', companyBy: f.companyBy, agency: f.agency ? f.agency.name : '',
-      owner: owner, lastKind: t.lastKind, externalWrote: !!lastExternal, excerpt: t.lastExcerpt, groups: t.groups
+      owner: owner, ownerBy: ownerBy, side: side, lastKind: t.lastKind, externalWrote: !!lastExternal, excerpt: t.lastExcerpt,
+      groups: t.groups
     };
   });
+
+  // 担当が決まらないものは、同じ会社のほかのやり取りで最後に返信した人（CS なら CS、セールスならセールス）、
+  // それもなければ（セールスの行は）Zoho 商談の担当にする
+  var history = {};
+  found.forEach(function (f) {
+    if (!f.company) return;
+    var key = nameKey(f.company.name);
+    f.list.forEach(function (m) {
+      var who = replierOf_(m);
+      if (!who) return;
+      var h = history[key + '|' + who.side];
+      if (!h || String(m.date) >= h.date) history[key + '|' + who.side] = { name: who.name, date: String(m.date) };
+    });
+  });
+  var deals = ctx.dealOwners || {};
+  out.forEach(function (o) {
+    if (o.owner || !o.side || !o.company || o.companyBy.indexOf('代理店') === 0) return;
+    var key = nameKey(o.company);
+    var h = history[key + '|' + o.side];
+    if (h) { o.owner = h.name; o.ownerBy = '同じ会社のほかのやり取りで返信した人（' + h.date.slice(0, 10) + '）'; return; }
+    if (o.side === 'SALES' && deals[key]) { o.owner = deals[key]; o.ownerBy = 'Zoho 商談の担当'; }
+  });
+  out.forEach(function (o) { delete o.side; });
+  return out;
+
+  /** メッセージを送った CS・セールスの人（設定_メンバー）。CS はグループのアドレスから送るので署名で見分ける。 */
+  function replierOf_(m) {
+    var mem = memberByEmail[String(m.fromEmail).toLowerCase()];
+    if (m.fromKind === SENDER_KIND.CS) {
+      var name = (mem && mem.role === 'CS') ? mem.name
+        : csNameFromText(m.excerpt, R['CSの署名'], ctx.members.filter(function (x) { return x.role === 'CS'; }));
+      return name ? { side: 'CS', name: name } : null;
+    }
+    if (m.fromKind === SENDER_KIND.SALES && mem) return { side: 'SALES', name: mem.name };
+    return null;
+  }
 }
 
 // ---- 署名などの手がかりから会社を決める ----
@@ -295,6 +328,10 @@ function companyFromHints(subject, list, ctx) {
   // 先方の新しいメールから
   list.slice().reverse().forEach(function (m) {
     if (m.fromKind === SENDER_KIND.EXTERNAL) groups.push({ from: 'ext', names: String(m.companyHints || '').split('、') });
+  });
+  // フォームの通知（LP・お問い合わせ。送信元は noreply など自動）の「会社名」欄
+  list.slice().reverse().forEach(function (m) {
+    if (m.fromKind === SENDER_KIND.AUTO) groups.push({ from: 'auto', names: String(m.companyHints || '').split('、') });
   });
   groups.push({ from: 'subject', names: companyHints(subject).map(function (h) { return h.name; }) });
   list.slice().reverse().forEach(function (m) {
@@ -383,7 +420,7 @@ function applyRouteFix(r, fix) {
   f = fix[ROUTE_FIX_FIELD.COMPANY];
   if (f && f.value) { out.company = f.value; out.companyBy = '人が決めた'; notes.push('会社（' + f.by + '）'); }
   f = fix[ROUTE_FIX_FIELD.OWNER];
-  if (f && f.value) { out.owner = f.value; notes.push('担当（' + f.by + '）'); }
+  if (f && f.value) { out.owner = f.value; out.ownerBy = '人が決めた'; notes.push('担当（' + f.by + '）'); }
   out.fixed = notes.join('、');
   return out;
 }

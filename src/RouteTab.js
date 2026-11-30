@@ -6,7 +6,8 @@
 var ROUTE_HEADER = [
   'スレッドID (thread_id)', '最後 (last_date)', '件名 (subject)', '行き先 (route)', '理由 (reason)',
   '会社 (company)', '会社の手がかり (company_by)', '代理店 (agency)', '担当 (owner)', '最後の区分 (last_kind)',
-  '外部が書いた (external_wrote)', '最新の抜粋 (excerpt)', '届いたグループ (groups)', '人が直した (fixed)'
+  '外部が書いた (external_wrote)', '最新の抜粋 (excerpt)', '届いたグループ (groups)', '人が直した (fixed)',
+  '担当の手がかり (owner_by)'
 ];
 
 var ROUTE_FIX_HEADER = ['日時 (at)', 'スレッドID (thread_id)', '項目 (field)', '値 (value)', 'だれ (by)', 'メモ (note)'];
@@ -22,10 +23,30 @@ function knownDomains_() {
   return knownDomainsFrom(hasTab_(SHEETS.DOMAIN_COMPANIES) ? displayRows_(SHEETS.DOMAIN_COMPANIES, DOMAIN_COMPANY_HEADER.length) : []);
 }
 
+/**
+ * Zoho 商談の担当（会社の照合キー → 設定_メンバーの氏名）。同じ会社の商談が複数あれば、更新日が新しいもの。
+ * Zoho は「菊池 華恵」のように空白入りなので、空白を除いて設定_メンバーの氏名と合わせる。
+ */
+function dealOwners_() {
+  if (!hasTab_(SHEETS.ZOHO_DEALS)) return {};
+  var members = {};
+  activeMembers_().forEach(function (m) { members[cleanText(m.name).replace(/\s+/g, '')] = m.name; });
+  var D = function (k) { return headerIndex(ZOHO_DEAL_HEADER, k); };
+  var latest = {};
+  readTable_(SHEETS.ZOHO_DEALS).forEach(function (r) {
+    var key = nameKey(r[D('company')]), name = members[cleanText(r[D('owner')]).replace(/\s+/g, '')];
+    var updated = String(r[D('updated')] instanceof Date ? r[D('updated')].getTime() : r[D('updated')]);
+    if (key && name && (!latest[key] || updated >= latest[key].updated)) latest[key] = { name: name, updated: updated };
+  });
+  var out = {};
+  Object.keys(latest).forEach(function (k) { out[k] = latest[k].name; });
+  return out;
+}
+
 /** 振り分けの1件を、データ_振り分けの1行にする。 */
 function routeRow_(x) {
   return [x.threadId, x.lastDate, x.subject, x.route, x.reason, x.company, x.companyBy, x.agency, x.owner,
-    x.lastKind, x.externalWrote, x.excerpt, x.groups, x.fixed || ''];
+    x.lastKind, x.externalWrote, x.excerpt, x.groups, x.fixed || '', x.ownerBy || ''];
 }
 
 /** 設定_代理店の「メールのドメイン」から、ドメイン → 代理店 の対応を作る。 */
@@ -80,6 +101,7 @@ function buildRouteTab() {
       agencyByDomain: agencyByDomain_(),
       companies: buildCompanyDictionary(names, agencies),
       agencyIndex: agencies,
+      dealOwners: dealOwners_(),
       knownDomains: knownDomains_()
     };
 
