@@ -1829,6 +1829,12 @@ function routeThreads(threads, msgs, ctx) {
         var toSales = ctx.salesGroups.some(function (x) { return g.indexOf(x) >= 0; });
         if (toCs && !toSales) { base = ROUTE.CS; baseWhy = 'CS 宛てに届いた'; }
         else if (toSales && !toCs) { base = ROUTE.SALES; baseWhy = 'セールス宛てに届いた'; }
+        // 両方に届いたものは、途中でこちらから返信した側（いちばん新しい返信）を手がかりにする
+        var replier = list.filter(function (m) { return m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES; }).pop();
+        if (!base && replier) {
+          base = replier.fromKind === SENDER_KIND.CS ? ROUTE.CS : ROUTE.SALES;
+          baseWhy = (base === ROUTE.CS ? 'CS' : 'セールス') + 'が返信しているスレッド';
+        }
       }
       if (cs && sales) { route = ROUTE.CHECK; reason = 'CS の話題（「' + cs + '」）とセールスの話題（「' + sales + '」）が混ざっている'; }
       else if (cs) { route = ROUTE.CS; reason = '「' + cs + '」' + (base && base !== ROUTE.CS ? '（' + baseWhy + '。言葉で CS へ）' : ''); }

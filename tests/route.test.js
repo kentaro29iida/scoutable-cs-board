@@ -153,3 +153,15 @@ test('LP の問い合わせ通知（自動の送信元でも）はセールス�
   const msgs = [M({ threadId: t.threadId, date: '2026-12-01 09:00', fromEmail: 'noreply@lp.example', fromKind: '自動', excerpt: 'お問い合わせ内容' })];
   assert.strictEqual(route([t], msgs)[t.threadId].route, 'セールス');
 });
+
+test('代理店が始め、両方のグループに届いたスレッドは、こちらから返信した側に置く', () => {
+  const t = T({ subject: 'Re: お申込みに関して', starterKind: '外部', groups: 'cs-team@ourco.jp、sales-team@ourco.jp', externalDomains: 'agency.example' });
+  const msgs = [
+    M({ threadId: t.threadId, date: '2026-12-01 09:00', fromEmail: 'p@agency.example', fromKind: '外部', excerpt: 'ミナト商事様の件です' }),
+    M({ threadId: t.threadId, date: '2026-12-01 10:00', fromEmail: 'cs-team@ourco.jp', fromKind: 'CS', excerpt: 'カスタマーサクセスチームの山川です' }),
+    M({ threadId: t.threadId, date: '2026-12-01 11:00', fromEmail: 'p@agency.example', fromKind: '外部', excerpt: '承知しました' }),
+  ];
+  const r = route([t], msgs)[t.threadId];
+  assert.strictEqual(r.route, 'CS');
+  assert.match(r.reason, /CSが返信しているスレッド/);
+});
