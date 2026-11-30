@@ -340,7 +340,11 @@ function companyHints(text) {
   var m, re;
   // フォームの「会社名」欄（同じ行か、次の行に値がある形。英語のフォームの company も）
   re = /(?:^|[\s¶])(?:会社名|企業名|貴社名|御社名|法人名|company|company name)\s*[:：]?\s*(?:¶\s*)*([^¶]{2,40}?)(?=\s{2,}|\s¶|¶|\sご利用|\s部署|\sお名前|\sメール|\s電話|$)/gi;
-  while ((m = re.exec(t))) add(m[1], 'フォームの会社名', m.index);
+  while ((m = re.exec(t))) {
+    // 引用の印（>）や、かっこ以降（「株式会社ミナト(代理店経由)」）は落とす
+    var v = m[1].replace(/^[>\s]+/, '').split(/[(（]/)[0].trim();
+    if (v) add(v, 'フォームの会社名', m.index);
+  }
   // 後ろに法人格（「ミナト株式会社」）を先に探し、その法人格の位置を覚える。
   // 「ミナト株式会社 山田様」の「株式会社 山田」を、前に法人格のある名前として拾わないため
   var used = {};
@@ -381,4 +385,10 @@ function bodyCompanyHints(body, max) {
     });
   });
   return out.slice(0, max || 8);
+}
+
+/** 本文のうち、自分の書いた部分の終わり（署名のあたり）。CS がグループのアドレスから送ったときの担当の判定に使う。 */
+function signatureText(body, n) {
+  var own = cleanText(ownText(body));
+  return own.slice(-(n || 160));
 }

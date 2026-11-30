@@ -1178,7 +1178,8 @@ var MAIL_HEADER = [
   'メッセージID (message_id)', 'スレッドID (thread_id)', '日時 (date)', '送信元 (from_email)',
   '送信元の名前 (from_name)', '送信元の区分 (from_kind)', '宛先 (to_cc)', '外部のドメイン (external_domains)',
   '届いたグループ (groups)', '件名 (subject)', '除外の理由 (excluded)', '添付 (attachments)',
-  '抜粋 (excerpt)', 'Message-ID (rfc_message_id)', '会社名の手がかり (company_hints)'
+  '抜粋 (excerpt)', 'Message-ID (rfc_message_id)', '会社名の手がかり (company_hints)',
+  '署名のあたり (signature)'
 ];
 
 var THREAD_HEADER = [
@@ -1302,7 +1303,9 @@ function mailRow_(msg, ctx, rules, excerptLen, tz) {
     groups.join('、'), subject, excluded, body.attachments || '',
     excluded ? '' : makeExcerpt(body.text, excerptLen), header_(headers, 'Message-ID'),
     // 署名・フォームの「会社名」欄などから拾った会社名（自分の書いた部分が先、引用・転送の部分が後。抜粋は署名を落とすので別に残す）
-    excluded ? '' : bodyCompanyHints(body.text, 8).join('、')
+    excluded ? '' : bodyCompanyHints(body.text, 8).join('、'),
+    // こちらから送ったメールだけ、署名のあたりを残す（グループのアドレスから送った CS の名前を読むため）
+    (!excluded && (kind === SENDER_KIND.CS || kind === SENDER_KIND.SALES)) ? signatureText(body.text, 160) : ''
   ];
 }
 
@@ -1880,7 +1883,11 @@ function companyHints(text) {
   var m, re;
   // フォームの「会社名」欄（同じ行か、次の行に値がある形。英語のフォームの company も）
   re = /(?:^|[\s¶])(?:会社名|企業名|貴社名|御社名|法人名|company|company name)\s*[:：]?\s*(?:¶\s*)*([^¶]{2,40}?)(?=\s{2,}|\s¶|¶|\sご利用|\s部署|\sお名前|\sメール|\s電話|$)/gi;
-  while ((m = re.exec(t))) add(m[1], 'フォームの会社名', m.index);
+  while ((m = re.exec(t))) {
+    // 引用の印（>）や、かっこ以降（「株式会社ミナト(代理店経由)」）は落とす
+    var v = m[1].replace(/^[>\s]+/, '').split(/[(（]/)[0].trim();
+    if (v) add(v, 'フォームの会社名', m.index);
+  }
   // 後ろに法人格（「ミナト株式会社」）を先に探し、その法人格の位置を覚える。
   // 「ミナト株式会社 山田様」の「株式会社 山田」を、前に法人格のある名前として拾わないため
   var used = {};
@@ -1921,6 +1928,12 @@ function bodyCompanyHints(body, max) {
     });
   });
   return out.slice(0, max || 8);
+}
+
+/** 本文のうち、自分の書いた部分の終わり（署名のあたり）。CS がグループのアドレスから送ったときの担当の判定に使う。 */
+function signatureText(body, n) {
+  var own = cleanText(ownText(body));
+  return own.slice(-(n || 160));
 }
 
 // ===== Normalize.js =====
@@ -2702,7 +2715,11 @@ function routeThreads(threads, msgs, ctx) {
       });
       if (mentioned.length === 1 && !learned[mentioned[0]]) learned[mentioned[0]] = company;
     }
-    return { t: t, list: list, company: company, companyBy: companyBy, agency: agency, customerDomains: customerDomains };
+    var mentionedAll = mentionedDomains_(text).filter(function (d) {
+      return !ctx.agencyByDomain[d] && !addressIn_('x@' + d, free) && !addressIn_('x@' + d, serviceSenders) && !ourDomains[d];
+    });
+    return { t: t, list: list, company: company, companyBy: companyBy, agency: agency, customerDomains: customerDomains,
+             mentioned: mentionedAll };
   });
 
   var out = found.map(function (f) {
@@ -2711,11 +2728,20 @@ function routeThreads(threads, msgs, ctx) {
       var d = f.customerDomains.filter(function (x) { return learned[x]; })[0];
       if (d) { f.company = learned[d]; f.companyBy = 'ドメイン（' + d + '）'; }
     }
+    // 先方のドメインがないとき（社内からの不達の知らせなど）は、本文に出てくるアドレスのドメインを使う
+    var candDomains = f.customerDomains.length ? f.customerDomains : f.mentioned;
+    if (!f.company) {
+      var ld = candDomains.filter(function (x) { return learned[x] || (ctx.knownDomains || {})[x]; })[0];
+      if (ld) {
+        f.company = (ctx.knownDomains || {})[ld] ? { name: ctx.knownDomains[ld] } : learned[ld];
+        f.companyBy = 'ドメイン（' + ld + '）';
+      }
+    }
     if (!f.company) {
       // ドメインの名前が会社名の英字・カタカナの読みと同じ（例：kakuu-shoji.example と カクウショウジ）
-      for (var di = 0; di < f.customerDomains.length && !f.company; di++) {
-        var byName = companyByDomainName(f.customerDomains[di], ctx.companies);
-        if (byName) { f.company = byName.company; f.companyBy = 'ドメインの名前（' + f.customerDomains[di] + '・' + byName.how + '）'; }
+      for (var di = 0; di < candDomains.length && !f.company; di++) {
+        var byName = companyByDomainName(candDomains[di], ctx.companies);
+        if (byName) { f.company = byName.company; f.companyBy = 'ドメインの名前（' + candDomains[di] + '・' + byName.how + '）'; }
       }
     }
     var external = list.filter(function (m) { return m.fromKind === SENDER_KIND.EXTERNAL; });
@@ -2832,6 +2858,13 @@ function routeThreads(threads, msgs, ctx) {
     if (h) { o.owner = h.name; o.ownerBy = '同じ会社のほかのやり取りで返信した人（' + h.date.slice(0, 10) + '）'; return; }
     if (o.side === 'SALES' && deals[key] && !gone[deals[key]]) { o.owner = deals[key]; o.ownerBy = 'Zoho 商談の担当'; }
   });
+  // CS の行で、それでも担当が決まらないものは、担当できる CS に順番に割り振る（同じスレッドはいつも同じ人）
+  var csNames = ctx.members.filter(function (m) { return m.role === 'CS' && m.name && !gone[m.name]; })
+    .map(function (m) { return m.name; }).sort();
+  out.forEach(function (o) {
+    if (o.owner || o.side !== 'CS' || !csNames.length) return;
+    o.owner = csNames[stableHash_(o.threadId) % csNames.length]; o.ownerBy = '順番に割り振り';
+  });
   out.forEach(function (o) { delete o.side; });
   return out;
 
@@ -2840,7 +2873,7 @@ function routeThreads(threads, msgs, ctx) {
     var mem = memberByEmail[String(m.fromEmail).toLowerCase()];
     if (m.fromKind === SENDER_KIND.CS) {
       var name = (mem && mem.role === 'CS') ? mem.name
-        : csNameFromText(m.excerpt, R['CSの署名'], ctx.members.filter(function (x) { return x.role === 'CS'; }));
+        : csNameFromText(m.excerpt + ' ' + (m.signature || ''), R['CSの署名'], ctx.members.filter(function (x) { return x.role === 'CS'; }));
       return name ? { side: 'CS', name: name } : null;
     }
     if (m.fromKind === SENDER_KIND.SALES && mem) return { side: 'SALES', name: mem.name };
@@ -3201,7 +3234,7 @@ function buildRouteTab() {
         threadId: r[M('thread_id')], date: normalizeDateTime(r[M('date')]), fromEmail: r[M('from_email')],
         fromName: r[M('from_name')], fromKind: r[M('from_kind')], subject: r[M('subject')],
         externalDomains: r[M('external_domains')], groups: r[M('groups')], excluded: r[M('excluded')], excerpt: r[M('excerpt')],
-        companyHints: r[M('company_hints')]
+        companyHints: r[M('company_hints')], signature: r[M('signature')]
       };
     });
 

@@ -356,11 +356,33 @@ test('担当の終了日を過ぎた人には、新しく担当を振らない',
     members: ctx.members.map((m) => (m.name === '海野太郎' ? Object.assign({}, m, { until: '2026-12-31' }) : m)) });
   const t = T({ subject: 'サーバーの件', groups: 'cs-team@ourco.jp', externalDomains: 'kaku.example' });
   const msgs = [M({ threadId: t.threadId, date: '2027-01-04 09:00', fromEmail: 'cs-team@ourco.jp', fromKind: 'CS', excerpt: 'カスタマーサクセスチームの海野でございます' })];
-  assert.strictEqual(g.routeThreads([t], msgs, c2)[0].owner, '');
+  // 海野さんは終了日を過ぎたので、ほかの CS に順番に割り振る
+  const after = g.routeThreads([t], msgs, c2)[0];
+  assert.strictEqual(after.owner, '山川花子');
+  assert.strictEqual(after.ownerBy, '順番に割り振り');
   assert.strictEqual(g.routeThreads([t], msgs, Object.assign({}, c2, { today: '2026-12-30' }))[0].owner, '海野太郎');
 });
 
 test('会社名の手がかり：転送・引用の部分（お客様の署名）からも拾う。自分の書いた部分が先', () => {
   const body = '転送です\n株式会社OURCO 山川\n\n---------- Forwarded message ---------\nFrom: 架空 <a@kaku.example>\n\nお世話になっております。\n架空空調株式会社の架空です。\n';
   assert.deepStrictEqual(J(g.bodyCompanyHints(body, 8)), ['株式会社OURCO', '架空空調株式会社']);
+});
+
+test('担当：グループのアドレスから送った CS は署名のあたりで見分ける。不達の知らせは本文のアドレスのドメインで会社を探す', () => {
+  const c2 = Object.assign({}, ctx, { companies: g.buildCompanyDictionary(['KAKUTEC株式会社'], {}) });
+  const a = T({ subject: '稼働開始のご案内', groups: 'cs-team@ourco.jp', externalDomains: 'kaku.example' });
+  const b = T({ subject: 'メール不達：宛先不明', groups: 'cs-team@ourco.jp' });
+  const msgs = [
+    M({ threadId: a.threadId, date: '2026-12-01 09:00', fromEmail: 'cs-team@ourco.jp', fromKind: 'CS', excerpt: '本日より稼働開始です',
+        signature: '引き続きよろしくお願いいたします。 スカウタブル カスタマーサクセスチーム 海野 太郎' }),
+    M({ threadId: b.threadId, date: '2026-12-01 09:00', fromEmail: 'notice@ourco.jp', fromKind: '社内', excerpt: 'アカウントの不達です。失敗した宛先:saiyou@kakutec.co.jp' }),
+  ];
+  const r = Object.fromEntries(g.routeThreads([a, b], msgs, c2).map((x) => [x.threadId, x]));
+  assert.strictEqual(r[a.threadId].owner, '海野太郎');
+  assert.strictEqual(r[a.threadId].ownerBy, 'このスレッドで返信した人');
+  assert.strictEqual(r[b.threadId].company, 'KAKUTEC株式会社');
+});
+
+test('フォームの会社名：引用の印とかっこ以降を落とす', () => {
+  assert.strictEqual(J(g.companyHints('> 会社名 >> 株式会社カクウ採用(カクウ代理店(株)'))[0].name, '株式会社カクウ採用');
 });

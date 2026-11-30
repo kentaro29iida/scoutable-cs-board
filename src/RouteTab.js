@@ -124,7 +124,7 @@ function buildRouteTab() {
         threadId: r[M('thread_id')], date: normalizeDateTime(r[M('date')]), fromEmail: r[M('from_email')],
         fromName: r[M('from_name')], fromKind: r[M('from_kind')], subject: r[M('subject')],
         externalDomains: r[M('external_domains')], groups: r[M('groups')], excluded: r[M('excluded')], excerpt: r[M('excerpt')],
-        companyHints: r[M('company_hints')]
+        companyHints: r[M('company_hints')], signature: r[M('signature')]
       };
     });
 
