@@ -105,7 +105,11 @@ function menuReimportMail() {
   var ui = SpreadsheetApp.getUi();
   var ok = ui.alert('データ_メールとデータ_スレッドを作り直します。よろしいですか？', ui.ButtonSet.OK_CANCEL);
   if (ok !== ui.Button.OK) return;
-  ui.alert(runStep_('メールの取り込み直し', reimportMail).message);
+  var a = runStep_('メールの取り込み直し', reimportMail);
+  // 取り込み直したら、振り分けとやることも作り直す（会社名の手がかりなど、新しい列を使うため）
+  var msgs = [a.message];
+  if (a.ok) msgs.push(runStep_('振り分け', buildRouteTab).message, runStep_('やることの更新', buildTodoTab).message);
+  ui.alert(msgs.join('\n'));
 }
 
 function menuInstallSchedules() {
@@ -1109,7 +1113,7 @@ var MAIL_HEADER = [
   'メッセージID (message_id)', 'スレッドID (thread_id)', '日時 (date)', '送信元 (from_email)',
   '送信元の名前 (from_name)', '送信元の区分 (from_kind)', '宛先 (to_cc)', '外部のドメイン (external_domains)',
   '届いたグループ (groups)', '件名 (subject)', '除外の理由 (excluded)', '添付 (attachments)',
-  '抜粋 (excerpt)', 'Message-ID (rfc_message_id)'
+  '抜粋 (excerpt)', 'Message-ID (rfc_message_id)', '会社名の手がかり (company_hints)'
 ];
 
 var THREAD_HEADER = [
@@ -1231,7 +1235,9 @@ function mailRow_(msg, ctx, rules, excerptLen, tz) {
     msg.id, msg.threadId, date, from.email, from.name, kind,
     rcpt.map(function (a) { return a.email; }).join('、'), Object.keys(external).join('、'),
     groups.join('、'), subject, excluded, body.attachments || '',
-    excluded ? '' : makeExcerpt(body.text, excerptLen), header_(headers, 'Message-ID')
+    excluded ? '' : makeExcerpt(body.text, excerptLen), header_(headers, 'Message-ID'),
+    // 署名・フォームの「会社名」欄などから拾った会社名（引用より上だけ。抜粋は署名を落とすので別に残す）
+    excluded ? '' : companyHints(ownText(body.text)).slice(0, 8).map(function (h) { return h.name; }).join('、')
   ];
 }
 
@@ -1724,6 +1730,85 @@ function buildThreads(msgs, prior) {
     delete t.lastIncludedDate;
     return t;
   }).sort(function (a, b) { return String(b.lastDate).localeCompare(String(a.lastDate)); });
+}
+
+// ---- 会社名の手がかり（署名・フォームの「会社名」欄・「○○の△△です」など） ----
+
+/** 本文のうち、引用より上（署名を含む）。会社名の手がかりは署名に多いので、署名は落とさない。 */
+function ownText(body) {
+  var lines = String(body || '').replace(/\r\n?/g, '\n').split('\n');
+  var out = [];
+  for (var i = 0; i < lines.length; i++) {
+    var t = lines[i].trim();
+    if (QUOTE_START_RES_.some(function (re) { return re.test(t); })) break;
+    out.push(lines[i]);
+  }
+  return out.join('\n');
+}
+
+var HINT_FORM_RE_ = '(?:株式会社|有限会社|合同会社|合資会社|一般社団法人|一般財団法人|公益社団法人|公益財団法人|社会福祉法人|医療法人社団|医療法人財団|医療法人|学校法人|\\(株\\)|\\(有\\))';
+var HINT_NAME_CH_ = '[^\\s¶、。,:;「」『』【】()\\[\\]<>|/"\'*＊※!?・─━—–=＝~〜_-]';
+/** 会社名に見えても会社名ではない言葉（文の決まり文句）。 */
+var HINT_NOT_NAME_RE_ = /^(会社名|弊社|貴社|御社|当社|同社|各社|関連会社|親会社|子会社|グループ会社)$/;
+
+/** 名前の後ろについた「様」「の」などを落とす。落とした結果と、「の」より前だけの2つを返す。 */
+function hintVariants_(name) {
+  var n = String(name || '').split(/様|さま|御中|殿|宛|経由|向け|サーバー|でございます|です|と申します/)[0];
+  var short = n.split(/[のがはをにへでと]/)[0];
+  // 短い方（「の」より前）を先に。長い方は「木下の介護」のような名前のときのため
+  return short && short !== n ? [short, n] : [n];
+}
+
+/**
+ * 文から会社名の手がかりを出す（出てきた順、重なりなし）。
+ *  - フォームの「会社名」欄
+ *  - 法人格つきの名前（「株式会社ミナト」「ミナト株式会社」「(株)ミナト」）
+ *  - 「ミナト商事の山田です」「ミナト商事 山田でございます」（名乗り）
+ *  - カタカナ・英字3文字以上の名前のすぐ後の「様」（「ミナトロジ様」）。人の名前と取り違えにくいものだけ
+ * 自社名・代理店などを外すのは、使う側（振り分け）で行う。
+ * @param {string} text
+ * @return {Array<{name:string, by:string}>}
+ */
+function companyHints(text) {
+  var t = cleanText(String(text || '').replace(/\r\n?/g, '\n').replace(/\n/g, ' ¶ '));
+  var found = [], seen = {};
+  var add = function (name, by, at) {
+    hintVariants_(name).forEach(function (n, i) {
+      n = n.replace(/^[\s　]+|[\s　]+$/g, '');
+      var key = nameKey(n);
+      if (key.length < 2 || key.length > 30 || seen[key]) return;
+      if (!/[一-龥ぁ-んァ-ヶA-Za-z]/.test(key) || HINT_NOT_NAME_RE_.test(stripLegalForms(n))) return;
+      if (i > 0) by += '（長い形）';
+      seen[key] = true;
+      found.push({ name: n, by: by, at: at + i * 0.1 });
+    });
+  };
+  var m, re;
+  re = /会社名\s*[:：]?\s*([^¶]{2,40}?)(?=\s{2,}|\s¶|¶|\sご利用|\s部署|\sお名前|\sメール|\s電話|$)/g;
+  while ((m = re.exec(t))) add(m[1], 'フォームの会社名', m.index);
+  // 後ろに法人格（「ミナト株式会社」）を先に探し、その法人格の位置を覚える。
+  // 「ミナト株式会社 山田様」の「株式会社 山田」を、前に法人格のある名前として拾わないため
+  var used = {};
+  re = new RegExp('(' + HINT_NAME_CH_ + '{1,25})\\s?(' + HINT_FORM_RE_ + ')', 'g');
+  while ((m = re.exec(t))) {
+    var name = m[1];
+    if (new RegExp('^' + HINT_FORM_RE_ + '$').test(name)) continue;
+    used[m.index + m[0].length - m[2].length] = true;
+    add(m[0].replace(/\s/g, ''), '法人格つき', m.index);
+  }
+  re = new RegExp(HINT_FORM_RE_ + '\\s?(' + HINT_NAME_CH_ + '{1,25})', 'g');
+  while ((m = re.exec(t))) {
+    if (used[m.index]) continue;
+    add(m[0].replace(/\s/g, ''), '法人格つき', m.index);
+  }
+  re = new RegExp('(?:^|[\\s。、¶])(' + HINT_NAME_CH_ + '{2,20})(?:の|\\s)([一-龥]{1,4})(?:です|でございます|と申します)', 'g');
+  while ((m = re.exec(t))) {
+    if (/(部|課|室|チーム|センター|担当|事業部|本部)$/.test(m[1])) continue;
+    add(m[1], '名乗り', m.index);
+  }
+  re = /(?:^|[\s。、¶「])([ァ-ヶーA-Za-z0-9&＆]{3,20})(?:様|さま)/g;
+  while ((m = re.exec(t))) add(m[1], '様つき', m.index);
+  return found.sort(function (a, b) { return a.at - b.at; }).map(function (h) { return { name: h.name, by: h.by }; });
 }
 
 // ===== Normalize.js =====
@@ -2444,6 +2529,11 @@ function routeThreads(threads, msgs, ctx) {
     var list = (byThread[t.threadId] || []).slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
     var text = [t.subject].concat(list.map(function (m) { return m.excerpt; })).join(' ');
     var company = findCompanyInText(text, ctx.companies);
+    var companyBy = company ? '社名' : '';
+    if (!company) {
+      var guess = companyFromHints(t.subject, list, ctx);
+      if (guess) { company = guess.company; companyBy = guess.by; }
+    }
     var domains = String(t.externalDomains || '').split(/[、,\s]+/).filter(function (d) { return d; });
     var agency = null, customerDomains = [];
     domains.forEach(function (d) {
@@ -2455,7 +2545,7 @@ function routeThreads(threads, msgs, ctx) {
     var kd = customerDomains.filter(function (d) { return known[d]; })[0];
     if (kd) return { t: t, list: list, company: { name: known[kd] }, companyBy: '人が決めたドメイン（' + kd + '）', agency: agency, customerDomains: customerDomains };
     if (company && customerDomains.length === 1) learned[customerDomains[0]] = company;
-    return { t: t, list: list, company: company, companyBy: company ? '社名' : '', agency: agency, customerDomains: customerDomains };
+    return { t: t, list: list, company: company, companyBy: companyBy, agency: agency, customerDomains: customerDomains };
   });
 
   return found.map(function (f) {
@@ -2544,12 +2634,64 @@ function routeThreads(threads, msgs, ctx) {
       }
     }
 
+    // 会社がわからず代理店だけわかるものは、代理店の名前を出す（代理店そのものとのやり取りのことが多い）
+    if (!f.company && f.agency) { f.company = { name: f.agency.name }; f.companyBy = '代理店（エンドの会社は未特定）'; }
+
     return {
       threadId: t.threadId, lastDate: t.lastDate, subject: t.subject, route: route, reason: reason,
       company: f.company ? f.company.name : '', companyBy: f.companyBy, agency: f.agency ? f.agency.name : '',
       owner: owner, lastKind: t.lastKind, externalWrote: !!lastExternal, excerpt: t.lastExcerpt, groups: t.groups
     };
   });
+}
+
+// ---- 署名などの手がかりから会社を決める ----
+
+/**
+ * 会社名の辞書で決められなかったスレッドの会社を、手がかり（companyHints）から決める。
+ *  1. 手がかりの名前が辞書の会社と同じ（法人格・空白を除いて一致）なら、その会社
+ *  2. 辞書にない会社（見込み客など）：先方が書いたメールの手がかり → 件名 → こちらが送ったメールの宛名、の順に、
+ *     自社名（設定_振り分けの「会社名にしない言葉」）と代理店を除いた最初の名前
+ *     こちらが送ったメールからは、法人格つきの名前だけを使う（「○○の△△です」はこちらの名乗りなので）
+ * @param {string} subject
+ * @param {Array<Object>} list スレッドのメッセージ（古い順）{fromKind, companyHints}
+ * @param {Object} ctx routeThreads の ctx（companies, rules, agencyIndex）
+ * @return {?{company:{name:string}, by:string}}
+ */
+function companyFromHints(subject, list, ctx) {
+  var stop = {};
+  (ctx.rules['会社名にしない言葉'] || []).forEach(function (w) { stop[nameKey(w)] = true; });
+  var agencies = ctx.agencyIndex || {};
+  var byKey = {};
+  (ctx.companies || []).forEach(function (d) { byKey[d.key] = d; });
+  var hasForm = function (n) { return nameKey(n) !== cleanText(n).replace(/\s+/g, '').toLowerCase(); };
+  var groups = [];
+  // 先方の新しいメールから
+  list.slice().reverse().forEach(function (m) {
+    if (m.fromKind === SENDER_KIND.EXTERNAL) groups.push({ from: 'ext', names: String(m.companyHints || '').split('、') });
+  });
+  groups.push({ from: 'subject', names: companyHints(subject).map(function (h) { return h.name; }) });
+  list.slice().reverse().forEach(function (m) {
+    if (m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES) {
+      groups.push({ from: 'ours', names: String(m.companyHints || '').split('、').filter(hasForm) });
+    }
+  });
+  var usable = function (n) { var k = nameKey(n); return k.length >= 2 && !stop[k] && !agencies[k]; };
+  // 1. 辞書の会社と同じ名前
+  for (var i = 0; i < groups.length; i++) {
+    for (var j = 0; j < groups[i].names.length; j++) {
+      var n = groups[i].names[j];
+      if (n && usable(n) && byKey[nameKey(n)]) return { company: byKey[nameKey(n)], by: '署名など（' + n + '）' };
+    }
+  }
+  // 2. 辞書にない会社
+  for (i = 0; i < groups.length; i++) {
+    for (j = 0; j < groups[i].names.length; j++) {
+      n = groups[i].names[j];
+      if (n && usable(n)) return { company: { name: n }, by: '署名など・未登録の会社（' + n + '）' };
+    }
+  }
+  return null;
 }
 
 // ---- 人の直し（画面の「直す」から。入力_振り分けの修正・入力_ドメインの会社） ----
@@ -2687,10 +2829,13 @@ function buildRouteTab() {
       return String(settings[key] || '').split(/[,、\s]+/).map(function (s) { return s.trim().toLowerCase(); }).filter(function (s) { return s; });
     };
     var agencies = getAgencyIndex();
+    // 会社名の辞書：契約・ヨミ・受注に加えて、Zoho の取引先と商談（見込み客）の会社名も使う
     var names = [].concat(
       columnValues_(SHEETS.CONTRACTS, CONTRACT_HEADER, 'company'),
       columnValues_(SHEETS.YOMI, YOMI_HEADER, 'company'),
-      columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company'));
+      columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company'),
+      columnValues_(SHEETS.ZOHO_ACCOUNTS, ZOHO_ACCOUNT_HEADER, 'company'),
+      columnValues_(SHEETS.ZOHO_DEALS, ZOHO_DEAL_HEADER, 'company'));
     var ctx = {
       rules: routeRulesFrom(readTable_(SHEETS.ROUTE_RULES)),
       csGroups: list('CSのグループアドレス'),
@@ -2698,6 +2843,7 @@ function buildRouteTab() {
       members: activeMembers_(),
       agencyByDomain: agencyByDomain_(),
       companies: buildCompanyDictionary(names, agencies),
+      agencyIndex: agencies,
       knownDomains: knownDomains_()
     };
 
@@ -2715,7 +2861,8 @@ function buildRouteTab() {
       return {
         threadId: r[M('thread_id')], date: normalizeDateTime(r[M('date')]), fromEmail: r[M('from_email')],
         fromName: r[M('from_name')], fromKind: r[M('from_kind')], subject: r[M('subject')],
-        externalDomains: r[M('external_domains')], groups: r[M('groups')], excluded: r[M('excluded')], excerpt: r[M('excerpt')]
+        externalDomains: r[M('external_domains')], groups: r[M('groups')], excluded: r[M('excluded')], excerpt: r[M('excerpt')],
+        companyHints: r[M('company_hints')]
       };
     });
 
@@ -3686,7 +3833,8 @@ function getCompanyNames() {
   return webCache_('companies', 600, function () {
     var seen = {}, out = [];
     [].concat(columnValues_(SHEETS.CONTRACTS, CONTRACT_HEADER, 'company'), columnValues_(SHEETS.YOMI, YOMI_HEADER, 'company'),
-      columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company')).forEach(function (n) {
+      columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company'), columnValues_(SHEETS.ZOHO_ACCOUNTS, ZOHO_ACCOUNT_HEADER, 'company'),
+      columnValues_(SHEETS.ZOHO_DEALS, ZOHO_DEAL_HEADER, 'company')).forEach(function (n) {
       n = String(n).trim();
       if (n && !seen[n]) { seen[n] = true; out.push(n); }
     });

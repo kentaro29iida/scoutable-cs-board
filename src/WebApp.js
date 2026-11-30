@@ -264,7 +264,8 @@ function getCompanyNames() {
   return webCache_('companies', 600, function () {
     var seen = {}, out = [];
     [].concat(columnValues_(SHEETS.CONTRACTS, CONTRACT_HEADER, 'company'), columnValues_(SHEETS.YOMI, YOMI_HEADER, 'company'),
-      columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company')).forEach(function (n) {
+      columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company'), columnValues_(SHEETS.ZOHO_ACCOUNTS, ZOHO_ACCOUNT_HEADER, 'company'),
+      columnValues_(SHEETS.ZOHO_DEALS, ZOHO_DEAL_HEADER, 'company')).forEach(function (n) {
       n = String(n).trim();
       if (n && !seen[n]) { seen[n] = true; out.push(n); }
     });

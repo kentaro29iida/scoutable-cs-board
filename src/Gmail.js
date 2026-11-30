@@ -12,7 +12,7 @@ var MAIL_HEADER = [
   'メッセージID (message_id)', 'スレッドID (thread_id)', '日時 (date)', '送信元 (from_email)',
   '送信元の名前 (from_name)', '送信元の区分 (from_kind)', '宛先 (to_cc)', '外部のドメイン (external_domains)',
   '届いたグループ (groups)', '件名 (subject)', '除外の理由 (excluded)', '添付 (attachments)',
-  '抜粋 (excerpt)', 'Message-ID (rfc_message_id)'
+  '抜粋 (excerpt)', 'Message-ID (rfc_message_id)', '会社名の手がかり (company_hints)'
 ];
 
 var THREAD_HEADER = [
@@ -134,7 +134,9 @@ function mailRow_(msg, ctx, rules, excerptLen, tz) {
     msg.id, msg.threadId, date, from.email, from.name, kind,
     rcpt.map(function (a) { return a.email; }).join('、'), Object.keys(external).join('、'),
     groups.join('、'), subject, excluded, body.attachments || '',
-    excluded ? '' : makeExcerpt(body.text, excerptLen), header_(headers, 'Message-ID')
+    excluded ? '' : makeExcerpt(body.text, excerptLen), header_(headers, 'Message-ID'),
+    // 署名・フォームの「会社名」欄などから拾った会社名（引用より上だけ。抜粋は署名を落とすので別に残す）
+    excluded ? '' : companyHints(ownText(body.text)).slice(0, 8).map(function (h) { return h.name; }).join('、')
   ];
 }
 

@@ -285,3 +285,82 @@ function buildThreads(msgs, prior) {
     return t;
   }).sort(function (a, b) { return String(b.lastDate).localeCompare(String(a.lastDate)); });
 }
+
+// ---- 会社名の手がかり（署名・フォームの「会社名」欄・「○○の△△です」など） ----
+
+/** 本文のうち、引用より上（署名を含む）。会社名の手がかりは署名に多いので、署名は落とさない。 */
+function ownText(body) {
+  var lines = String(body || '').replace(/\r\n?/g, '\n').split('\n');
+  var out = [];
+  for (var i = 0; i < lines.length; i++) {
+    var t = lines[i].trim();
+    if (QUOTE_START_RES_.some(function (re) { return re.test(t); })) break;
+    out.push(lines[i]);
+  }
+  return out.join('\n');
+}
+
+var HINT_FORM_RE_ = '(?:株式会社|有限会社|合同会社|合資会社|一般社団法人|一般財団法人|公益社団法人|公益財団法人|社会福祉法人|医療法人社団|医療法人財団|医療法人|学校法人|\\(株\\)|\\(有\\))';
+var HINT_NAME_CH_ = '[^\\s¶、。,:;「」『』【】()\\[\\]<>|/"\'*＊※!?・─━—–=＝~〜_-]';
+/** 会社名に見えても会社名ではない言葉（文の決まり文句）。 */
+var HINT_NOT_NAME_RE_ = /^(会社名|弊社|貴社|御社|当社|同社|各社|関連会社|親会社|子会社|グループ会社)$/;
+
+/** 名前の後ろについた「様」「の」などを落とす。落とした結果と、「の」より前だけの2つを返す。 */
+function hintVariants_(name) {
+  var n = String(name || '').split(/様|さま|御中|殿|宛|経由|向け|サーバー|でございます|です|と申します/)[0];
+  var short = n.split(/[のがはをにへでと]/)[0];
+  // 短い方（「の」より前）を先に。長い方は「木下の介護」のような名前のときのため
+  return short && short !== n ? [short, n] : [n];
+}
+
+/**
+ * 文から会社名の手がかりを出す（出てきた順、重なりなし）。
+ *  - フォームの「会社名」欄
+ *  - 法人格つきの名前（「株式会社ミナト」「ミナト株式会社」「(株)ミナト」）
+ *  - 「ミナト商事の山田です」「ミナト商事 山田でございます」（名乗り）
+ *  - カタカナ・英字3文字以上の名前のすぐ後の「様」（「ミナトロジ様」）。人の名前と取り違えにくいものだけ
+ * 自社名・代理店などを外すのは、使う側（振り分け）で行う。
+ * @param {string} text
+ * @return {Array<{name:string, by:string}>}
+ */
+function companyHints(text) {
+  var t = cleanText(String(text || '').replace(/\r\n?/g, '\n').replace(/\n/g, ' ¶ '));
+  var found = [], seen = {};
+  var add = function (name, by, at) {
+    hintVariants_(name).forEach(function (n, i) {
+      n = n.replace(/^[\s　]+|[\s　]+$/g, '');
+      var key = nameKey(n);
+      if (key.length < 2 || key.length > 30 || seen[key]) return;
+      if (!/[一-龥ぁ-んァ-ヶA-Za-z]/.test(key) || HINT_NOT_NAME_RE_.test(stripLegalForms(n))) return;
+      if (i > 0) by += '（長い形）';
+      seen[key] = true;
+      found.push({ name: n, by: by, at: at + i * 0.1 });
+    });
+  };
+  var m, re;
+  re = /会社名\s*[:：]?\s*([^¶]{2,40}?)(?=\s{2,}|\s¶|¶|\sご利用|\s部署|\sお名前|\sメール|\s電話|$)/g;
+  while ((m = re.exec(t))) add(m[1], 'フォームの会社名', m.index);
+  // 後ろに法人格（「ミナト株式会社」）を先に探し、その法人格の位置を覚える。
+  // 「ミナト株式会社 山田様」の「株式会社 山田」を、前に法人格のある名前として拾わないため
+  var used = {};
+  re = new RegExp('(' + HINT_NAME_CH_ + '{1,25})\\s?(' + HINT_FORM_RE_ + ')', 'g');
+  while ((m = re.exec(t))) {
+    var name = m[1];
+    if (new RegExp('^' + HINT_FORM_RE_ + '$').test(name)) continue;
+    used[m.index + m[0].length - m[2].length] = true;
+    add(m[0].replace(/\s/g, ''), '法人格つき', m.index);
+  }
+  re = new RegExp(HINT_FORM_RE_ + '\\s?(' + HINT_NAME_CH_ + '{1,25})', 'g');
+  while ((m = re.exec(t))) {
+    if (used[m.index]) continue;
+    add(m[0].replace(/\s/g, ''), '法人格つき', m.index);
+  }
+  re = new RegExp('(?:^|[\\s。、¶])(' + HINT_NAME_CH_ + '{2,20})(?:の|\\s)([一-龥]{1,4})(?:です|でございます|と申します)', 'g');
+  while ((m = re.exec(t))) {
+    if (/(部|課|室|チーム|センター|担当|事業部|本部)$/.test(m[1])) continue;
+    add(m[1], '名乗り', m.index);
+  }
+  re = /(?:^|[\s。、¶「])([ァ-ヶーA-Za-z0-9&＆]{3,20})(?:様|さま)/g;
+  while ((m = re.exec(t))) add(m[1], '様つき', m.index);
+  return found.sort(function (a, b) { return a.at - b.at; }).map(function (h) { return { name: h.name, by: h.by }; });
+}

@@ -206,3 +206,44 @@ test('直してよい人：CS・管理者はすべて、セールスはセール
   assert.strictEqual(g.canFixRoute('セールス', 'CS'), false);
   assert.strictEqual(g.canFixRoute('見るだけ', 'セールス'), false);
 });
+
+test('署名などの手がかり：辞書の会社 → 未登録の会社（先方 → 件名 → こちらの宛名）。自社名・代理店は使わない', () => {
+  const c2 = Object.assign({}, ctx, {
+    rules: Object.assign({}, rules, { '会社名にしない言葉': ['MAP', 'スカウタブル'] }),
+    agencyIndex: g.buildAgencyIndex([['PS-0001', 'サンプル代理店', 'サンプル']]),
+  });
+  // 1. 署名に辞書の会社（抜粋にはない）
+  const a = T({ subject: 'ログインについて', externalDomains: 'kaku.example', groups: 'cs-team@ourco.jp' });
+  // 2. 辞書にない見込み客：先方の名乗り
+  const b = T({ subject: 'Re: お打ち合わせ', externalDomains: 'lightup.example' });
+  // 3. こちらが送っただけ：宛名の法人格つきの名前（自社の署名は使わない）
+  const c = T({ subject: '資料ダウンロードありがとうございます', externalDomains: 'tomorrow.example' });
+  // 4. 代理店だけわかる
+  const d = T({ subject: 'ご質問', externalDomains: 'agency.example' });
+  const msgs = [
+    M({ threadId: a.threadId, date: '2026-12-01 09:00', fromEmail: 'x@kaku.example', fromKind: '外部', excerpt: 'ログインできません', companyHints: '架空工業株式会社' }),
+    M({ threadId: b.threadId, date: '2026-12-01 09:00', fromEmail: 'sales1@ourco.jp', fromKind: 'セールス', excerpt: 'ご案内です', companyHints: '株式会社MAP' }),
+    M({ threadId: b.threadId, date: '2026-12-01 10:00', fromEmail: 'y@lightup.example', fromKind: '外部', excerpt: 'ライトアップの杉山です', companyHints: 'ライトアップ' }),
+    M({ threadId: c.threadId, date: '2026-12-01 09:00', fromEmail: 'sales1@ourco.jp', fromKind: 'セールス', excerpt: '株式会社トゥモロー架空 川西様', companyHints: '株式会社トゥモロー架空、株式会社MAP、スカウタブル' }),
+    M({ threadId: d.threadId, date: '2026-12-01 09:00', fromEmail: 'z@agency.example', fromKind: '外部', excerpt: 'サンプル代理店の佐藤です', companyHints: 'サンプル代理店' }),
+  ];
+  const r = Object.fromEntries(g.routeThreads([a, b, c, d], msgs, c2).map((x) => [x.threadId, x]));
+  assert.strictEqual(r[a.threadId].company, '架空工業株式会社');
+  assert.match(r[a.threadId].companyBy, /署名など/);
+  assert.strictEqual(r[b.threadId].company, 'ライトアップ');
+  assert.match(r[b.threadId].companyBy, /未登録/);
+  assert.strictEqual(r[c.threadId].company, '株式会社トゥモロー架空');
+  assert.strictEqual(r[d.threadId].company, 'サンプル代理店');
+  assert.match(r[d.threadId].companyBy, /代理店/);
+});
+
+test('会社名の手がかり：署名・名乗り・フォームの会社名・法人格つき。決まり文句や区切り線は拾わない', () => {
+  const names = (t) => J(g.companyHints(t).map((h) => h.name));
+  assert.deepStrictEqual(names('お世話になっております。\n株式会社架空製作所の木村です。\n─── 株式会社 架空製作所 ───'),
+    ['株式会社架空製作所', '株式会社架空製作所の木村']);
+  assert.deepStrictEqual(names('永瀬様 お世話になっております。 架空製紙 吉村です。'), ['架空製紙']);
+  assert.deepStrictEqual(names('架空ウェブ株式会社 高岩様 お世話になっております。'), ['架空ウェブ株式会社']);
+  assert.deepStrictEqual(names('お名前 山田\n会社名 株式会社カクウ\nご利用媒体名 なし'), ['株式会社カクウ']);
+  assert.deepStrictEqual(names('アサヒカクウ様ですが、終了が決まりました'), ['アサヒカクウ']);
+  assert.deepStrictEqual(names('貴社のご担当者様 弊社株式会社にて'), []);
+});

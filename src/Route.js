@@ -148,6 +148,11 @@ function routeThreads(threads, msgs, ctx) {
     var list = (byThread[t.threadId] || []).slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
     var text = [t.subject].concat(list.map(function (m) { return m.excerpt; })).join(' ');
     var company = findCompanyInText(text, ctx.companies);
+    var companyBy = company ? '社名' : '';
+    if (!company) {
+      var guess = companyFromHints(t.subject, list, ctx);
+      if (guess) { company = guess.company; companyBy = guess.by; }
+    }
     var domains = String(t.externalDomains || '').split(/[、,\s]+/).filter(function (d) { return d; });
     var agency = null, customerDomains = [];
     domains.forEach(function (d) {
@@ -159,7 +164,7 @@ function routeThreads(threads, msgs, ctx) {
     var kd = customerDomains.filter(function (d) { return known[d]; })[0];
     if (kd) return { t: t, list: list, company: { name: known[kd] }, companyBy: '人が決めたドメイン（' + kd + '）', agency: agency, customerDomains: customerDomains };
     if (company && customerDomains.length === 1) learned[customerDomains[0]] = company;
-    return { t: t, list: list, company: company, companyBy: company ? '社名' : '', agency: agency, customerDomains: customerDomains };
+    return { t: t, list: list, company: company, companyBy: companyBy, agency: agency, customerDomains: customerDomains };
   });
 
   return found.map(function (f) {
@@ -248,12 +253,64 @@ function routeThreads(threads, msgs, ctx) {
       }
     }
 
+    // 会社がわからず代理店だけわかるものは、代理店の名前を出す（代理店そのものとのやり取りのことが多い）
+    if (!f.company && f.agency) { f.company = { name: f.agency.name }; f.companyBy = '代理店（エンドの会社は未特定）'; }
+
     return {
       threadId: t.threadId, lastDate: t.lastDate, subject: t.subject, route: route, reason: reason,
       company: f.company ? f.company.name : '', companyBy: f.companyBy, agency: f.agency ? f.agency.name : '',
       owner: owner, lastKind: t.lastKind, externalWrote: !!lastExternal, excerpt: t.lastExcerpt, groups: t.groups
     };
   });
+}
+
+// ---- 署名などの手がかりから会社を決める ----
+
+/**
+ * 会社名の辞書で決められなかったスレッドの会社を、手がかり（companyHints）から決める。
+ *  1. 手がかりの名前が辞書の会社と同じ（法人格・空白を除いて一致）なら、その会社
+ *  2. 辞書にない会社（見込み客など）：先方が書いたメールの手がかり → 件名 → こちらが送ったメールの宛名、の順に、
+ *     自社名（設定_振り分けの「会社名にしない言葉」）と代理店を除いた最初の名前
+ *     こちらが送ったメールからは、法人格つきの名前だけを使う（「○○の△△です」はこちらの名乗りなので）
+ * @param {string} subject
+ * @param {Array<Object>} list スレッドのメッセージ（古い順）{fromKind, companyHints}
+ * @param {Object} ctx routeThreads の ctx（companies, rules, agencyIndex）
+ * @return {?{company:{name:string}, by:string}}
+ */
+function companyFromHints(subject, list, ctx) {
+  var stop = {};
+  (ctx.rules['会社名にしない言葉'] || []).forEach(function (w) { stop[nameKey(w)] = true; });
+  var agencies = ctx.agencyIndex || {};
+  var byKey = {};
+  (ctx.companies || []).forEach(function (d) { byKey[d.key] = d; });
+  var hasForm = function (n) { return nameKey(n) !== cleanText(n).replace(/\s+/g, '').toLowerCase(); };
+  var groups = [];
+  // 先方の新しいメールから
+  list.slice().reverse().forEach(function (m) {
+    if (m.fromKind === SENDER_KIND.EXTERNAL) groups.push({ from: 'ext', names: String(m.companyHints || '').split('、') });
+  });
+  groups.push({ from: 'subject', names: companyHints(subject).map(function (h) { return h.name; }) });
+  list.slice().reverse().forEach(function (m) {
+    if (m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES) {
+      groups.push({ from: 'ours', names: String(m.companyHints || '').split('、').filter(hasForm) });
+    }
+  });
+  var usable = function (n) { var k = nameKey(n); return k.length >= 2 && !stop[k] && !agencies[k]; };
+  // 1. 辞書の会社と同じ名前
+  for (var i = 0; i < groups.length; i++) {
+    for (var j = 0; j < groups[i].names.length; j++) {
+      var n = groups[i].names[j];
+      if (n && usable(n) && byKey[nameKey(n)]) return { company: byKey[nameKey(n)], by: '署名など（' + n + '）' };
+    }
+  }
+  // 2. 辞書にない会社
+  for (i = 0; i < groups.length; i++) {
+    for (j = 0; j < groups[i].names.length; j++) {
+      n = groups[i].names[j];
+      if (n && usable(n)) return { company: { name: n }, by: '署名など・未登録の会社（' + n + '）' };
+    }
+  }
+  return null;
 }
 
 // ---- 人の直し（画面の「直す」から。入力_振り分けの修正・入力_ドメインの会社） ----

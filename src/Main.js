@@ -103,7 +103,11 @@ function menuReimportMail() {
   var ui = SpreadsheetApp.getUi();
   var ok = ui.alert('データ_メールとデータ_スレッドを作り直します。よろしいですか？', ui.ButtonSet.OK_CANCEL);
   if (ok !== ui.Button.OK) return;
-  ui.alert(runStep_('メールの取り込み直し', reimportMail).message);
+  var a = runStep_('メールの取り込み直し', reimportMail);
+  // 取り込み直したら、振り分けとやることも作り直す（会社名の手がかりなど、新しい列を使うため）
+  var msgs = [a.message];
+  if (a.ok) msgs.push(runStep_('振り分け', buildRouteTab).message, runStep_('やることの更新', buildTodoTab).message);
+  ui.alert(msgs.join('\n'));
 }
 
 function menuInstallSchedules() {

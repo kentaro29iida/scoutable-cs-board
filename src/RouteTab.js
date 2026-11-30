@@ -65,10 +65,13 @@ function buildRouteTab() {
       return String(settings[key] || '').split(/[,、\s]+/).map(function (s) { return s.trim().toLowerCase(); }).filter(function (s) { return s; });
     };
     var agencies = getAgencyIndex();
+    // 会社名の辞書：契約・ヨミ・受注に加えて、Zoho の取引先と商談（見込み客）の会社名も使う
     var names = [].concat(
       columnValues_(SHEETS.CONTRACTS, CONTRACT_HEADER, 'company'),
       columnValues_(SHEETS.YOMI, YOMI_HEADER, 'company'),
-      columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company'));
+      columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company'),
+      columnValues_(SHEETS.ZOHO_ACCOUNTS, ZOHO_ACCOUNT_HEADER, 'company'),
+      columnValues_(SHEETS.ZOHO_DEALS, ZOHO_DEAL_HEADER, 'company'));
     var ctx = {
       rules: routeRulesFrom(readTable_(SHEETS.ROUTE_RULES)),
       csGroups: list('CSのグループアドレス'),
@@ -76,6 +79,7 @@ function buildRouteTab() {
       members: activeMembers_(),
       agencyByDomain: agencyByDomain_(),
       companies: buildCompanyDictionary(names, agencies),
+      agencyIndex: agencies,
       knownDomains: knownDomains_()
     };
 
@@ -93,7 +97,8 @@ function buildRouteTab() {
       return {
         threadId: r[M('thread_id')], date: normalizeDateTime(r[M('date')]), fromEmail: r[M('from_email')],
         fromName: r[M('from_name')], fromKind: r[M('from_kind')], subject: r[M('subject')],
-        externalDomains: r[M('external_domains')], groups: r[M('groups')], excluded: r[M('excluded')], excerpt: r[M('excerpt')]
+        externalDomains: r[M('external_domains')], groups: r[M('groups')], excluded: r[M('excluded')], excerpt: r[M('excerpt')],
+        companyHints: r[M('company_hints')]
       };
     });
 
