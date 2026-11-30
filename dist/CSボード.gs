@@ -1431,6 +1431,8 @@ function updateThreads_(newRows) {
  * ルールを変えたあとに、過去の分にも当て直したいとき用。消すのは CSボード自身のタブだけ。
  */
 function reimportMail() {
+  // 先に Gmail を読めるか確かめる。読めないまま今のタブを消すと、取り込んだメールがなくなってしまう
+  Gmail.Users.Messages.list('me', { maxResults: 1 });
   withLock_(function () {
     PropertiesService.getScriptProperties().deleteProperty(MAIL_CURSOR_KEY_);
     PropertiesService.getScriptProperties().deleteProperty(MAIL_RECENT_KEY_);
