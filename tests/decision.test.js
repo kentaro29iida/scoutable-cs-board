@@ -94,3 +94,22 @@ test('再報告と取り消し：同じ日の再投稿は後を採る。あと�
   assert.ok(ds[2].cancelled);
   assert.ok(!ds[1].cancelled, 'アカウントの削除は受注の取り消しではない');
 });
+
+test('「〜まで」の延長と、翌年の年のない日付', () => {
+  const ext = '【スカウタブル(for人事) けいぞく受注】\n会社名：株式会社ミナト\n\n2026年6月22日～2026年12月21日（6ヶ月）→2ヶ月延長　2027年2月21日まで';
+  const a = J(g.parseDecisionPost(ext, '2026-11-16', ctx))[0];
+  assert.deepStrictEqual([a.start, a.end], ['2026-12-22', '2027-02-21']);
+  const tr = '【スカウタブル(for人事) トライアル受注】\n企業名：株式会社ヒカリ\n※備考※\n1/8~利用開始　※1/7：オンボーディング予定';
+  const b = J(g.parseDecisionPost(tr, '2026-11-19', ctx))[0];
+  assert.strictEqual(b.start, '2027-01-08');
+});
+
+test('同じ会社でも報告から日が離れた受注シートの行は「報告がない」', () => {
+  const res = J(g.matchDecisions(
+    [D({ posted: '2026-11-02 10:00', company: '株式会社ミナト' }), D({ posted: '2026-11-30 10:00', company: '株式会社ソラ' })],
+    [O({ row: 1, date: '2026-11-02', company: '株式会社ミナト' }), O({ row: 2, date: '2026-11-30', company: '株式会社ミナト' }),
+     O({ row: 3, date: '2026-11-30', company: '株式会社ソラ' })],
+    { before: 3, after: 3 }));
+  assert.deepStrictEqual(res.sheetOnly.map((o) => o.row), [2]);
+  assert.deepStrictEqual(res.extraRows, []);
+});

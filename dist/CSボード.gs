@@ -721,6 +721,19 @@ function parseDecisionPost(text, postedYmd, ctx) {
     var joined = normalizeJapaneseDates_(periodText.join(' '));
     var ps = findPeriods(joined, refYear);
     if (ps.length) { o.start = earliestStart(ps); o.end = latestEnd(ps); }
+    // 「→2ヶ月延長　2027/2/21まで」：「〜まで」の日付が後なら、そこまでの延長として読む（始まりは前の終わりの翌日）
+    var until = joined.match(/((?:\d{4}\/)?\d{1,2}\/\d{1,2})\s*まで/);
+    if (until && o.end) {
+      var u = readDate_(until[1], Number(o.end.slice(0, 4)));
+      var uYmd = u ? formatYmd(u.y, u.m, u.d) : '';
+      if (u && u.noYear && uYmd < o.end) uYmd = formatYmd(u.y + 1, u.m, u.d);
+      if (uYmd > o.end) { o.start = addDays_(o.end, 1); o.end = uYmd; }
+    }
+    // 年のない日付を投稿の年で補って、投稿よりずっと前になったら翌年のこと（11月の投稿の「1/8〜」）
+    if (o.start && daysBetween(o.start, postedYmd) > 90 && !/\d{4}\//.test(joined)) {
+      o.start = formatYmd(Number(o.start.slice(0, 4)) + 1, Number(o.start.slice(5, 7)), Number(o.start.slice(8, 10)));
+      if (o.end) o.end = formatYmd(Number(o.end.slice(0, 4)) + 1, Number(o.end.slice(5, 7)), Number(o.end.slice(8, 10)));
+    }
     var renew = autoRenewOf(b.lines.join(' '));
     o.autoRenew = renew === null ? '' : (renew ? 'あり' : 'なし');
     // 運用者が書かれていて会社名がないときは、運用者を会社とする（内部利用のエンドが別に書かれていれば上で置き換わる）
@@ -827,12 +840,21 @@ function matchDecisions(decisions, orders, win) {
   var first = days[0], last = days[days.length - 1];
   var inRange = !days.length ? [] : orders.filter(function (o) { return !usedRow[o.row] && o.date >= first && o.date <= last; });
   // 結び付いた報告と同じ会社の残りの行は「1件の報告に受注シートが複数行」（けいぞく＋ついか、期間の分割など）
-  var reported = {};
-  live.forEach(function (d, i) { if (byDecision[i]) keysOf(d).forEach(function (k) { reported[k] = true; }); });
+  // （同じ会社でも、報告から日が離れた受注は別の受注なので「報告がない」のほう）
+  var reportedDays = {};
+  live.forEach(function (d, i) {
+    if (byDecision[i]) keysOf(d).forEach(function (k) { (reportedDays[k] = reportedDays[k] || []).push(String(d.posted).slice(0, 10)); });
+  });
+  var isExtra = function (o) {
+    return (reportedDays[o.key] || []).some(function (day) {
+      var diff = daysBetween(day, o.date);
+      return diff >= -win.before && diff <= win.after;
+    });
+  };
   return {
     rows: rows,
-    extraRows: inRange.filter(function (o) { return reported[o.key]; }),
-    sheetOnly: inRange.filter(function (o) { return !reported[o.key]; })
+    extraRows: inRange.filter(isExtra),
+    sheetOnly: inRange.filter(function (o) { return !isExtra(o); })
   };
 }
 
