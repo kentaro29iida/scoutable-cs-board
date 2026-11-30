@@ -33,6 +33,9 @@ function chatRow_(m, tz) {
   ];
 }
 
+var DECISION_CHAT_SIG_KEY_ = 'DECISION_CHAT_SIGNATURE';
+var DECISION_UNCHANGED_MSG_ = '決定報告は前回から変わりなし';
+
 function importDecisionChat() {
   return withLock_(function () {
     var settings = getGeneralSettings();
@@ -51,7 +54,14 @@ function importDecisionChat() {
       token = res.nextPageToken;
     } while (token);
 
+    // 前回と中身が同じなら、書き直さない（10分おきに読むので、変わっていない回は軽く終える）
+    var sig = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, JSON.stringify(rows), Utilities.Charset.UTF_8));
+    var props = PropertiesService.getScriptProperties();
+    if (props.getProperty(DECISION_CHAT_SIG_KEY_) === sig && hasTab_(SHEETS.DECISIONS)) {
+      return DECISION_UNCHANGED_MSG_ + '（' + rows.length + '件）';
+    }
     replaceTextTab_(SHEETS.DECISIONS, CHAT_HEADER, rows);
+    props.setProperty(DECISION_CHAT_SIG_KEY_, sig);
     var struck = rows.filter(function (r) { return r[6] === true; }).length;
     var replies = rows.filter(function (r) { return r[5] === true; }).length;
     var msg = '決定報告 ' + rows.length + '件を読み取り（' + startDay + '〜。スレッドの返信 ' + replies + '件、取り消し線 ' + struck + '件）';

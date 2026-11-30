@@ -87,7 +87,7 @@ function getBoardData() {
              subject: r[L('subject')], before: r[L('before')], after: r[L('after')], reason: r[L('reason')], undone: r[L('undone')] };
   }), 20);
 
-  var st = PropertiesService.getScriptProperties().getProperty('STATUS_mail');
+  var freshness = dataFreshness_(settings, now, tz);
   return {
     me: { name: me.name, role: me.role, email: me.email },
     today: today,
@@ -100,7 +100,7 @@ function getBoardData() {
     // 担当を直すときの選択肢（名前と立場だけ）
     members: activeMembers_().filter(function (m) { return ['CS', 'セールス', '管理者'].indexOf(m.role) >= 0 && m.name; })
       .map(function (m) { return { name: m.name, role: m.role }; }),
-    lastMail: st ? JSON.parse(st).at : '',
+    freshness: freshness,
     generatedAt: Utilities.formatDate(now, tz, 'yyyy-MM-dd HH:mm:ss')
   };
 }
@@ -433,4 +433,37 @@ function rematchFromWeb() {
   importOrders();
   var msg = buildDecisionMatchTab();
   return { ok: true, message: '受注シートを読み直して照合しました。' + msg };
+}
+
+/**
+ * データの最終読み込み（画面の上に出す）。定期実行の直近の結果から、読み取りまで済んだ時刻と、遅れていないかを出す。
+ * 遅れ：決まった間隔の3回分（シートは2回分）を過ぎても読めていない、または直近が失敗。
+ */
+function dataFreshness_(settings, now, tz) {
+  var props = PropertiesService.getScriptProperties();
+  var mailMin = nearestAllowed_(settings['メールの取り込み間隔（分）'] || 5, MAIL_MINUTES_ALLOWED_);
+  var decMin = nearestAllowed_(settings['決定報告の読み取り間隔（分）'] || 10, MAIL_MINUTES_ALLOWED_);
+  var sheetHours = nearestAllowed_(settings['シートの読み直し間隔（時間）'] || 1, SHEET_HOURS_ALLOWED_);
+  var decWindow = decisionWindowOpen_(settings, now);
+  var items = [
+    { key: 'mail', label: 'メール', limitMin: mailMin * 3 + 2, every: mailMin + '分おき' },
+    { key: 'decisions', label: '決定報告', limitMin: decWindow ? decMin * 3 + 2 : sheetHours * 120 + 10, alt: 'sheets',
+      every: '平日 ' + (settings['決定報告を細かく読む時間帯'] || '09:00-20:00') + ' は' + decMin + '分おき、ほかは' + sheetHours + '時間おき' },
+    { key: 'sheets', label: '受注・請求・Zoho', limitMin: sheetHours * 120 + 10, every: sheetHours + '時間おき' }
+  ];
+  var read = function (k) { try { return JSON.parse(props.getProperty('STATUS_' + k) || 'null'); } catch (e) { return null; } };
+  var parse = function (at) { return at ? Utilities.parseDate(at, tz, 'yyyy-MM-dd HH:mm') : null; };
+  return items.map(function (it) {
+    var st = read(it.key);
+    var done = st ? (st.done || (st.ok ? st.at : '')) : '';
+    // 時間外の決定報告は、シートの読み直しと一緒に読むので、新しい方を出す
+    if (it.alt) {
+      var alt = read(it.alt), altDone = alt ? (alt.done || (alt.ok ? alt.at : '')) : '';
+      if (altDone > done) done = altDone;
+    }
+    var d = parse(done);
+    var ageMin = d ? Math.round((now.getTime() - d.getTime()) / 60000) : null;
+    return { label: it.label, every: it.every, done: done, ok: !st || st.ok !== false, stale: ageMin == null || ageMin > it.limitMin,
+             result: st ? String(st.result || '').slice(0, 160) : 'まだ自動では読んでいません' };
+  });
 }

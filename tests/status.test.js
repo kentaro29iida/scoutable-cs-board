@@ -100,3 +100,12 @@ test('社内の人から CS への連絡（不達の知らせなど）は未着�
   assert.strictEqual(r.state, '未着手');
   assert.match(r.reason, /社内から連絡/);
 });
+
+test('時間帯の判定：始まりは含み、終わりは含まない。日をまたぐ時間帯も読める', () => {
+  assert.strictEqual(g.inTimeWindow('09:00', '09:00-20:00'), true);
+  assert.strictEqual(g.inTimeWindow('19:59', '9:00〜20:00'), true);
+  assert.strictEqual(g.inTimeWindow('20:00', '09:00-20:00'), false);
+  assert.strictEqual(g.inTimeWindow('08:59', '09:00-20:00'), false);
+  assert.strictEqual(g.inTimeWindow('23:30', '22:00-06:00'), true);
+  assert.strictEqual(g.inTimeWindow('12:00', 'いつでも'), false);
+});

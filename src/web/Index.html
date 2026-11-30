@@ -14,7 +14,16 @@ header nav{display:flex;gap:4px}
 header nav a{color:#C9D2E8;text-decoration:none;padding:6px 10px;border-radius:7px;font-size:13px}
 header nav a.on{background:rgba(255,255,255,.14);color:#fff}
 header nav a.soon{opacity:.55;pointer-events:none}
-header .me{margin-left:auto;font-size:12px;color:#C9D2E8}
+header .me{font-size:12px;color:#C9D2E8}
+header .fresh{margin-left:auto;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;font-size:13px;color:#fff;
+  background:rgba(255,255,255,.10);border-radius:8px;padding:5px 12px}
+header .fresh .lb{color:#C9D2E8;font-size:12px}
+header .fresh .f{white-space:nowrap}
+header .fresh .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;background:#5BD27A}
+header .fresh .f.stale .dot{background:#F2B33D}
+header .fresh .f.ng .dot{background:#FF6B5B}
+header .fresh .f.stale b,header .fresh .f.ng b{color:#FFD58A}
+header .fresh .now{color:#C9D2E8;font-size:11px}
 main{display:flex;gap:12px;flex-wrap:wrap;padding:14px 20px 28px}
 .col{flex:999 1 640px;min-width:0;display:flex;flex-direction:column;gap:10px}
 aside{flex:0 1 270px;min-width:230px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;align-self:flex-start}
@@ -114,6 +123,7 @@ h1{margin:0;font-size:20px}
 <header>
   <span class="logo">CSボード</span>
   <nav aria-label="メインメニュー"><a class="on" href="#">対応一覧</a><a class="soon" href="#">ヨミ（準備中）</a><a class="soon" href="#">契約中（準備中）</a></nav>
+  <span class="fresh" id="fresh" aria-label="データの最終読み込み"></span>
   <span class="me" id="me"></span>
 </header>
 <main>
@@ -161,6 +171,17 @@ function roleOk(t) {
 function render() {
   var d = DATA; if (!d) return;
   document.getElementById('me').textContent = d.me.name + '（' + d.me.role + '）';
+  var fr = document.getElementById('fresh'); fr.textContent = '';
+  fr.append(el('span', 'lb', '最終読み込み'));
+  (d.freshness || []).forEach(function (f) {
+    var s = el('span', 'f' + (!f.ok ? ' ng' : f.stale ? ' stale' : ''));
+    s.title = f.label + '：' + f.every + 'に読み込み。' + (f.ok ? '' : '直近の自動実行が失敗しました。') +
+      (f.stale && f.ok ? '予定より遅れています。' : '') + '\n' + f.result;
+    var when = !f.done ? 'まだ' : f.done.slice(0, 10) === d.today ? f.done.slice(11, 16) : md(f.done) + ' ' + f.done.slice(11, 16);
+    s.append(el('span', 'dot'), document.createTextNode(f.label + ' '), el('b', null, when + (!f.ok ? '（失敗）' : f.stale ? '（遅れ）' : '')));
+    fr.append(s);
+  });
+  fr.append(el('span', 'now', '画面 ' + d.generatedAt.slice(11, 16)));
   var w = ['日', '月', '火', '水', '木', '金', '土'][new Date(d.today + 'T00:00:00').getDay()];
   document.getElementById('today').textContent = Number(d.today.slice(5, 7)) + '月' + Number(d.today.slice(8, 10)) + '日（' + w + '）';
   var c = d.board.counts, counts = document.getElementById('counts'); counts.textContent = '';
@@ -247,8 +268,7 @@ function render() {
     al.append(a);
   });
   if (!d.autoLog.length) al.append(el('div', 'empty', 'まだありません'));
-  document.getElementById('foot').textContent = 'メールの取り込み ' + (d.lastMail || '—') + '　／　画面の更新 ' + d.generatedAt.slice(11, 16) +
-    '（1分ごとに自動で更新）。チェックを入れると完了（元に戻せます）。行を押すと、理由とメールを見て直せます。';
+  document.getElementById('foot').textContent = '画面は1分ごとに自動で更新（読み込みの間隔は、上の「最終読み込み」の時刻にカーソルを合わせると出ます）。チェックを入れると完了（元に戻せます）。行を押すと、理由とメールを見て直せます。';
 }
 function clickable(node, threadId) {
   node.tabIndex = 0; node.setAttribute('role', 'button');
