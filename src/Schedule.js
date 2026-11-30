@@ -32,6 +32,9 @@ function scheduledSheets() {
     var props = PropertiesService.getScriptProperties();
     // 「追いかけ」は時間がたつだけで変わるので、やることの更新は毎回する
     var todo = runStep_('やることの更新', buildTodoTab).message;
+    // 決定報告は受注シートと別に増えるので、毎回読み直して照合する（1か月で数百件なので軽い）
+    todo += ' ／ ' + runStep_('決定報告の読み取り', importDecisionChat).message +
+      ' ／ ' + runStep_('決定報告の照合', buildDecisionMatchTab).message;
     var sig = sourcesSignature_();
     if (sig && props.getProperty('SHEETS_SIGNATURE') === sig) return todo + ' ／ シートは前回から変更がないので見送り';
     var result = runAll();

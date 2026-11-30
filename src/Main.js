@@ -14,7 +14,9 @@ function runAll() {
     runStep_('契約のまとめ', buildContractsTab),
     runStep_('ヨミの判定', buildYomiTab),
     runStep_('振り分け', buildRouteTab),
-    runStep_('やることの更新', buildTodoTab)
+    runStep_('やることの更新', buildTodoTab),
+    runStep_('決定報告の読み取り', importDecisionChat),
+    runStep_('決定報告の照合', buildDecisionMatchTab)
   ].map(function (r) { console.log(r.message); return r.message; });
 }
 
@@ -36,7 +38,7 @@ function onOpen() {
     .addItem('振り分けの確認を集計する', 'menuSummarizeRouteCheck')
     .addItem('やることの状態を更新する', 'menuBuildTodos')
     .addItem('自動の変更を元に戻す（番号を入力）', 'menuUndoAutoChange')
-    .addItem('決定報告を読み取る', 'menuImportDecisionChat')
+    .addItem('決定報告を読み取って照合する', 'menuImportDecisionChat')
     .addSeparator()
     .addItem('自動実行を設定する（設定_全般の間隔で）', 'menuInstallSchedules')
     .addItem('自動実行を止める', 'menuRemoveSchedules')
@@ -144,5 +146,7 @@ function menuUndoAutoChange() {
 }
 
 function menuImportDecisionChat() {
-  SpreadsheetApp.getUi().alert(runStep_('決定報告の読み取り', importDecisionChat).message);
+  var a = runStep_('決定報告の読み取り', importDecisionChat);
+  var b = a.ok ? runStep_('決定報告の照合', buildDecisionMatchTab) : null;
+  SpreadsheetApp.getUi().alert(a.message + (b ? '\n' + b.message : ''));
 }

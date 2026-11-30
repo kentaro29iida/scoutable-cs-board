@@ -16,7 +16,9 @@ function runAll() {
     runStep_('契約のまとめ', buildContractsTab),
     runStep_('ヨミの判定', buildYomiTab),
     runStep_('振り分け', buildRouteTab),
-    runStep_('やることの更新', buildTodoTab)
+    runStep_('やることの更新', buildTodoTab),
+    runStep_('決定報告の読み取り', importDecisionChat),
+    runStep_('決定報告の照合', buildDecisionMatchTab)
   ].map(function (r) { console.log(r.message); return r.message; });
 }
 
@@ -38,7 +40,7 @@ function onOpen() {
     .addItem('振り分けの確認を集計する', 'menuSummarizeRouteCheck')
     .addItem('やることの状態を更新する', 'menuBuildTodos')
     .addItem('自動の変更を元に戻す（番号を入力）', 'menuUndoAutoChange')
-    .addItem('決定報告を読み取る', 'menuImportDecisionChat')
+    .addItem('決定報告を読み取って照合する', 'menuImportDecisionChat')
     .addSeparator()
     .addItem('自動実行を設定する（設定_全般の間隔で）', 'menuInstallSchedules')
     .addItem('自動実行を止める', 'menuRemoveSchedules')
@@ -146,7 +148,9 @@ function menuUndoAutoChange() {
 }
 
 function menuImportDecisionChat() {
-  SpreadsheetApp.getUi().alert(runStep_('決定報告の読み取り', importDecisionChat).message);
+  var a = runStep_('決定報告の読み取り', importDecisionChat);
+  var b = a.ok ? runStep_('決定報告の照合', buildDecisionMatchTab) : null;
+  SpreadsheetApp.getUi().alert(a.message + (b ? '\n' + b.message : ''));
 }
 
 // ===== Billing.js =====
@@ -334,7 +338,10 @@ var SHEETS = {
   TODOS: 'データ_やること',
   AUTO_LOG: 'データ_自動の記録',
   MANUAL_STATES: '入力_状態',
-  DECISIONS: 'データ_決定報告'
+  DECISIONS: 'データ_決定報告',
+  DECISION_MATCH: 'データ_決定報告の照合',
+  HEADINGS: '設定_見出し',
+  FIELD_ALIASES: '設定_項目名の別名'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */
@@ -586,6 +593,315 @@ function buildContractsTab() {
       (zoho.length ? '' : '。Zoho の CSV がまだないので、受注と請求だけでまとめた') +
       '。段階：' + Object.keys(stages).map(function (k) { return k + ' ' + stages[k]; }).join('、');
     log_('契約のまとめ', flagged ? '確認' : 'OK', out.length, msg);
+    return msg;
+  });
+}
+
+// ===== DecisionParse.js =====
+/**
+ * 手順8：決定報告の投稿を受注に分解する（純粋関数）。要件定義 §17.3・§18.3。
+ *
+ *   【スカウタブル(for人事) 正規受注】　※再販
+ *   会社名：架空商事株式会社
+ *   媒体：OfferBox
+ *   月額：21,000円
+ *   経由：架空代理店
+ *   菊池用：2026年11月30日～2027年2月28日　※自動更新無し
+ *
+ * 見出しで受注の種類を、項目名の別名（設定_項目名の別名）で項目を読む。1つの投稿に見出しが2つあれば2件の受注。
+ * 見出しの言葉と種類の対応は設定_見出しから渡す（コードに書かない）。
+ */
+
+/** 見出しの行（【…受注…】）。 */
+var DECISION_HEADING_RE_ = /【[^】]*受注[^】]*】/;
+
+/**
+ * 見出しの言葉から受注の種類を決める。設定_見出しの上から順に当て、最後に当たったものを採る
+ * （「正規受注」のあとに「単価UP」、「けいぞく受注」のあとに「ついか受注」のように、詳しいものを下に書く）。
+ * @param {string} heading 見出しの行（】の後ろの「※再販」なども含む）
+ * @param {Array<{pattern:string, type:string}>} headingRules
+ */
+function decisionKind(heading, headingRules) {
+  var t = cleanText(heading).replace(/\s+/g, '').toLowerCase();
+  var hit = '';
+  headingRules.forEach(function (r) {
+    if (t.indexOf(cleanText(r.pattern).replace(/\s+/g, '').toLowerCase()) >= 0) hit = r.type;
+  });
+  return hit;
+}
+
+/** 「2026年11月3日」を「2026/11/3」にして、期間の読み取り（findPeriods）が読める形にする。 */
+function normalizeJapaneseDates_(text) {
+  return cleanText(text)
+    .replace(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/g, '$1/$2/$3')
+    .replace(/(\d{1,2})\s*月\s*(\d{1,2})\s*日/g, '$1/$2')
+    .replace(/[(（]\s*[月火水木金土日](?:曜日?)?\s*[)）]/g, '');
+}
+
+/**
+ * 1行を「項目名：値」に分ける。項目名は別名表で決める。当たらなければ null。
+ * @param {Array<{field:string, alias:string}>} aliases 長い別名から順に並べたもの
+ */
+function decisionField_(line, aliases) {
+  var t = cleanText(line).replace(/^[▪■●・\-\s]+/, '');
+  for (var i = 0; i < aliases.length; i++) {
+    var a = aliases[i].alias;
+    if (t.indexOf(a) !== 0) continue;
+    var rest = t.slice(a.length);
+    var m = rest.match(/^\s*[:：]\s*(.*)$/);
+    if (m) return { field: aliases[i].field, alias: a, value: m[1].trim() };
+  }
+  return null;
+}
+
+/** 金額（「21,000円」「1.4万円」）を数にする。読めなければ ''。 */
+function amountOf_(s) {
+  var t = cleanText(s).replace(/,/g, '');
+  var m = t.match(/(\d+(?:\.\d+)?)\s*万/);
+  if (m) return Math.round(Number(m[1]) * 10000);
+  m = t.match(/(\d{3,})/);
+  return m ? Number(m[1]) : '';
+}
+
+/**
+ * 決定報告の投稿を受注に分ける。
+ * @param {string} text 投稿の本文
+ * @param {string} postedYmd 投稿日（年のない期間の年を補う）
+ * @param {Object} ctx {headingRules:[{pattern,type}], aliases:[{field,alias}]}
+ * @return {Array<Object>} {kind, heading, company, operator, agency, media, amount, start, end, autoRenew, onbo, resale, internal}
+ */
+function parseDecisionPost(text, postedYmd, ctx) {
+  var lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  var aliases = ctx.aliases.slice().sort(function (a, b) { return b.alias.length - a.alias.length; });
+  var blocks = [], cur = null;
+  lines.forEach(function (line) {
+    if (DECISION_HEADING_RE_.test(line)) {
+      cur = { heading: cleanText(line), lines: [] };
+      blocks.push(cur);
+    } else if (cur) {
+      cur.lines.push(line);
+    }
+  });
+  var refYear = Number(String(postedYmd).slice(0, 4));
+  return blocks.map(function (b) {
+    var o = { kind: decisionKind(b.heading, ctx.headingRules), heading: b.heading, company: '', operator: '', agency: '',
+              media: '', amount: '', start: '', end: '', autoRenew: '', onbo: '',
+              resale: /再販/.test(b.heading), internal: /内部利用/.test(b.heading) };
+    var periodText = [];
+    b.lines.forEach(function (line) {
+      var f = decisionField_(line, aliases);
+      if (!f) {
+        // 項目名のない行（「菊池用」なしで期間だけ書いた行など）も、期間の手がかりにする
+        if (/\d{1,4}[\/年]\d{1,2}/.test(line)) periodText.push(line);
+        return;
+      }
+      var v = f.value;
+      if (f.field === '会社') {
+        if (!o.company) o.company = v;
+      } else if (f.field === '利用企業') {
+        // 「エンド：○○」か「利用形態：内部利用（エンド：○○）」のときだけ、○○を利用企業として読む。
+        // 「利用形態：エンド利用、…」は内部利用ではない（会社名のまま）
+        var end = f.alias === 'エンド' ? [null, v] : v.match(/エンド\s*[:：]\s*([^)）、,]+)/);
+        if (end && end[1].trim()) { o.operator = o.operator || o.company; o.company = end[1].trim(); o.internal = true; }
+        else if (/内部利用/.test(v)) o.internal = true;
+      } else if (f.field === '代理店') {
+        if (!o.agency) o.agency = v;
+      } else if (f.field === '媒体') {
+        o.media = v;
+      } else if (f.field === '金額') {
+        if (o.amount === '') o.amount = amountOf_(v);
+      } else if (f.field === '期間') {
+        periodText.push(v);
+      } else if (f.field === 'オンボ') {
+        o.onbo = v;
+      }
+      // 「利用期間：11/18～12/17（1ヶ月）、自動更新無し、オンボ無」のように1行に入っていることもある
+      if (/オンボ\s*(無|なし|不要)/.test(v) && !o.onbo) o.onbo = 'なし';
+    });
+    var joined = normalizeJapaneseDates_(periodText.join(' '));
+    var ps = findPeriods(joined, refYear);
+    if (ps.length) { o.start = earliestStart(ps); o.end = latestEnd(ps); }
+    var renew = autoRenewOf(b.lines.join(' '));
+    o.autoRenew = renew === null ? '' : (renew ? 'あり' : 'なし');
+    // 運用者が書かれていて会社名がないときは、運用者を会社とする（内部利用のエンドが別に書かれていれば上で置き換わる）
+    o.company = parseCompanyCell(o.company).company || cleanText(o.company);
+    o.operator = o.operator ? (parseCompanyCell(o.operator).company || cleanText(o.operator)) : '';
+    return o;
+  });
+}
+
+/**
+ * 同じ会社・同じ種類の受注が短い間に2回報告されたら、後のものだけを残す（訂正の再投稿、「前回の決定報告」の貼り直し）。
+ * @param {Array<Object>} decisions 投稿の古い順
+ * @param {number} days 何日以内の再報告を同じ受注とみなすか
+ * @return {Array<Object>} 各受注に superseded（後の投稿で置き換わった）を付けたもの
+ */
+function markReposts(decisions, days) {
+  return decisions.map(function (d, i) {
+    var k = nameKey(d.company);
+    var later = decisions.slice(i + 1).filter(function (x) {
+      // 同じ投稿の中の2件目（1つの投稿で2つの受注）は再報告ではない
+      if (x.messageId && x.messageId === d.messageId) return false;
+      return x.kind === d.kind && nameKey(x.company) === k && k &&
+        daysBetween(String(d.posted).slice(0, 10), String(x.posted).slice(0, 10)) <= days;
+    })[0];
+    return Object.assign({}, d, { superseded: later ? later.posted : '' });
+  });
+}
+
+/**
+ * あとの投稿（スレッドの返信を含む）で取り消された受注に印をつける。
+ * 例：「先ほどトライアル受注上げた株式会社キャパ様ですが、…トライアル無しになりました。Orders削除をお願いいたします」
+ * @param {Array<Object>} decisions
+ * @param {Array<{posted:string, text:string}>} posts すべての投稿
+ * @param {string[]} cancelWords 取り消しの言葉（設定_全般）
+ * @param {number} days 投稿から何日以内の取り消しを見るか
+ */
+function markCancellations(decisions, posts, cancelWords, days) {
+  return decisions.map(function (d) {
+    var k = nameKey(d.company);
+    var day = String(d.posted).slice(0, 10);
+    var hit = k && posts.filter(function (p) {
+      if (String(p.posted) <= String(d.posted)) return false;
+      if (daysBetween(day, String(p.posted).slice(0, 10)) > days) return false;
+      if (DECISION_HEADING_RE_.test(p.text)) return false; // 新しい受注報告は取り消しではない
+      return nameKey(p.text).indexOf(k) >= 0 && firstHit_(p.text, cancelWords);
+    })[0];
+    return Object.assign({}, d, { cancelled: hit ? hit.posted : '' });
+  });
+}
+
+/**
+ * 決定報告の受注と受注シートを照合する（§18.2）。受注シートを正とし、ずれは「確認してください」として出す。
+ * 日付の差が小さい組から順に結び付ける。
+ * @param {Array<Object>} decisions markReposts・markCancellations を通したもの
+ * @param {Array<Object>} orders データ_受注の行 {row, date, kind, company, key, start, end}
+ * @param {{before:number, after:number}} win 投稿日から何日前〜何日後の受注シートの行を同じ受注とみなすか
+ * @return {{rows:Array<Object>, sheetOnly:Array<Object>, extraRows:Array<Object>}}
+ */
+function matchDecisions(decisions, orders, win) {
+  var live = decisions.filter(function (d) { return d.kind && d.kind !== '取り込まない' && !d.superseded && !d.cancelled; });
+  var keysOf = function (d) { return [nameKey(d.company), nameKey(d.operator)].filter(function (k) { return k; }); };
+  var pairs = [];
+  live.forEach(function (d, i) {
+    var day = String(d.posted).slice(0, 10), keys = keysOf(d);
+    orders.forEach(function (o) {
+      var diff = daysBetween(day, o.date);
+      if (diff < -win.before || diff > win.after) return;
+      var exact = keys.indexOf(o.key) >= 0;
+      var loose = !exact && keys.some(function (k) {
+        return k.length >= 3 && o.key.length >= 3 && (o.key.indexOf(k) >= 0 || k.indexOf(o.key) >= 0);
+      });
+      // 同じ会社の受注が複数あるときは、期間が合う組を先に結び付ける
+      var periodGap = (d.start && o.start && d.start !== o.start ? 0.5 : 0) + (d.end && o.end && d.end !== o.end ? 0.5 : 0);
+      if (exact || loose) pairs.push({ i: i, o: o, score: Math.abs(diff) + (exact ? 0 : 100) + periodGap });
+    });
+  });
+  pairs.sort(function (a, b) { return a.score - b.score || a.i - b.i; });
+  var byDecision = {}, usedRow = {};
+  pairs.forEach(function (p) {
+    if (byDecision[p.i] || usedRow[p.o.row]) return;
+    byDecision[p.i] = p.o; usedRow[p.o.row] = true;
+  });
+
+  var rows = decisions.map(function (d) {
+    var r = Object.assign({}, d, { orderRow: '', notes: [] });
+    if (!d.kind || d.kind === '取り込まない') { r.result = '対象外'; return r; }
+    if (d.superseded) { r.result = '再報告で置き換わった（' + d.superseded + '）'; return r; }
+    if (d.cancelled) { r.result = '取り消し（' + d.cancelled + ' の投稿）'; return r; }
+    var o = byDecision[live.indexOf(d)];
+    if (!o) { r.result = '記入漏れの候補（決定報告にあり、受注シートにない）'; return r; }
+    r.orderRow = o.row;
+    if (d.start && o.start && d.start !== o.start) r.notes.push('開始日：決定報告 ' + d.start + '／受注シート ' + o.start);
+    if (d.end && o.end && d.end !== o.end) r.notes.push('終了日：決定報告 ' + d.end + '／受注シート ' + o.end);
+    var chatNew = d.kind === '本契約', chatCont = d.kind === '延長' || d.kind === '延長の候補';
+    if (o.kind !== 'トライアル' && ((chatNew && o.kind === '延長') || (chatCont && o.kind === '本契約'))) {
+      r.notes.push('新規か継続か：決定報告 ' + d.kind + '／受注シート ' + o.kind);
+    }
+    if ((d.kind === 'トライアル') !== (o.kind === 'トライアル')) r.notes.push('トライアルか：決定報告 ' + d.kind + '／受注シート ' + o.kind);
+    r.result = r.notes.length ? '食い違い' : '一致';
+    return r;
+  });
+
+  var days = live.map(function (d) { return String(d.posted).slice(0, 10); }).sort();
+  var first = days[0], last = days[days.length - 1];
+  var inRange = !days.length ? [] : orders.filter(function (o) { return !usedRow[o.row] && o.date >= first && o.date <= last; });
+  // 結び付いた報告と同じ会社の残りの行は「1件の報告に受注シートが複数行」（けいぞく＋ついか、期間の分割など）
+  var reported = {};
+  live.forEach(function (d, i) { if (byDecision[i]) keysOf(d).forEach(function (k) { reported[k] = true; }); });
+  return {
+    rows: rows,
+    extraRows: inRange.filter(function (o) { return reported[o.key]; }),
+    sheetOnly: inRange.filter(function (o) { return !reported[o.key]; })
+  };
+}
+
+// ===== DecisionTab.js =====
+/**
+ * 手順8：決定報告を受注に分け、受注シートと照合して「データ_決定報告の照合」に書き出す（§18.2）。
+ * 受注シートを正とし、ずれは「確認してください」として出す。
+ */
+
+var DECISION_MATCH_HEADER = [
+  '投稿日時 (posted)', '投稿者 (sender)', '種類 (kind)', '会社 (company)', '運用会社 (operator)', '代理店 (agency)',
+  '媒体 (media)', '金額 (amount)', '開始 (start)', '終了 (end)', '自動更新 (auto_renew)', 'オンボ (onbo)',
+  '結果 (result)', '受注シートの行 (order_row)', '食い違いの中身 (notes)', '見出し (heading)', 'メッセージID (message_id)'
+];
+
+function buildDecisionMatchTab() {
+  return withLock_(function () {
+    var settings = getGeneralSettings();
+    var tz = boardTimeZone_(settings);
+    var C = function (k) { return headerIndex(CHAT_HEADER, k); };
+    var posts = displayRows_(SHEETS.DECISIONS, CHAT_HEADER.length).map(function (r) {
+      return { id: r[C('message_id')], posted: normalizeDateTime(r[C('created')]), sender: r[C('sender')],
+               reply: String(r[C('is_reply')]).toUpperCase() === 'TRUE', struck: String(r[C('struck')]).toUpperCase() === 'TRUE',
+               text: r[C('text')] };
+    }).sort(function (a, b) { return a.posted.localeCompare(b.posted); });
+
+    var ctx = {
+      headingRules: readTable_(SHEETS.HEADINGS).map(function (r) { return { pattern: String(r[0]), type: String(r[1] || '') }; }),
+      aliases: readTable_(SHEETS.FIELD_ALIASES).map(function (r) { return { field: String(r[0]).trim(), alias: cleanText(r[1]) }; })
+        .filter(function (a) { return a.field && a.alias; })
+    };
+    var decisions = [];
+    posts.forEach(function (p) {
+      if (p.reply || p.struck) return; // スレッドの返信は依頼・訂正の連絡、取り消し線は訂正の印
+      parseDecisionPost(p.text, p.posted.slice(0, 10), ctx).forEach(function (d) {
+        decisions.push(Object.assign(d, { posted: p.posted, sender: p.sender, messageId: p.id }));
+      });
+    });
+    decisions = markReposts(decisions, Number(settings['決定報告の再報告とみなす日数'] || 1));
+    decisions = markCancellations(decisions, posts, requireList_(settings, '決定報告の取り消しの言葉'), 14);
+
+    var O = function (k) { return headerIndex(ORDER_HEADER, k); };
+    var toYmd = function (v) { return normalizeDateCell(v, tz); };
+    var orders = (hasTab_(SHEETS.ORDERS) ? readTable_(SHEETS.ORDERS) : []).map(function (r) {
+      return { row: r[O('row')], date: toYmd(r[O('order_date')]), kind: r[O('kind')], company: r[O('company')],
+               key: String(r[O('company_key')]), start: toYmd(r[O('start')]), end: toYmd(r[O('end')]) };
+    });
+    var win = Number(settings['決定報告と受注シートを結び付ける日数'] || 3);
+    var res = matchDecisions(decisions, orders, { before: win, after: win });
+
+    var rows = res.rows.map(function (r) {
+      return [r.posted, r.sender, r.kind, r.company, r.operator, r.agency, r.media, r.amount, r.start, r.end,
+        r.autoRenew, r.onbo, r.result, r.orderRow, r.notes.join('、'), r.heading, r.messageId];
+    });
+    res.sheetOnly.forEach(function (o) {
+      rows.push([o.date, '', o.kind, o.company, '', '', '', '', o.start, o.end, '', '',
+        '決定報告に報告がない（受注シートだけ）', o.row, '', '', '']);
+    });
+    res.extraRows.forEach(function (o) {
+      rows.push([o.date, '', o.kind, o.company, '', '', '', '', o.start, o.end, '', '',
+        '1件の報告に受注シートが複数行', o.row, '', '', '']);
+    });
+    replaceTextTab_(SHEETS.DECISION_MATCH, DECISION_MATCH_HEADER, rows);
+
+    var count = {};
+    res.rows.forEach(function (r) { var k = r.result.replace(/（.*$/, ''); count[k] = (count[k] || 0) + 1; });
+    var msg = '決定報告の受注 ' + res.rows.length + '件を照合（' + Object.keys(count).map(function (k) { return k + ' ' + count[k]; }).join('、') +
+      '）。受注シートだけ ' + res.sheetOnly.length + '件、1件の報告に複数行 ' + res.extraRows.length + '件';
+    log_('決定報告の照合', 'OK', res.rows.length, msg);
     return msg;
   });
 }
@@ -2193,6 +2509,9 @@ function scheduledSheets() {
     var props = PropertiesService.getScriptProperties();
     // 「追いかけ」は時間がたつだけで変わるので、やることの更新は毎回する
     var todo = runStep_('やることの更新', buildTodoTab).message;
+    // 決定報告は受注シートと別に増えるので、毎回読み直して照合する（1か月で数百件なので軽い）
+    todo += ' ／ ' + runStep_('決定報告の読み取り', importDecisionChat).message +
+      ' ／ ' + runStep_('決定報告の照合', buildDecisionMatchTab).message;
     var sig = sourcesSignature_();
     if (sig && props.getProperty('SHEETS_SIGNATURE') === sig) return todo + ' ／ シートは前回から変更がないので見送り';
     var result = runAll();

@@ -21,7 +21,10 @@ var SHEETS = {
   TODOS: 'データ_やること',
   AUTO_LOG: 'データ_自動の記録',
   MANUAL_STATES: '入力_状態',
-  DECISIONS: 'データ_決定報告'
+  DECISIONS: 'データ_決定報告',
+  DECISION_MATCH: 'データ_決定報告の照合',
+  HEADINGS: '設定_見出し',
+  FIELD_ALIASES: '設定_項目名の別名'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */
