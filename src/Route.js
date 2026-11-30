@@ -168,6 +168,9 @@ function routeThreads(threads, msgs, ctx) {
   msgs.forEach(function (m) { if (!m.excluded) (byThread[m.threadId] = byThread[m.threadId] || []).push(m); });
   var memberByEmail = {};
   ctx.members.forEach(function (m) { memberByEmail[String(m.email).toLowerCase()] = m; });
+  // 担当の終了日を過ぎた人には、新しく担当を振らない（返信した人の見分けには使う）
+  var gone = {};
+  ctx.members.forEach(function (m) { if (m.until && ctx.today && ctx.today > m.until) gone[m.name] = true; });
   var free = R['フリーメール'] || [];
   // フォームや通知のサービス（設定_振り分けの「〜（送信元）」）のドメインは、会社のドメインにしない
   var serviceSenders = [].concat(R['CSへ（送信元）'] || [], R['セールスへ（送信元）'] || [], R['対応不要（送信元）'] || [])
@@ -295,13 +298,13 @@ function routeThreads(threads, msgs, ctx) {
     var side = route === ROUTE.CS ? 'CS' : (route === ROUTE.SALES || route === ROUTE.APPLY) ? 'SALES' : '';
     for (var i = list.length - 1; i >= 0 && !owner; i--) {
       var who = replierOf_(list[i]);
-      if (who && who.side === side) { owner = who.name; ownerBy = 'このスレッドで返信した人'; }
+      if (who && who.side === side && !gone[who.name]) { owner = who.name; ownerBy = 'このスレッドで返信した人'; }
     }
     // 返信した人がいなければ、先方のメールの宛名（書き出しの「○○様」）
     for (i = list.length - 1; i >= 0 && !owner && side; i--) {
       if (list[i].fromKind !== SENDER_KIND.EXTERNAL) continue;
       var to = addresseeOf_(list[i].excerpt, ctx.members);
-      if (to && (side === 'CS' ? to.role === 'CS' : to.role === 'セールス')) { owner = to.name; ownerBy = '先方のメールの宛名'; }
+      if (to && !gone[to.name] && (side === 'CS' ? to.role === 'CS' : to.role === 'セールス')) { owner = to.name; ownerBy = '先方のメールの宛名'; }
     }
 
     // 会社がわからず代理店だけわかるものは、代理店の名前を出す（代理店そのものとのやり取りのことが多い）
@@ -323,7 +326,7 @@ function routeThreads(threads, msgs, ctx) {
     var key = nameKey(f.company.name);
     f.list.forEach(function (m) {
       var who = replierOf_(m);
-      if (!who) return;
+      if (!who || gone[who.name]) return;
       var h = history[key + '|' + who.side];
       if (!h || String(m.date) >= h.date) history[key + '|' + who.side] = { name: who.name, date: String(m.date) };
     });
@@ -334,7 +337,7 @@ function routeThreads(threads, msgs, ctx) {
     var key = nameKey(o.company);
     var h = history[key + '|' + o.side];
     if (h) { o.owner = h.name; o.ownerBy = '同じ会社のほかのやり取りで返信した人（' + h.date.slice(0, 10) + '）'; return; }
-    if (o.side === 'SALES' && deals[key]) { o.owner = deals[key]; o.ownerBy = 'Zoho 商談の担当'; }
+    if (o.side === 'SALES' && deals[key] && !gone[deals[key]]) { o.owner = deals[key]; o.ownerBy = 'Zoho 商談の担当'; }
   });
   out.forEach(function (o) { delete o.side; });
   return out;

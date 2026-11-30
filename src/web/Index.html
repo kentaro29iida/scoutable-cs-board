@@ -42,8 +42,16 @@ h1{margin:0;font-size:20px}
 .panel .row .st{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .panel .row .ch,.it .ch{color:#A3A099;font-size:15px;text-align:right}
 .panel .row .tw{min-width:0}
-.panel .row .tw b{display:block;font-weight:600}
+.panel .row .tw b{font-weight:700}
+.panel .row .tw .line1{display:block}
+.panel .row .tw > b{display:block}
 .panel .row .tw .sub{display:block;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.panel .grp{font-weight:700;font-size:12px;color:var(--stripText);padding:8px 4px 2px;border-top:1px solid #F0EEE9}
+.panel .grp:first-child{border-top:0}
+.panel .grp .n{color:var(--mut);font-weight:400;margin-left:6px}
+.panel.rev .row{grid-template-columns:110px minmax(0,1fr) 92px 92px 14px}
+.panel .row .who{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.it .c3{font-weight:700}
 .kd{display:inline-block;font-size:10px;padding:1px 6px;border-radius:4px;white-space:nowrap}
 .kd-mail{background:#EDE7F3;color:#5B2A70}.kd-dec{background:#E6EEF8;color:#1F4E8C}
 .cmp{width:100%;border-collapse:collapse;font-size:12px}
@@ -140,7 +148,7 @@ h1{margin:0;font-size:20px}
     <div class="strip" id="waitStrip"><b id="waitTitle"></b><span class="mut">先方から返信が来たら、または返事がないまま期日が来たら、自動で下のリストに戻ります。行を押すと中身を見て状態を変えられます</span><button id="waitBtn">一覧を開く</button></div>
     <div class="panel" id="waitPanel" hidden></div>
     <div class="strip" id="revStrip"><b id="revTitle"></b><span class="mut">システムが決めきれなかったものと、決定報告と受注シートのずれ。行を押すと、見比べて片づけられます</span><span class="mut" id="revHidden"></span><button id="revBtn">中身を見る</button></div>
-    <div class="panel" id="revPanel" hidden></div>
+    <div class="panel rev" id="revPanel" hidden></div>
     <div id="groups"></div>
     <div class="foot" id="foot"></div>
   </div>
@@ -197,7 +205,17 @@ function render() {
 
   document.getElementById('waitTitle').textContent = '先方待ち・社内待ち ' + d.board.waiting.length + '件';
   var wp = document.getElementById('waitPanel'); wp.textContent = '';
-  d.board.waiting.forEach(function (t) {
+  // 種別（社内待ち・先方待ち）ごとに、追いかけの日が近い順
+  var lastState = null;
+  d.board.waiting.slice().sort(function (a, b) {
+    return (a.state === '社内待ち' ? 0 : 1) - (b.state === '社内待ち' ? 0 : 1) || String(a.followOn || '9').localeCompare(String(b.followOn || '9'));
+  }).forEach(function (t) {
+    if (t.state !== lastState) {
+      lastState = t.state;
+      var gh = el('div', 'grp', t.state);
+      gh.append(el('span', 'n', d.board.waiting.filter(function (x) { return x.state === t.state; }).length + '件'));
+      wp.append(gh);
+    }
     var r = el('div', 'row click');
     var tw = el('span', 'tw');
     tw.append(el('b', t.company ? null : 'unk', short(t.company) || '（会社未特定）'), el('span', 'sub', t.subject));
@@ -209,15 +227,27 @@ function render() {
 
   document.getElementById('revTitle').textContent = '要確認 ' + d.reviews.length + '件';
   var rp = document.getElementById('revPanel'); rp.textContent = '';
+  var lastType = null;
   d.reviews.forEach(function (x) {
+    var type = x.kind === 'メールの振り分け' ? 'メールの振り分け' : x.title;
+    if (type !== lastType) {
+      lastType = type;
+      var gh = el('div', 'grp', type);
+      gh.append(el('span', 'n', d.reviews.filter(function (y) { return (y.kind === 'メールの振り分け' ? 'メールの振り分け' : y.title) === type; }).length + '件'));
+      rp.append(gh);
+    }
     var r = el('div', 'row click');
     var mail = x.kind === 'メールの振り分け';
     var kd = el('span', 'st'); kd.append(el('span', 'kd ' + (mail ? 'kd-mail' : 'kd-dec'), mail ? 'メール' : '決定報告'),
       document.createTextNode(' ' + (mail ? '振り分け' : REVIEW_LABEL[x.title] || x.title)));
     kd.title = mail ? 'メールの振り分け' : x.title;
     var tw = el('span', 'tw');
-    tw.append(el('b', null, (short(x.company) || '（会社未特定）') + '：' + x.todo), el('span', 'sub', mail ? x.title + '　' + x.detail : x.detail));
-    r.append(kd, tw, el('span', 'mut dt', x.date.slice(5, 16)), el('span', 'ch', '›'));
+    var line = el('span', 'line1');
+    line.append(el('b', x.company ? null : 'unk', short(x.company) || '（会社未特定）'), document.createTextNode('：' + x.todo));
+    tw.append(line, el('span', 'sub', mail ? x.title + '　' + x.detail : x.detail));
+    var who = el('span', 'who' + (x.reviewer ? '' : ' unk'), x.reviewer || '未割当');
+    who.title = x.reviewer ? '担当：' + x.reviewer + '（' + x.reviewerBy + '）' : '';
+    r.append(kd, tw, who, el('span', 'mut dt', x.date.slice(5, 16)), el('span', 'ch', '›'));
     if (mail) clickable(r, x.threadId);
     else { r.tabIndex = 0; r.setAttribute('role', 'button'); r.onclick = function () { openReview(x.key); };
       r.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openReview(x.key); } }; }
@@ -346,6 +376,25 @@ function renderReview(d) {
   if (it.notes) dr.append(el('div', 'hist', '食い違い：' + it.notes));
   if (o && (o.flags || o.notes)) dr.append(el('div', 'hist', '受注シートの読み取りメモ：' + [o.flags, o.notes].filter(Boolean).join('／')));
 
+  // 担当（一覧と同じ振り方。変えられる）
+  var listItem = (DATA && DATA.reviews || []).filter(function (y) { return y.key === it.key; })[0] || {};
+  var reviewer = listItem.reviewer || d.reviewer, reviewerBy = listItem.reviewerBy || d.reviewerBy;
+  dr.append(el('h3', null, '担当'));
+  var wr = el('div', 'btns'); wr.style.alignItems = 'center';
+  wr.append(el('b', reviewer ? null : 'unk', reviewer || '未割当'), el('span', 'hist', reviewer ? '（' + reviewerBy + '）' : ''));
+  if (d.canResolve && d.csNames.length) {
+    var sel = el('select'); sel.style.marginLeft = 'auto';
+    var o0 = el('option', null, '担当を変える…'); o0.value = ''; sel.append(o0);
+    d.csNames.forEach(function (n) { var o = el('option', null, n); o.value = n; sel.append(o); });
+    sel.onchange = function () {
+      if (!sel.value) return;
+      google.script.run.withSuccessHandler(function (r) { toast(r.message); load(true); setTimeout(function () { openReview(it.key); }, 800); })
+        .withFailureHandler(function (e) { toast('変えられませんでした：' + e.message); }).resolveReviewFromWeb(it.key, '担当', sel.value);
+    };
+    wr.append(sel);
+  }
+  dr.append(wr);
+
   if (d.canResolve) {
     dr.append(el('h3', null, '片づける'));
     var box = el('div', 'fix');
@@ -379,7 +428,9 @@ function renderReview(d) {
   }
   if (d.history.length) {
     dr.append(el('h3', null, '記録'));
-    d.history.forEach(function (x) { dr.append(el('div', 'hist', String(x.at).slice(5, 16) + '　' + x.by + '：' + x.action)); });
+    d.history.forEach(function (x) {
+      dr.append(el('div', 'hist', String(x.at).slice(5, 16) + '　' + x.by + '：' + x.action + (x.action === '担当' ? 'を ' + x.note + ' さんに' : '')));
+    });
   }
 }
 function loadCompanies() {

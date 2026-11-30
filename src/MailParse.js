@@ -365,3 +365,20 @@ function companyHints(text) {
   while ((m = re.exec(t))) add(m[1], '様つき', m.index);
   return found.sort(function (a, b) { return a.at - b.at; }).map(function (h) { return { name: h.name, by: h.by }; });
 }
+
+/**
+ * メール本文から会社名の手がかりを出す。自分の書いた部分（引用より上、署名を含む）を先に、
+ * 引用・転送の部分（転送されたお客様のメールの署名など）をその後に並べる。最大 max 件。
+ */
+function bodyCompanyHints(body, max) {
+  var text = String(body || '').replace(/\r\n?/g, '\n');
+  var own = ownText(text);
+  var seen = {}, out = [];
+  [own, text.slice(own.length)].forEach(function (part) {
+    companyHints(part).forEach(function (h) {
+      var k = nameKey(h.name);
+      if (!seen[k]) { seen[k] = true; out.push(h.name); }
+    });
+  });
+  return out.slice(0, max || 8);
+}

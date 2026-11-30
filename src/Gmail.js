@@ -135,8 +135,8 @@ function mailRow_(msg, ctx, rules, excerptLen, tz) {
     rcpt.map(function (a) { return a.email; }).join('、'), Object.keys(external).join('、'),
     groups.join('、'), subject, excluded, body.attachments || '',
     excluded ? '' : makeExcerpt(body.text, excerptLen), header_(headers, 'Message-ID'),
-    // 署名・フォームの「会社名」欄などから拾った会社名（引用より上だけ。抜粋は署名を落とすので別に残す）
-    excluded ? '' : companyHints(ownText(body.text)).slice(0, 8).map(function (h) { return h.name; }).join('、')
+    // 署名・フォームの「会社名」欄などから拾った会社名（自分の書いた部分が先、引用・転送の部分が後。抜粋は署名を落とすので別に残す）
+    excluded ? '' : bodyCompanyHints(body.text, 8).join('、')
   ];
 }
 

@@ -71,3 +71,29 @@ test('最近自動で動いたもの：1スレッド1件にまとめ、移り変
   assert.strictEqual(cards[2].reason, 'r3');
   assert.strictEqual(g.groupAutoLog([E(1, 'x', 'a', '', '未着手')], 0).length, 0);
 });
+
+test('要確認：種別ごとに並べ、CS の担当を振る（人が決めた → スレッドの担当 → 会社の CS → 順番）', () => {
+  const R = (o) => Object.assign({ kind: '決定報告と受注シート', company: '', owner: '', date: '2026-11-30 10:00' }, o);
+  const list = [
+    R({ key: 'k1', title: '食い違い', date: '2026-11-30 09:00' }),
+    R({ key: 'k2', title: '記入漏れの候補' }),
+    R({ kind: 'メールの振り分け', threadId: 't1', title: '件名', owner: '海野太郎' }),
+    R({ key: 'k3', title: '食い違い', date: '2026-11-30 12:00', company: '株式会社ミナト商事' }),
+    R({ key: 'k4', title: '決定報告に報告がない' }),
+  ];
+  assert.deepStrictEqual(J(g.sortReviews(list).map((x) => x.key || x.threadId)), ['t1', 'k2', 'k3', 'k1', 'k4']);
+  const cs = ['山川花子', '海野太郎'];
+  const out = J(g.assignReviewers(list, cs, { 'ミナト商事': '山川花子' }, { k1: '海野太郎', k2: '辞めた人' }));
+  const by = Object.fromEntries(out.map((x) => [x.key || x.threadId, [x.reviewer, x.reviewerBy]]));
+  assert.deepStrictEqual(by.k1, ['海野太郎', '人が決めた']);
+  assert.deepStrictEqual(by.t1, ['海野太郎', 'このスレッドの担当']);
+  assert.deepStrictEqual(by.k3, ['山川花子', 'この会社の CS 担当']);
+  assert.strictEqual(by.k2[1], '順番に割り振り');
+  assert.ok(cs.includes(by.k2[0]));
+  assert.deepStrictEqual(J(g.assignReviewers([R({ key: 'k2' })], cs, {}, {}))[0].reviewer, by.k2[0], '同じ件はいつも同じ人');
+  assert.deepStrictEqual(J(g.reviewAssignees([
+    ['2026-12-01 10:00:00', '決定報告と受注シート', 'k1', '担当', '山川花子', '海野太郎'],
+    ['2026-12-01 11:00:00', '決定報告と受注シート', 'k1', '担当', '海野太郎', '山川花子'],
+    ['2026-12-01 12:00:00', '決定報告と受注シート', 'k1', '確認済み', '海野太郎', ''],
+  ])), { k1: '山川花子' });
+});

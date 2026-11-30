@@ -350,3 +350,17 @@ test('辞書にない会社として、ひらがなの入った名前は出さ�
     excerpt: 'ご連絡です', companyHints: '参加者は株式会社' })], ctx)[0];
   assert.strictEqual(r.company, '');
 });
+
+test('担当の終了日を過ぎた人には、新しく担当を振らない', () => {
+  const c2 = Object.assign({}, ctx, { today: '2027-01-05',
+    members: ctx.members.map((m) => (m.name === '海野太郎' ? Object.assign({}, m, { until: '2026-12-31' }) : m)) });
+  const t = T({ subject: 'サーバーの件', groups: 'cs-team@ourco.jp', externalDomains: 'kaku.example' });
+  const msgs = [M({ threadId: t.threadId, date: '2027-01-04 09:00', fromEmail: 'cs-team@ourco.jp', fromKind: 'CS', excerpt: 'カスタマーサクセスチームの海野でございます' })];
+  assert.strictEqual(g.routeThreads([t], msgs, c2)[0].owner, '');
+  assert.strictEqual(g.routeThreads([t], msgs, Object.assign({}, c2, { today: '2026-12-30' }))[0].owner, '海野太郎');
+});
+
+test('会社名の手がかり：転送・引用の部分（お客様の署名）からも拾う。自分の書いた部分が先', () => {
+  const body = '転送です\n株式会社OURCO 山川\n\n---------- Forwarded message ---------\nFrom: 架空 <a@kaku.example>\n\nお世話になっております。\n架空空調株式会社の架空です。\n';
+  assert.deepStrictEqual(J(g.bodyCompanyHints(body, 8)), ['株式会社OURCO', '架空空調株式会社']);
+});

@@ -149,3 +149,68 @@ function groupAutoLog(entries, limit) {
   cards.sort(function (a, b) { return String(b.at).localeCompare(String(a.at)) || Number(b.no) - Number(a.no); });
   return cards.slice(0, limit);
 }
+
+// ---- 要確認の並び（種別ごと）と、CS の担当の振り方 ----
+
+/** 要確認の種別の並び。 */
+var REVIEW_TYPE_ORDER = ['メールの振り分け', '記入漏れの候補', '食い違い', '決定報告に報告がない', '1件の報告に受注シートが複数行'];
+
+/** 要確認1件の種別。 */
+function reviewType(x) {
+  return x.kind === 'メールの振り分け' ? 'メールの振り分け' : String(x.title || '');
+}
+
+/** 要確認を種別ごと（REVIEW_TYPE_ORDER の順）に、種別の中は新しい順に並べる。 */
+function sortReviews(list) {
+  var rank = function (x) { var i = REVIEW_TYPE_ORDER.indexOf(reviewType(x)); return i < 0 ? REVIEW_TYPE_ORDER.length : i; };
+  return list.slice().sort(function (a, b) {
+    return rank(a) - rank(b) || String(b.date).localeCompare(String(a.date));
+  });
+}
+
+/** 文字から決まった数を出す（同じ件はいつも同じ人に振るため）。 */
+function stableHash_(s) {
+  var h = 0, t = String(s || '');
+  for (var i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) >>> 0;
+  return h;
+}
+
+/**
+ * 要確認に CS の担当を振る。順に：人が決めた担当 → そのスレッドの担当 → その会社の CS 担当 → 順番に割り振り。
+ * どれも、担当できる CS（担当の終了日を過ぎていない人）だけ。
+ * @param {Array<Object>} reviews {key, threadId, company, owner}
+ * @param {string[]} csNames 担当できる CS の氏名
+ * @param {Object<string,string>} companyOwner 会社の照合キー → CS の担当
+ * @param {Object<string,string>} manual 要確認のキー → 人が決めた担当
+ * @return {Array<Object>} reviewer, reviewerBy をつけたもの
+ */
+function assignReviewers(reviews, csNames, companyOwner, manual) {
+  var ok = function (n) { return n && csNames.indexOf(n) >= 0; };
+  var names = csNames.slice().sort();
+  return reviews.map(function (x) {
+    var key = x.key || x.threadId || '';
+    var r = { reviewer: '', reviewerBy: '' };
+    var co = companyOwner[nameKey(x.company || '')];
+    if (ok(manual[key])) r = { reviewer: manual[key], reviewerBy: '人が決めた' };
+    else if (ok(x.owner)) r = { reviewer: x.owner, reviewerBy: 'このスレッドの担当' };
+    else if (ok(co)) r = { reviewer: co, reviewerBy: 'この会社の CS 担当' };
+    else if (names.length) r = { reviewer: names[stableHash_(key) % names.length], reviewerBy: '順番に割り振り' };
+    return Object.assign({}, x, r);
+  });
+}
+
+/**
+ * 入力_要確認の対応から、キーごとのいちばん新しい「担当」の指定。
+ * @param {Array<Array>} rows [日時, 種類, キー, 対応, だれ, メモ]（対応が「担当」のときメモが担当の氏名）
+ */
+function reviewAssignees(rows) {
+  var latest = {};
+  rows.forEach(function (r) {
+    if (String(r[3]) !== '担当') return;
+    var at = String(r[0] || ''), key = String(r[2] || '');
+    if (key && (!latest[key] || at >= latest[key].at)) latest[key] = { at: at, name: String(r[5] || '') };
+  });
+  var out = {};
+  Object.keys(latest).forEach(function (k) { out[k] = latest[k].name; });
+  return out;
+}

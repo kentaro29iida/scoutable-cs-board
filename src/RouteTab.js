@@ -68,7 +68,10 @@ function activeMembers_() {
   return readTable_(SHEETS.MEMBERS).filter(function (r) {
     return r[3] === true || String(r[3]).toUpperCase() === 'TRUE';
   }).map(function (r) {
-    return { email: String(r[0]).trim().toLowerCase(), name: String(r[1] || '').trim(), role: String(r[2] || '').trim() };
+    // 担当の終了日（退職・異動の日）。この日を過ぎたら、新しく担当を振らない
+    var until = r[4] instanceof Date ? Utilities.formatDate(r[4], boardTimeZone_(), 'yyyy-MM-dd') : normalizeDateCell(r[4], boardTimeZone_());
+    return { email: String(r[0]).trim().toLowerCase(), name: String(r[1] || '').trim(), role: String(r[2] || '').trim(),
+             until: until || '' };
   });
 }
 
@@ -98,6 +101,7 @@ function buildRouteTab() {
       csGroups: list('CSのグループアドレス'),
       salesGroups: list('セールスのグループアドレス'),
       members: activeMembers_(),
+      today: Utilities.formatDate(new Date(), boardTimeZone_(settings), 'yyyy-MM-dd'),
       agencyByDomain: agencyByDomain_(),
       companies: buildCompanyDictionary(names, agencies),
       agencyIndex: agencies,

@@ -101,7 +101,8 @@ function boardPayload_(role, tz, now, today) {
     .filter(function (r) { return normalizeDateTime(r[R('last_date')]) >= since14; })
     .map(function (r) {
       return { kind: 'メールの振り分け', threadId: r[R('thread_id')], company: r[R('company')], title: r[R('subject')],
-               detail: r[R('reason')], date: normalizeDateTime(r[R('last_date')]), todo: reviewTodo('メールの振り分け', '') };
+               detail: r[R('reason')], date: normalizeDateTime(r[R('last_date')]), todo: reviewTodo('メールの振り分け', ''),
+               owner: r[R('owner')] };
     });
   var resolved = resolvedReviewKeys_();
   var DM = function (k) { return headerIndex(DECISION_MATCH_HEADER, k); };
@@ -120,7 +121,14 @@ function boardPayload_(role, tz, now, today) {
     x.todo = reviewTodo(x.kind, result);
     reviews.push(x);
   });
-  reviews.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
+  // 種別ごとに並べ、CS の担当を振る（担当の終了日を過ぎた人は除く）
+  var csNames = availableCs_(today);
+  var companyOwner = {}, coAt = {};
+  todos.forEach(function (t) {
+    var k = nameKey(t.company);
+    if (k && t.route === ROUTE.CS && t.owner && (!coAt[k] || t.lastDate >= coAt[k])) { companyOwner[k] = t.owner; coAt[k] = t.lastDate; }
+  });
+  reviews = assignReviewers(sortReviews(reviews), csNames, companyOwner, reviewAssignees_());
 
   // 最近自動で動いたもの（新しい記録300行から、1スレッド1件にまとめて新しい順に20件）
   var L = function (k) { return headerIndex(AUTO_LOG_HEADER, k); };
@@ -363,6 +371,17 @@ function canResolveReview_(role) {
   return role === '管理者' || role === 'CS' || role === 'セールス';
 }
 
+/** 担当できる CS（設定_メンバーの立場が CS で、担当の終了日を過ぎていない人）。 */
+function availableCs_(today) {
+  return webMembers_().filter(function (m) { return m.role === 'CS' && m.name && (!m.until || today <= m.until); })
+    .map(function (m) { return m.name; });
+}
+
+/** 入力_要確認の対応から、人が決めた担当。 */
+function reviewAssignees_() {
+  return reviewAssignees(hasTab_(SHEETS.REVIEW_DONE) ? displayRows_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER.length) : []);
+}
+
 /** 入力_要確認の対応から、確認済みのキー。 */
 function resolvedReviewKeys_() {
   return resolvedReviewKeys(hasTab_(SHEETS.REVIEW_DONE) ? displayRows_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER.length) : []);
@@ -445,9 +464,13 @@ function getDecisionDetail(key) {
     }
   }
   var history = rowsWhere_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER.length, 2, key)
-    .map(function (h) { var r = h.values; return { at: r[0], action: r[3], by: r[4] }; }).reverse();
+    .map(function (h) { var r = h.values; return { at: r[0], action: r[3], by: r[4], note: r[5] }; }).reverse();
   x.todo = reviewTodo('決定報告と受注シート', x.result);
+  var today = Utilities.formatDate(new Date(), boardTimeZone_(settings), 'yyyy-MM-dd');
+  var csNames = availableCs_(today);
+  var assigned = assignReviewers([x], csNames, {}, reviewAssignees_())[0];
   return {
+    reviewer: assigned.reviewer, reviewerBy: assigned.reviewerBy, csNames: csNames,
     ok: true, item: x, post: post, order: order, history: history,
     sheetLink: ordersSheetLink_(settings, x.orderRow),
     canResolve: canResolveReview_(me.role)
@@ -462,14 +485,19 @@ function resolveReviewFromWeb(key, action, note) {
   var me = currentViewer_();
   if (!me.allowed) throw new Error('見る権限がありません');
   if (!canResolveReview_(me.role)) return { ok: false, message: '確認済みにする権限がありません' };
-  if (action !== '確認済み' && action !== '戻す') throw new Error('この対応はできません：' + action);
+  if (action !== '確認済み' && action !== '戻す' && action !== '担当') throw new Error('この対応はできません：' + action);
+  var tzNow = Utilities.formatDate(new Date(), boardTimeZone_(), 'yyyy-MM-dd');
+  if (action === '担当' && availableCs_(tzNow).indexOf(String(note || '')) < 0) {
+    return { ok: false, message: '担当にできるのは、設定_メンバーの CS（担当の終了日を過ぎていない人）だけです' };
+  }
   if (!key || String(key).length > 2000) throw new Error('キーが正しくありません');
   var at = Utilities.formatDate(new Date(), boardTimeZone_(), 'yyyy-MM-dd HH:mm:ss');
   withLock_(function () {
     appendDataRows_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER,
       [[at, '決定報告と受注シート', key, action, me.name || me.email, String(note || '').slice(0, 200)]]);
   });
-  return { ok: true, message: action === '確認済み' ? '確認済みにしました（要確認から外れます）' : '要確認に戻しました' };
+  return { ok: true, message: action === '確認済み' ? '確認済みにしました（要確認から外れます）' :
+    action === '担当' ? '担当を ' + note + ' さんにしました' : '要確認に戻しました' };
 }
 
 /** 受注シートを直したあとに、受注シートを読み直して決定報告と照合し直す。 */
