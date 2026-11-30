@@ -57,7 +57,7 @@ h1{margin:0;font-size:20px}
 .panel .row .who{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .it .c3{font-weight:700}
 .kd{display:inline-block;font-size:10px;padding:1px 6px;border-radius:4px;white-space:nowrap}
-.kd-mail{background:#EDE7F3;color:#5B2A70}.kd-dec{background:#E6EEF8;color:#1F4E8C}
+.kd-mail{background:#EDE7F3;color:#5B2A70}.kd-chat{background:#E3F4EC;color:#1D6B2C}.kd-dec{background:#E6EEF8;color:#1F4E8C}
 .cmp{width:100%;border-collapse:collapse;font-size:12px}
 .cmp th,.cmp td{border-top:1px solid #F0EEE9;padding:5px 6px;text-align:left;vertical-align:top}
 .cmp th{color:var(--mut);font-weight:400;width:64px}
@@ -277,7 +277,10 @@ function render() {
       cb.onchange = function () { setState(t, '完了'); };
       var u = el('span', 'u u-' + t.urgency, t.urgency);
       var dodiv = el('span', 'do' + (t.hot ? ' hot' : ''));
-      dodiv.append(el('b', null, t.todo), el('span', 'sub', t.subject + '　' + (t.excerpt || '').slice(0, 80)));
+      var sub = el('span', 'sub');
+      if (String(t.threadId).indexOf('chat:') === 0) sub.append(el('span', 'kd kd-chat', 'チャット'), document.createTextNode(' '));
+      sub.append(document.createTextNode(t.subject + '　' + (t.excerpt || '').slice(0, 80)));
+      dodiv.append(el('b', null, t.todo), sub);
       dodiv.title = t.reason;
       var co = el('span', 'cell c3' + (t.company ? '' : ' unk'), short(t.company) || '（会社未特定）');
       var who = el('span', 'cell c4');
@@ -494,6 +497,10 @@ function renderDetail() {
     var a = el('a', 'btn pri', 'Gmail で元のメールを開く ↗'); a.href = d.gmail; a.target = '_blank'; a.rel = 'noopener';
     top.append(a);
   }
+  if (d.chatLink) {
+    var ca = el('a', 'btn pri', 'Google Chat で開く ↗'); ca.href = d.chatLink; ca.target = '_blank'; ca.rel = 'noopener';
+    top.append(ca);
+  }
   dr.append(top);
   if (d.gmail) dr.append(el('div', 'hist', '自分の受信箱（グループのメール）で探します。届いていないアカウントでは見つかりません。'));
 
@@ -551,7 +558,7 @@ function renderDetail() {
   }
 
   // メールの流れ
-  dr.append(el('h3', null, 'メール（新しい順・' + d.mails.length + '件）'));
+  dr.append(el('h3', null, (d.chat ? 'チャットの投稿' : 'メール') + '（新しい順・' + d.mails.length + '件）'));
   d.mails.forEach(function (m) {
     var c = el('div', 'mail'), hh = el('div', 'h');
     hh.append(el('b', null, m.fromName || m.fromEmail), el('span', 'k', m.fromKind), el('span', 'mut', m.date.slice(5, 16)));

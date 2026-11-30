@@ -29,7 +29,8 @@ function decorateTodo(t, rules) {
     urgency = 'C'; todo = '完了にしてよいか確かめる'; due = day;
   } else {
     urgency = hot ? 'S' : (fromInternal ? 'B' : 'A');
-    todo = hot ? '「' + hot + '」の件に対応する' : (t.state === '対応中' ? '続きに対応する' : '返信する');
+    var fromChat = String(t.threadId || '').indexOf('chat:') === 0;
+    todo = hot ? '「' + hot + '」の件に対応する' : (t.state === '対応中' ? '続きに対応する' : fromChat ? 'チャットの依頼に対応する' : '返信する');
     due = day;
   }
   return Object.assign({}, t, { urgency: urgency, todo: todo, due: due, hot: !!hot });

@@ -69,3 +69,94 @@ function importDecisionChat() {
     return msg;
   });
 }
+
+// ---- 手順11：依頼を読むルーム（設定_チャット）の投稿 ----
+
+var CHAT_MSG_HEADER = [
+  'ルーム (room)', 'スペースID (space)', '行き先 (route)', 'メッセージID (message_id)', 'スレッドID (thread_id)',
+  '日時 (created)', '投稿者ID (sender_id)', '投稿者 (sender)', '本文 (text)', 'メンション (mentions)', 'リアクション (reactions)'
+];
+var CHAT_REQ_SIG_KEY_ = 'CHAT_REQUEST_SIGNATURE';
+var CHAT_UNCHANGED_MSG_ = 'チャットは前回から変わりなし';
+
+/** 設定_チャット：[スペースID, ルーム名, 行き先（CS／セールス）, 使う（TRUE／FALSE）]。使うものだけ。 */
+function chatSpaces_() {
+  if (!hasTab_(SHEETS.CHAT_SPACES)) return [];
+  return readTable_(SHEETS.CHAT_SPACES).filter(function (r) {
+    return r[3] === true || String(r[3]).toUpperCase() === 'TRUE';
+  }).map(function (r) {
+    var id = String(r[0]).trim();
+    return { space: /^spaces\//.test(id) ? id : 'spaces/' + id, room: String(r[1] || '').trim(), route: String(r[2] || '').trim() || ROUTE.CS };
+  });
+}
+
+/** Chat API のメッセージ1件を、データ_チャットの1行にする。 */
+function chatMsgRow_(m, sp, tz) {
+  var sender = m.sender || {};
+  var mentions = [];
+  (m.annotations || []).forEach(function (a) {
+    if (a.type !== 'USER_MENTION' || !a.userMention || !a.userMention.user) return;
+    var u = a.userMention.user;
+    if (u.name) mentions.push(u.name);
+    if (u.displayName) mentions.push(u.displayName);
+  });
+  var reactions = (m.emojiReactionSummaries || []).map(function (r) {
+    return ((r.emoji && (r.emoji.unicode || (r.emoji.customEmoji && r.emoji.customEmoji.uid))) || '?') + '×' + (r.reactionCount || 1);
+  });
+  return [
+    sp.room, sp.space, sp.route, m.name, (m.thread && m.thread.name) || '',
+    m.createTime ? Utilities.formatDate(new Date(m.createTime), tz, 'yyyy-MM-dd HH:mm') : '',
+    sender.name || '', sender.displayName || '', maskSecrets(String(m.text || '')).slice(0, 2000),
+    mentions.join('、'), reactions.join('、')
+  ];
+}
+
+/**
+ * 設定_チャットのルームの、直近の投稿（設定_全般の「チャットを読む日数」、既定14日）を読み、データ_チャットに書く。
+ * 前回と同じ中身なら書き直さない。cs-board@ が入っていないルームは読めない（失敗として知らせる）。
+ */
+function importChatRequests() {
+  return withLock_(function () {
+    var settings = getGeneralSettings();
+    var tz = boardTimeZone_(settings);
+    var spaces = chatSpaces_();
+    if (!spaces.length) return 'チャット：設定_チャットに読むルームがありません';
+    var days = Number(settings['チャットを読む日数'] || 14);
+    var since = Utilities.formatDate(new Date(Date.now() - days * 86400000), 'UTC', "yyyy-MM-dd'T'HH:mm:ss'Z'");
+    var rows = [], errors = [];
+    spaces.forEach(function (sp) {
+      try {
+        var token = null;
+        do {
+          var res = Chat.Spaces.Messages.list(sp.space, {
+            pageSize: 1000, pageToken: token, orderBy: 'createTime asc', filter: 'createTime > "' + since + '"'
+          });
+          (res.messages || []).forEach(function (m) { if (!m.deleteTime) rows.push(chatMsgRow_(m, sp, tz)); });
+          token = res.nextPageToken;
+        } while (token);
+      } catch (e) {
+        errors.push((sp.room || sp.space) + '（' + String(e && e.message || e).slice(0, 120) + '）');
+      }
+    });
+    var sig = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, JSON.stringify(rows), Utilities.Charset.UTF_8));
+    var props = PropertiesService.getScriptProperties();
+    var tail = errors.length ? '。読めなかったルーム：' + errors.join('、') : '';
+    if (props.getProperty(CHAT_REQ_SIG_KEY_) === sig && hasTab_(SHEETS.CHAT_MSGS)) return CHAT_UNCHANGED_MSG_ + '（' + rows.length + '件）' + tail;
+    replaceTextTab_(SHEETS.CHAT_MSGS, CHAT_MSG_HEADER, rows);
+    props.setProperty(CHAT_REQ_SIG_KEY_, sig);
+    var msg = 'チャット ' + spaces.length + 'ルームの投稿 ' + rows.length + '件を読み取り（直近 ' + days + '日）' + tail;
+    log_('チャットの読み取り', errors.length ? '確認' : 'OK', rows.length, msg);
+    return msg;
+  });
+}
+
+/** データ_チャットの行を、buildChatRequests に渡す形にする。 */
+function chatMsgsFromTab_() {
+  if (!hasTab_(SHEETS.CHAT_MSGS)) return [];
+  var C = function (k) { return headerIndex(CHAT_MSG_HEADER, k); };
+  return displayRows_(SHEETS.CHAT_MSGS, CHAT_MSG_HEADER.length).map(function (r) {
+    return { room: r[C('room')], space: r[C('space')], route: r[C('route')], messageId: r[C('message_id')],
+             threadId: r[C('thread_id')], created: normalizeDateTime(r[C('created')]), senderId: r[C('sender_id')],
+             sender: r[C('sender')], text: r[C('text')], mentions: r[C('mentions')], reactions: r[C('reactions')] };
+  });
+}

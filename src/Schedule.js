@@ -54,8 +54,15 @@ function scheduledDecisions() {
   if (!decisionWindowOpen_(settings, new Date())) return;
   runScheduled_('decisions', '決定報告の読み取り', function () {
     var a = runStep_('決定報告の読み取り', importDecisionChat);
-    if (!a.ok || a.message.indexOf(DECISION_UNCHANGED_MSG_) === 0) return a.message;
-    return a.message + ' ／ ' + runStep_('決定報告の照合', buildDecisionMatchTab).message;
+    var msg = a.message;
+    if (a.ok && a.message.indexOf(DECISION_UNCHANGED_MSG_) !== 0) msg += ' ／ ' + runStep_('決定報告の照合', buildDecisionMatchTab).message;
+    // 依頼を読むルーム（設定_チャット）も、同じ間隔で読む。変わっていれば、やることを作り直す
+    var c = runStep_('チャットの読み取り', importChatRequests);
+    msg += ' ／ ' + c.message;
+    if (c.ok && c.message.indexOf(CHAT_UNCHANGED_MSG_) !== 0 && !/読むルームがありません/.test(c.message)) {
+      msg += ' ／ ' + runStep_('やることの更新', buildTodoTab).message;
+    }
+    return msg;
   });
 }
 
@@ -75,6 +82,12 @@ function scheduledSheets() {
       ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'scheduledDecisions'; });
     if (!decisionsElsewhere) {
       todo += ' ／ ' + runStep_('決定報告の読み取り', importDecisionChat).message;
+      // チャットの依頼：時間外はここで読む（やることの更新はこの回の最初にしているので、読んだら作り直す）
+      var c = runStep_('チャットの読み取り', importChatRequests);
+      todo += ' ／ ' + c.message;
+      if (c.ok && c.message.indexOf(CHAT_UNCHANGED_MSG_) !== 0 && !/読むルームがありません/.test(c.message)) {
+        todo += ' ／ ' + runStep_('やることの更新', buildTodoTab).message;
+      }
     }
     var sig = sourcesSignature_();
     if (sig && props.getProperty('SHEETS_SIGNATURE') === sig) {
@@ -157,7 +170,7 @@ function installSchedules() {
   ScriptApp.newTrigger('scheduledSheets').timeBased().everyHours(sheetHours).create();
   ScriptApp.newTrigger('scheduledDecisions').timeBased().everyMinutes(decMin).create();
   var msg = '定期実行を設定しました：メール ' + mailMin + '分おき、シートの読み直し ' + sheetHours + '時間おき、' +
-    '決定報告 平日 ' + window + ' は' + decMin + '分おき（ほかの時間はシートの読み直しと一緒に）';
+    '決定報告とチャットの依頼 平日 ' + window + ' は' + decMin + '分おき（ほかの時間はシートの読み直しと一緒に）';
   log_('定期実行の設定', 'OK', 3, msg);
   return msg;
 }

@@ -61,7 +61,16 @@ function buildTodoTab() {
     var prev = {};
     displayRows_(SHEETS.TODOS, TODO_HEADER.length).forEach(function (r) { prev[r[T('thread_id')]] = { state: r[T('state')] }; });
 
-    var res = buildTodos(routed, byThread, prev, latestManualStates_(), ctx);
+    var manual = latestManualStates_();
+    var res = buildTodos(routed, byThread, prev, manual, ctx);
+    // Google Chat の依頼（設定_チャットのルーム）も、やることに混ぜる
+    var chatMsgs = chatMsgsFromTab_();
+    if (chatMsgs.length) {
+      var requests = buildChatRequests(chatMsgs, { members: ctx.members, today: ctx.today, rules: ctx.rules, companies: companyDictionary_() });
+      var chat = buildChatTodos(requests, prev, manual);
+      res.todos = res.todos.concat(chat.todos);
+      res.changes = res.changes.concat(chat.changes);
+    }
     replaceTextTab_(SHEETS.TODOS, TODO_HEADER, res.todos.map(function (t) {
       return [t.threadId, t.route, t.state, t.owner, t.company, t.subject, t.since, t.followOn, t.reason, t.lastDate,
         t.excerpt, t.manual];

@@ -43,6 +43,17 @@ function dealOwners_() {
   return out;
 }
 
+/** 会社名の辞書：契約・ヨミ・受注に加えて、Zoho の取引先と商談（見込み客）の会社名も使う。 */
+function companyDictionary_(agencies) {
+  var names = [].concat(
+    columnValues_(SHEETS.CONTRACTS, CONTRACT_HEADER, 'company'),
+    columnValues_(SHEETS.YOMI, YOMI_HEADER, 'company'),
+    columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company'),
+    columnValues_(SHEETS.ZOHO_ACCOUNTS, ZOHO_ACCOUNT_HEADER, 'company'),
+    columnValues_(SHEETS.ZOHO_DEALS, ZOHO_DEAL_HEADER, 'company'));
+  return buildCompanyDictionary(names, agencies || getAgencyIndex());
+}
+
 /** 振り分けの1件を、データ_振り分けの1行にする。 */
 function routeRow_(x) {
   return [x.threadId, x.lastDate, x.subject, x.route, x.reason, x.company, x.companyBy, x.agency, x.owner,
@@ -89,13 +100,7 @@ function buildRouteTab() {
       return String(settings[key] || '').split(/[,、\s]+/).map(function (s) { return s.trim().toLowerCase(); }).filter(function (s) { return s; });
     };
     var agencies = getAgencyIndex();
-    // 会社名の辞書：契約・ヨミ・受注に加えて、Zoho の取引先と商談（見込み客）の会社名も使う
-    var names = [].concat(
-      columnValues_(SHEETS.CONTRACTS, CONTRACT_HEADER, 'company'),
-      columnValues_(SHEETS.YOMI, YOMI_HEADER, 'company'),
-      columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company'),
-      columnValues_(SHEETS.ZOHO_ACCOUNTS, ZOHO_ACCOUNT_HEADER, 'company'),
-      columnValues_(SHEETS.ZOHO_DEALS, ZOHO_DEAL_HEADER, 'company'));
+
     var ctx = {
       rules: routeRulesFrom(readTable_(SHEETS.ROUTE_RULES)),
       csGroups: list('CSのグループアドレス'),
@@ -103,7 +108,7 @@ function buildRouteTab() {
       members: activeMembers_(),
       today: Utilities.formatDate(new Date(), boardTimeZone_(settings), 'yyyy-MM-dd'),
       agencyByDomain: agencyByDomain_(),
-      companies: buildCompanyDictionary(names, agencies),
+      companies: companyDictionary_(agencies),
       agencyIndex: agencies,
       dealOwners: dealOwners_(),
       knownDomains: knownDomains_()

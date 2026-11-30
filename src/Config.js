@@ -27,7 +27,9 @@ var SHEETS = {
   DECISIONS: 'データ_決定報告',
   DECISION_MATCH: 'データ_決定報告の照合',
   HEADINGS: '設定_見出し',
-  FIELD_ALIASES: '設定_項目名の別名'
+  FIELD_ALIASES: '設定_項目名の別名',
+  CHAT_SPACES: '設定_チャット',
+  CHAT_MSGS: 'データ_チャット'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */

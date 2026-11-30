@@ -214,6 +214,7 @@ function gmailLink_(rfcMessageId, email) {
 function getTodoDetail(threadId) {
   var me = currentViewer_();
   if (!me.allowed) throw new Error('見る権限がありません');
+  if (String(threadId).indexOf(CHAT_TODO_PREFIX) === 0) return chatTodoDetail_(threadId, me);
   var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
   var r = (rowsWhere_(SHEETS.ROUTES, ROUTE_HEADER.length, R('thread_id'), threadId)[0] || {}).values;
   if (!r) return { ok: false, message: 'このスレッドは見つかりませんでした。画面を読み直してください' };
@@ -553,4 +554,34 @@ function dataFreshness_(settings, now, tz) {
     return { label: it.label, every: it.every, done: done, ok: !st || st.ok !== false, stale: ageMin == null || ageMin > it.limitMin,
              result: st ? String(st.result || '').slice(0, 160) : 'まだ自動では読んでいません' };
   });
+}
+
+/** チャットの依頼の詳細（データ_チャットのスレッドの投稿と、Google Chat へのリンク）。 */
+function chatTodoDetail_(threadId, me) {
+  var key = String(threadId).slice(CHAT_TODO_PREFIX.length);
+  var C = function (k) { return headerIndex(CHAT_MSG_HEADER, k); };
+  var rows = rowsWhere_(SHEETS.CHAT_MSGS, CHAT_MSG_HEADER.length, C('thread_id'), key);
+  if (!rows.length) rows = rowsWhere_(SHEETS.CHAT_MSGS, CHAT_MSG_HEADER.length, C('message_id'), key);
+  var T = function (k) { return headerIndex(TODO_HEADER, k); };
+  var todo = (rowsWhere_(SHEETS.TODOS, TODO_HEADER.length, T('thread_id'), threadId)[0] || {}).values;
+  if (!todo) return { ok: false, message: 'このやることは見つかりませんでした。画面を読み直してください' };
+  var msgs = rows.map(function (h) { return h.values; }).map(function (v) {
+    return { date: normalizeDateTime(v[C('created')]), fromName: v[C('sender')] || '（名前なし）', fromEmail: '', fromKind: 'チャット',
+             subject: '', excerpt: v[C('text')], attachments: v[C('reactions')] ? 'リアクション ' + v[C('reactions')] : '' };
+  }).sort(function (a, b) { return b.date.localeCompare(a.date); });
+  var first = rows.length ? rows[0].values : null;
+  var history = rowsWhere_(SHEETS.MANUAL_STATES, MANUAL_HEADER.length, 1, threadId).map(function (h) {
+    var x = h.values; return { at: normalizeDateTime(x[0]), field: '状態', value: x[2], by: x[3] };
+  }).sort(function (a, b) { return b.at.localeCompare(a.at); });
+  var route = todo[T('route')];
+  return {
+    ok: true, chat: true, threadId: threadId, subject: todo[T('subject')],
+    route: route, routeReason: 'Google Chat の「' + (first ? first[C('room')] : '') + '」ルームの依頼',
+    company: todo[T('company')], companyBy: todo[T('company')] ? 'チャットの本文' : '', agency: '',
+    owner: todo[T('owner')], ownerBy: '', fixed: '',
+    state: todo[T('state')], stateReason: todo[T('reason')], followOn: '',
+    domains: [], gmail: '', chatLink: first ? chatLink_(first[C('message_id')], first[C('thread_id')]) : '',
+    mails: msgs, history: history.slice(0, 20),
+    canOperate: canOperate(me.role, route), canFix: false
+  };
 }
