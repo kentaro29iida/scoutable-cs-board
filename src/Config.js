@@ -17,7 +17,10 @@ var SHEETS = {
   MAILS: 'データ_メール',
   THREADS: 'データ_スレッド',
   ROUTE_RULES: '設定_振り分け',
-  ROUTES: 'データ_振り分け'
+  ROUTES: 'データ_振り分け',
+  TODOS: 'データ_やること',
+  AUTO_LOG: 'データ_自動の記録',
+  MANUAL_STATES: '入力_状態'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */

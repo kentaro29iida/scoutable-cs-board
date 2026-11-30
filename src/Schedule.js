@@ -15,7 +15,9 @@ function scheduledMail() {
   runScheduled_('mail', 'メールの取り込み', function () {
     var r = importMail();
     // 新しいメールが入ったときだけ、振り分けをやり直す
-    if (/^メール [1-9]\d*件を取り込み/.test(r)) r += ' ／ ' + runStep_('振り分け', buildRouteTab).message;
+    if (/^メール [1-9]\d*件を取り込み/.test(r)) {
+      r += ' ／ ' + runStep_('振り分け', buildRouteTab).message + ' ／ ' + runStep_('やることの更新', buildTodoTab).message;
+    }
     return r;
   });
 }
@@ -28,8 +30,10 @@ function scheduledMail() {
 function scheduledSheets() {
   runScheduled_('sheets', 'シートの読み直し', function () {
     var props = PropertiesService.getScriptProperties();
+    // 「追いかけ」は時間がたつだけで変わるので、やることの更新は毎回する
+    var todo = runStep_('やることの更新', buildTodoTab).message;
     var sig = sourcesSignature_();
-    if (sig && props.getProperty('SHEETS_SIGNATURE') === sig) return '前回から変更がないので見送り';
+    if (sig && props.getProperty('SHEETS_SIGNATURE') === sig) return todo + ' ／ シートは前回から変更がないので見送り';
     var result = runAll();
     // 失敗や見送りがあった回は「済み」にしない（次の回でもう一度読み直す）
     if (sig && !result.some(function (r) { return /で失敗：|は見送り/.test(r); })) props.setProperty('SHEETS_SIGNATURE', sig);

@@ -13,7 +13,8 @@ function runAll() {
     runStep_('Zoho商談の読み取り', importZohoDeals),
     runStep_('契約のまとめ', buildContractsTab),
     runStep_('ヨミの判定', buildYomiTab),
-    runStep_('振り分け', buildRouteTab)
+    runStep_('振り分け', buildRouteTab),
+    runStep_('やることの更新', buildTodoTab)
   ].map(function (r) { console.log(r.message); return r.message; });
 }
 
@@ -33,6 +34,8 @@ function onOpen() {
     .addItem('メールを振り分ける', 'menuBuildRoutes')
     .addItem('振り分けの確認シートを作る（CS 用）', 'menuCreateRouteCheck')
     .addItem('振り分けの確認を集計する', 'menuSummarizeRouteCheck')
+    .addItem('やることの状態を更新する', 'menuBuildTodos')
+    .addItem('自動の変更を元に戻す（番号を入力）', 'menuUndoAutoChange')
     .addSeparator()
     .addItem('自動実行を設定する（設定_全般の間隔で）', 'menuInstallSchedules')
     .addItem('自動実行を止める', 'menuRemoveSchedules')
@@ -122,4 +125,19 @@ function menuCreateRouteCheck() {
 
 function menuSummarizeRouteCheck() {
   SpreadsheetApp.getUi().alert(runStep_('振り分けの確認', summarizeRouteCheck).message);
+}
+
+function menuBuildTodos() {
+  SpreadsheetApp.getUi().alert(runStep_('やることの更新', buildTodoTab).message);
+}
+
+/** データ_自動の記録の番号を聞いて、その変更を元に戻し、やることを更新し直す。 */
+function menuUndoAutoChange() {
+  var ui = SpreadsheetApp.getUi();
+  var res = ui.prompt('自動の変更を元に戻す', 'データ_自動の記録の「番号」を入れてください', ui.ButtonSet.OK_CANCEL);
+  if (res.getSelectedButton() !== ui.Button.OK) return;
+  var no = res.getResponseText().trim();
+  var r1 = runStep_('自動の変更を元に戻す', function () { return undoAutoChange(no); });
+  var r2 = r1.ok ? runStep_('やることの更新', buildTodoTab) : null;
+  ui.alert(r1.message + (r2 ? '\n' + r2.message : ''));
 }
