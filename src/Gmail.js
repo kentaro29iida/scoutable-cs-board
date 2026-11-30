@@ -205,10 +205,12 @@ function importMail() {
     var excerptLen = Number(settings['メールの抜粋の文字数'] || 200);
     var ctx = mailContext_(settings);
     var rules = exclusionRules_();
-    var rows = [], lastMs = cursor, done = true, failed = 0;
+    var rows = [], lastMs = cursor, done = true, failed = 0, throttled = false;
     for (var i = 0; i < ids.length; i++) {
       if (Date.now() - started > MAIL_TIME_BUDGET_MS) { done = false; break; }
-      var msg = Gmail.Users.Messages.get('me', ids[i], { format: 'full' });
+      var msg = getMessageWithRetry_(ids[i]);
+      // 上限に当たって待っても読めなければ、ここまでの分を残して、続きは次の回に読む
+      if (!msg) { done = false; throttled = true; break; }
       recent[msg.id] = Number(msg.internalDate);
       if ((msg.labelIds || []).indexOf('DRAFT') >= 0) continue;
       var row;
@@ -243,13 +245,38 @@ function importMail() {
     var msg2 = 'メール ' + rows.length + '件を取り込み（外部から ' + external + '件、除外 ' + excluded + '件。' +
       'スレッド ' + threads.total + '件、うち外部が書いた ' + threads.external + '件。' + secs + '秒）' +
       (failed ? '。本文を読めなかった ' + failed + '件' : '') +
-      (done ? '' : '。時間の都合で残り ' + (ids.length - i) + '件は次の実行で読む');
+      (done ? '' : '。' + (throttled ? 'Gmail の1分あたりの上限に当たったので' : '時間の都合で') + '残り ' + (ids.length - i) +
+        '件は次の実行（5分おきの自動の取り込み）で読む');
     log_('メールの取り込み', done ? 'OK' : '続きあり', rows.length, msg2);
     return msg2;
   }, 'mail');
 }
 
 var MAIL_OVERLAP_MS_ = 3600 * 1000;
+
+/** Gmail の上限（1分あたり・1秒あたり）に当たったときのエラーか。 */
+function isGmailRateLimit_(e) {
+  return /Quota exceeded|Rate Limit|rateLimitExceeded|userRateLimitExceeded|Too many concurrent|429/i.test(String(e && e.message || e));
+}
+
+/**
+ * メッセージを1通読む。上限に当たったら少し待って読み直す（2・4・8・16秒）。
+ * それでも読めなければ null（呼ぶ側は、そこまでの分を残して続きを次の回に回す）。上限以外のエラーはそのまま投げる。
+ */
+function getMessageWithRetry_(id) {
+  var waits = [2000, 4000, 8000, 16000];
+  for (var k = 0; ; k++) {
+    try {
+      return Gmail.Users.Messages.get('me', id, { format: 'full' });
+    } catch (e) {
+      if (!isGmailRateLimit_(e) || k >= waits.length) {
+        if (isGmailRateLimit_(e)) return null;
+        throw e;
+      }
+      Utilities.sleep(waits[k]);
+    }
+  }
+}
 var MAIL_THREADS_DIRTY_KEY_ = 'MAIL_THREADS_DIRTY';
 var MAIL_RECENT_KEY_ = 'MAIL_RECENT_IDS';
 
