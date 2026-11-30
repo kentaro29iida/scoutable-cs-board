@@ -75,3 +75,45 @@ function canOperate(role, route) {
   if (role === 'セールス') return route === 'セールス';
   return false;
 }
+
+// ---- 要確認（帯）の1件ごとの「すること」と、確認済みにするためのキー ----
+
+/**
+ * 要確認の結果から、すること（動詞で始まる文）を出す。
+ * @param {string} kind 'メールの振り分け' か '決定報告と受注シート'
+ * @param {string} result データ_決定報告の照合の結果（メールのときは空）
+ */
+function reviewTodo(kind, result) {
+  if (kind === 'メールの振り分け') return 'CS かセールスか（対応不要か）を決める';
+  result = String(result || '');
+  if (/^記入漏れの候補/.test(result)) return '受注シートに書く（受注でなければ確認済みにする）';
+  if (/^決定報告に報告がない/.test(result)) return '決定報告が要る受注か確かめる';
+  if (/^食い違い/.test(result)) return 'どちらが正しいか確かめて、違う方を直す';
+  if (/^1件の報告に受注シートが複数行/.test(result)) return '受注シートの行が重なっていないか確かめる';
+  return '中身を確かめる';
+}
+
+/**
+ * 決定報告と受注シートのずれ1件を見分けるキー（確認済みにしたものを、次の照合のあとも隠すため）。
+ * 中身（食い違いの項目）が変われば別のキーになり、もう一度出る。
+ * @param {{messageId:string, orderRow:string, company:string, result:string, notes:string}} r
+ */
+function decisionReviewKey(r) {
+  return [r.messageId || '', r.orderRow || '', r.company || '', String(r.result || '').replace(/（.*$/, ''), r.notes || ''].join('|');
+}
+
+/**
+ * 入力_要確認の対応から、キーごとのいちばん新しい対応を選び、確認済みのキーを返す。
+ * @param {Array<Array>} rows [日時, 種類, キー, 対応（確認済み／戻す）, だれ, メモ]
+ * @return {Object<string,{at:string, by:string}>}
+ */
+function resolvedReviewKeys(rows) {
+  var latest = {};
+  rows.forEach(function (r) {
+    var at = String(r[0] || ''), key = String(r[2] || '');
+    if (key && (!latest[key] || at >= latest[key].at)) latest[key] = { at: at, action: String(r[3] || ''), by: String(r[4] || '') };
+  });
+  var out = {};
+  Object.keys(latest).forEach(function (k) { if (latest[k].action === '確認済み') out[k] = { at: latest[k].at, by: latest[k].by }; });
+  return out;
+}

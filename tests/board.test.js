@@ -35,3 +35,20 @@ test('操作できる人：CS・管理者はすべて、セールスはセール
 test('画面の HTML が貼り付け用と同じ変数で読める', () => {
   assert.match(g.WEB_INDEX_HTML_, /今日のやること/);
 });
+
+test('要確認：すること・確認済みのキー（中身が変われば別のキー）・いちばん新しい対応', () => {
+  assert.match(g.reviewTodo('決定報告と受注シート', '記入漏れの候補（決定報告にあり、受注シートにない）'), /受注シートに書く/);
+  assert.match(g.reviewTodo('決定報告と受注シート', '食い違い（終了日）'), /どちらが正しいか/);
+  assert.match(g.reviewTodo('メールの振り分け', ''), /CS かセールスか/);
+  const a = { messageId: 'spaces/x/messages/1', orderRow: '120', company: '架空商事', result: '食い違い（終了日）', notes: '終了日：決定報告 2027-01-31／受注シート 2027-01-30' };
+  const k = g.decisionReviewKey(a);
+  assert.strictEqual(k, g.decisionReviewKey(Object.assign({}, a, { result: '食い違い（開始日）' })));
+  assert.notStrictEqual(k, g.decisionReviewKey(Object.assign({}, a, { notes: '終了日：決定報告 2027-02-28／受注シート 2027-01-30' })));
+  const done = J(g.resolvedReviewKeys([
+    ['2026-12-01 10:00:00', '決定報告と受注シート', k, '確認済み', '山川花子', ''],
+    ['2026-12-01 09:00:00', '決定報告と受注シート', 'other', '確認済み', '山川花子', ''],
+    ['2026-12-01 11:00:00', '決定報告と受注シート', 'other', '戻す', '海野太郎', ''],
+  ]));
+  assert.deepStrictEqual(Object.keys(done), [k]);
+  assert.strictEqual(done[k].by, '山川花子');
+});

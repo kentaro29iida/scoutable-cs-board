@@ -59,16 +59,24 @@ function getBoardData() {
     .filter(function (r) { return r[R('route')] === ROUTE.CHECK && normalizeDateTime(r[R('last_date')]) >= since14; })
     .map(function (r) {
       return { kind: 'メールの振り分け', threadId: r[R('thread_id')], company: r[R('company')], title: r[R('subject')],
-               detail: r[R('reason')], date: normalizeDateTime(r[R('last_date')]) };
+               detail: r[R('reason')], date: normalizeDateTime(r[R('last_date')]), todo: reviewTodo('メールの振り分け', '') };
     });
+  var resolved = resolvedReviewKeys_();
   var DM = function (k) { return headerIndex(DECISION_MATCH_HEADER, k); };
   var since30 = Utilities.formatDate(new Date(now.getTime() - 30 * 86400000), tz, 'yyyy-MM-dd');
+  var hidden = 0;
   displayRows_(SHEETS.DECISION_MATCH, DECISION_MATCH_HEADER.length).forEach(function (r) {
     var result = r[DM('result')], posted = normalizeDateTime(r[DM('posted')]);
     if (posted < since30) return;
-    if (!/^食い違い|^記入漏れの候補|^決定報告に報告がない/.test(result)) return;
-    reviews.push({ kind: '決定報告と受注シート', company: r[DM('company')], title: result.replace(/（.*$/, ''),
-                   detail: r[DM('notes')] || result, date: posted });
+    if (!/^食い違い|^記入漏れの候補|^決定報告に報告がない|^1件の報告に受注シートが複数行/.test(result)) return;
+    var x = decisionMatchRow_(r);
+    if (resolved[x.key]) { hidden++; return; }
+    x.kind = '決定報告と受注シート';
+    x.title = result.replace(/（.*$/, '');
+    x.detail = r[DM('notes')] || result.replace(/^[^（]*（?|）$/g, '');
+    x.date = posted;
+    x.todo = reviewTodo(x.kind, result);
+    reviews.push(x);
   });
   reviews.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
 
@@ -87,6 +95,8 @@ function getBoardData() {
     reviews: reviews,
     autoLog: autoLog,
     canUndo: me.role === '管理者' || me.role === 'CS',
+    canResolve: canResolveReview_(me.role),
+    reviewsHidden: hidden,
     // 担当を直すときの選択肢（名前と立場だけ）
     members: activeMembers_().filter(function (m) { return ['CS', 'セールス', '管理者'].indexOf(m.role) >= 0 && m.name; })
       .map(function (m) { return { name: m.name, role: m.role }; }),
@@ -298,4 +308,129 @@ function fixRouteFromWeb(threadId, changes) {
   var parts = add.map(function (a) { return a[2] + 'を「' + a[3] + '」'; });
   if (learn) parts.push(learn + ' からのメールを「' + (trim(changes.company) || cur[R('company')]) + '」として覚える');
   return { ok: true, message: parts.join('、') + 'にしました' };
+}
+
+// ---- 要確認：決定報告と受注シートのずれ ----
+
+var REVIEW_DONE_HEADER = ['日時 (at)', '種類 (kind)', 'キー (key)', '対応 (action)', 'だれ (by)', 'メモ (note)'];
+
+/** 確認済みにできる人（見るだけの人はできない）。 */
+function canResolveReview_(role) {
+  return role === '管理者' || role === 'CS' || role === 'セールス';
+}
+
+/** 入力_要確認の対応から、確認済みのキー。 */
+function resolvedReviewKeys_() {
+  return resolvedReviewKeys(hasTab_(SHEETS.REVIEW_DONE) ? displayRows_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER.length) : []);
+}
+
+/** データ_決定報告の照合の1行を、画面に出す形にする。 */
+function decisionMatchRow_(r) {
+  var DM = function (k) { return headerIndex(DECISION_MATCH_HEADER, k); };
+  var x = {
+    posted: normalizeDateTime(r[DM('posted')]), sender: r[DM('sender')], decisionKind: r[DM('kind')], company: r[DM('company')],
+    operator: r[DM('operator')], agency: r[DM('agency')], media: r[DM('media')], amount: r[DM('amount')],
+    start: r[DM('start')], end: r[DM('end')], autoRenew: r[DM('auto_renew')], onbo: r[DM('onbo')],
+    result: r[DM('result')], orderRow: r[DM('order_row')], notes: r[DM('notes')], heading: r[DM('heading')],
+    messageId: r[DM('message_id')]
+  };
+  x.key = decisionReviewKey(x);
+  return x;
+}
+
+/** 受注シートのタブの gid（リンク用）。一度読んだら覚えておく。 */
+function ordersSheetLink_(settings, row) {
+  var id = String(settings['受注シートID'] || '').trim();
+  if (!id) return '';
+  var props = PropertiesService.getScriptProperties();
+  var tab = String(settings['受注シートのタブ名'] || '');
+  var cacheKey = 'ORDERS_GID_' + tab;
+  var gid = props.getProperty(cacheKey);
+  if (gid == null) {
+    try {
+      var sh = SpreadsheetApp.openById(id).getSheetByName(tab);
+      gid = sh ? String(sh.getSheetId()) : '';
+      props.setProperty(cacheKey, gid);
+    } catch (e) { gid = ''; }
+  }
+  return 'https://docs.google.com/spreadsheets/d/' + encodeURIComponent(id) + '/edit' +
+    (gid !== '' ? '#gid=' + gid + (row ? '&range=' + row + ':' + row : '') : '');
+}
+
+/** Google Chat の投稿（スレッド）を開くリンク。 */
+function chatLink_(messageName, threadName) {
+  var sp = /^spaces\/([^/]+)/.exec(String(threadName || messageName || ''));
+  if (!sp) return '';
+  var th = /\/threads\/([^/]+)$/.exec(String(threadName || ''));
+  return 'https://chat.google.com/room/' + encodeURIComponent(sp[1]) + (th ? '/' + encodeURIComponent(th[1]) : '');
+}
+
+/**
+ * 要確認（決定報告と受注シート）1件の詳細：決定報告の投稿の本文と、受注シートの行。
+ * @param {string} key decisionReviewKey
+ */
+function getDecisionDetail(key) {
+  var me = currentViewer_();
+  if (!me.allowed) throw new Error('見る権限がありません');
+  var settings = getGeneralSettings();
+  var x = displayRows_(SHEETS.DECISION_MATCH, DECISION_MATCH_HEADER.length).map(decisionMatchRow_)
+    .filter(function (y) { return y.key === key; })[0];
+  if (!x) return { ok: false, message: 'この件はもうありません（照合し直して、ずれがなくなった可能性があります）。画面を読み直してください' };
+
+  var post = null;
+  if (x.messageId) {
+    var C = function (k) { return headerIndex(CHAT_HEADER, k); };
+    var p = displayRows_(SHEETS.DECISIONS, CHAT_HEADER.length).filter(function (r) { return r[C('message_id')] === x.messageId; })[0];
+    if (p) post = { posted: normalizeDateTime(p[C('created')]), sender: p[C('sender')], text: p[C('text')],
+                    link: chatLink_(p[C('message_id')], p[C('thread_id')]) };
+  }
+  var order = null;
+  if (x.orderRow && hasTab_(SHEETS.ORDERS)) {
+    var O = function (k) { return headerIndex(ORDER_HEADER, k); };
+    var tz = boardTimeZone_(settings);
+    var o = readTable_(SHEETS.ORDERS).filter(function (r) { return String(r[O('row')]) === String(x.orderRow); })[0];
+    if (o) {
+      var d = function (k) { return normalizeDateCell(o[O(k)], tz) || String(o[O(k)] || ''); };
+      order = { row: x.orderRow, date: d('order_date'), kind: o[O('kind')], company: o[O('company')], operator: o[O('operator')],
+                agency: o[O('agency')], media: o[O('media')], start: d('start'), end: d('end'), autoRenew: String(o[O('auto_renew')]),
+                raw: o[O('raw_name')], flags: o[O('flags')], notes: o[O('notes')] };
+    }
+  }
+  var history = (hasTab_(SHEETS.REVIEW_DONE) ? displayRows_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER.length) : [])
+    .filter(function (r) { return r[2] === key; })
+    .map(function (r) { return { at: r[0], action: r[3], by: r[4] }; }).reverse();
+  x.todo = reviewTodo('決定報告と受注シート', x.result);
+  return {
+    ok: true, item: x, post: post, order: order, history: history,
+    sheetLink: ordersSheetLink_(settings, x.orderRow),
+    canResolve: canResolveReview_(me.role)
+  };
+}
+
+/**
+ * 要確認を確認済みにする（action = '確認済み'）か、確認済みを戻す（action = '戻す'）。
+ * 受注シートや決定報告には書かない。CSボードの入力_要確認の対応に名前つきで残すだけ。
+ */
+function resolveReviewFromWeb(key, action, note) {
+  var me = currentViewer_();
+  if (!me.allowed) throw new Error('見る権限がありません');
+  if (!canResolveReview_(me.role)) return { ok: false, message: '確認済みにする権限がありません' };
+  if (action !== '確認済み' && action !== '戻す') throw new Error('この対応はできません：' + action);
+  if (!key || String(key).length > 2000) throw new Error('キーが正しくありません');
+  var at = Utilities.formatDate(new Date(), boardTimeZone_(), 'yyyy-MM-dd HH:mm:ss');
+  withLock_(function () {
+    appendDataRows_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER,
+      [[at, '決定報告と受注シート', key, action, me.name || me.email, String(note || '').slice(0, 200)]]);
+  });
+  return { ok: true, message: action === '確認済み' ? '確認済みにしました（要確認から外れます）' : '要確認に戻しました' };
+}
+
+/** 受注シートを直したあとに、受注シートを読み直して決定報告と照合し直す。 */
+function rematchFromWeb() {
+  var me = currentViewer_();
+  if (!me.allowed) throw new Error('見る権限がありません');
+  if (!canResolveReview_(me.role)) return { ok: false, message: '照合し直す権限がありません' };
+  importOrders();
+  var msg = buildDecisionMatchTab();
+  return { ok: true, message: '受注シートを読み直して照合しました。' + msg };
 }
