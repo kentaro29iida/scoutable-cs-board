@@ -163,3 +163,13 @@ test('前の版のスレッド一覧（日付型にされて「2026/11/28 16:13:
   assert.strictEqual(out[0].lastExcerpt, '返信');
   assert.strictEqual(out[0].count, 2);
 });
+
+test('抜粋ではパスワードなどを伏せる（アカウント発行の通知）', () => {
+  const body = '架空商事 架空 様\nアカウントを発行致しました。\nメールアドレス：taro@client.example\nパスワード：aB3&xY9*z\n※送信専用です。';
+  const ex = g.makeExcerpt(body, 300);
+  assert.doesNotMatch(ex, /aB3&xY9\*z/);
+  assert.match(ex, /パスワード:（伏せました）/);
+  assert.match(ex, /taro@client\.example/, 'メールアドレスは残す');
+  assert.strictEqual(g.maskSecrets('PW: hunter2 / password=abc'), 'PW:（伏せました） / password=（伏せました）');
+  assert.strictEqual(g.maskSecrets('パスワードの再設定をお願いします'), 'パスワードの再設定をお願いします', '値がなければそのまま');
+});

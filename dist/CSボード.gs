@@ -1013,9 +1013,20 @@ function normalizeDateTime(s) {
   return m[1] + '-' + p2(m[2]) + '-' + p2(m[3]) + ' ' + p2(m[4] || 0) + ':' + p2(m[5] || 0);
 }
 
-/** 抜粋：最新部分を1行にまとめて先頭 n 文字。 */
+/**
+ * パスワードなどの秘密の値を伏せる。アカウント発行の通知メールには、お客様のパスワードが平文で入っている。
+ * 「パスワード:xxxx」「PW：xxxx」「password=xxxx」などの値の部分を「（伏せました）」にする。
+ */
+var SECRET_LABEL_RE_ = /(パスワード|ﾊﾟｽﾜｰﾄﾞ|暗証番号|パスコード|認証コード|確認コード|password|passwd|pass\s*code|\bPW\b|\bPASS\b)(\s*[:：=＝]\s*)(\S+)/gi;
+function maskSecrets(text) {
+  return String(text == null ? '' : text).replace(SECRET_LABEL_RE_, function (_, label, sep) {
+    return label + sep.trim() + '（伏せました）';
+  });
+}
+
+/** 抜粋：最新部分を1行にまとめ、秘密の値を伏せてから先頭 n 文字。 */
 function makeExcerpt(body, n) {
-  var t = cleanText(latestText(body).replace(/\n+/g, ' '));
+  var t = maskSecrets(cleanText(latestText(body).replace(/\n+/g, ' ')));
   return t.length > n ? t.slice(0, n).trim() + '…' : t;
 }
 
