@@ -247,3 +247,34 @@ test('会社名の手がかり：署名・名乗り・フォームの会社名�
   assert.deepStrictEqual(names('アサヒカクウ様ですが、終了が決まりました'), ['アサヒカクウ']);
   assert.deepStrictEqual(names('貴社のご担当者様 弊社株式会社にて'), []);
 });
+
+test('手がかりの取り違えを防ぐ：自社名で始まる名前・人の名前つき・漢字だけの言葉・サービスのドメイン・法人格のない短い名前', () => {
+  const c2 = Object.assign({}, ctx, {
+    rules: Object.assign({}, rules, { '会社名にしない言葉': ['MAP'], 'CSへ（送信元）': ['info@form.example'] }),
+    companies: g.buildCompanyDictionary(['hash', '株式会社ミナト商事'], {}),
+  });
+  const a = T({ subject: 'ご入金日について', externalDomains: 'x.example' });
+  const b = T({ subject: 'エラーについて', externalDomains: 'maruni.example' });
+  const c = T({ subject: 'ご質問', externalDomains: 'y.example' });
+  const d = T({ subject: 'https://example.com/#hash の件', externalDomains: 'z.example' });
+  const msgs = [
+    M({ threadId: a.threadId, date: '2026-12-01 09:00', fromEmail: 'sales1@ourco.jp', fromKind: 'セールス', excerpt: '天野様', companyHints: '株式会社MAPの菊池、株式会社MAP高木' }),
+    M({ threadId: b.threadId, date: '2026-12-01 09:00', fromEmail: 'p@maruni.example', fromKind: '外部', excerpt: 'エラーです', companyHints: '株式会社カクウマルニの相澤' }),
+    M({ threadId: c.threadId, date: '2026-12-01 09:00', fromEmail: 'q@y.example', fromKind: '外部', excerpt: '質問です', companyHints: '参加者' }),
+    M({ threadId: d.threadId, date: '2026-12-01 09:00', fromEmail: 'r@z.example', fromKind: '外部', excerpt: 'URL を開けません' }),
+  ];
+  const r = Object.fromEntries(g.routeThreads([a, b, c, d], msgs, c2).map((x) => [x.threadId, x]));
+  assert.strictEqual(r[a.threadId].company, '');
+  assert.strictEqual(r[b.threadId].company, '株式会社カクウマルニ');
+  assert.strictEqual(r[c.threadId].company, '');
+  assert.strictEqual(r[d.threadId].company, '');
+  // フォームのサービスのドメインは、会社のドメインとして覚えない
+  const e1 = T({ subject: '株式会社ミナト商事 からのお問い合わせ', externalDomains: 'form.example' });
+  const e2 = T({ subject: 'お問い合わせ', externalDomains: 'form.example' });
+  const r2 = g.routeThreads([e1, e2], [
+    M({ threadId: e1.threadId, date: '2026-12-01 09:00', fromEmail: 'info@form.example', fromKind: '外部', excerpt: '' }),
+    M({ threadId: e2.threadId, date: '2026-12-01 10:00', fromEmail: 'info@form.example', fromKind: '外部', excerpt: '' }),
+  ], c2);
+  assert.strictEqual(r2[0].company, '株式会社ミナト商事');
+  assert.strictEqual(r2[1].company, '');
+});

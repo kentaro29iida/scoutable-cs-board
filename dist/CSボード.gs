@@ -2504,7 +2504,11 @@ function buildCompanyDictionary(names, agencyIndex) {
     if (k.length < 2 || agencyIndex[k] || seen[k]) return;
     seen[k] = cleanText(n).replace(/\s+/g, '');
   });
-  return Object.keys(seen).map(function (k) { return { key: k, name: seen[k], full: seen[k] }; })
+  // full は法人格つきの表記のときだけ使う（法人格のない短い名前「hash」などが URL などの文字に当たらないように）
+  return Object.keys(seen).map(function (k) {
+    var hasForm = nameKey(seen[k]) !== seen[k].replace(/[\s・.,、。'"「」『』]/g, '').toLowerCase();
+    return { key: k, name: seen[k], full: hasForm ? seen[k] : '' };
+  })
     .sort(function (a, b) { return b.key.length - a.key.length; });
 }
 
@@ -2523,7 +2527,7 @@ function findCompanyInText(text, dict) {
   if (!keyText) return null;
   for (var i = 0; i < dict.length; i++) {
     var d = dict[i];
-    if (raw.indexOf(d.full) >= 0) return d;
+    if (d.full && raw.indexOf(d.full) >= 0) return d;
     if (keyText.indexOf(d.key + '様') >= 0) return d;
     if (d.key.length >= COMPANY_LOOSE_MIN_ && keyText.indexOf(d.key) >= 0) return d;
   }
@@ -2551,6 +2555,9 @@ function routeThreads(threads, msgs, ctx) {
   var memberByEmail = {};
   ctx.members.forEach(function (m) { memberByEmail[String(m.email).toLowerCase()] = m; });
   var free = R['フリーメール'] || [];
+  // フォームや通知のサービス（設定_振り分けの「〜（送信元）」）のドメインは、会社のドメインにしない
+  var serviceSenders = [].concat(R['CSへ（送信元）'] || [], R['セールスへ（送信元）'] || [], R['対応不要（送信元）'] || [])
+    .map(function (a) { return String(a).indexOf('@') >= 0 ? String(a).split('@')[1] : a; });
 
   // 1回目：文中の会社名とドメインから会社を特定し、ドメインと会社の対応を覚える
   var learned = {};
@@ -2567,7 +2574,7 @@ function routeThreads(threads, msgs, ctx) {
     var agency = null, customerDomains = [];
     domains.forEach(function (d) {
       if (ctx.agencyByDomain[d]) { if (!agency) agency = ctx.agencyByDomain[d]; }
-      else if (!addressIn_('x@' + d, free)) customerDomains.push(d);
+      else if (!addressIn_('x@' + d, free) && !addressIn_('x@' + d, serviceSenders)) customerDomains.push(d);
     });
     // 人が「このドメインはこの会社」と決めたものは、文中の社名より先に使う
     var known = ctx.knownDomains || {};
@@ -2693,7 +2700,7 @@ function companyFromHints(subject, list, ctx) {
   var agencies = ctx.agencyIndex || {};
   var byKey = {};
   (ctx.companies || []).forEach(function (d) { byKey[d.key] = d; });
-  var hasForm = function (n) { return nameKey(n) !== cleanText(n).replace(/\s+/g, '').toLowerCase(); };
+  var hasForm = function (n) { return nameKey(n) !== cleanText(n).replace(/[\s・.,、。'"「」『』]/g, '').toLowerCase(); };
   var groups = [];
   // 先方の新しいメールから
   list.slice().reverse().forEach(function (m) {
@@ -2705,19 +2712,31 @@ function companyFromHints(subject, list, ctx) {
       groups.push({ from: 'ours', names: String(m.companyHints || '').split('、').filter(hasForm) });
     }
   });
-  var usable = function (n) { var k = nameKey(n); return k.length >= 2 && !stop[k] && !agencies[k]; };
+  var stopKeys = Object.keys(stop);
+  // 自社名で始まる名前（「株式会社MAPの菊池」「MAP高木」）も使わない。短すぎる言葉は前方一致にしない
+  var stopped = function (k) {
+    return stopKeys.some(function (w) { return k === w || (w.length >= 3 && k.indexOf(w) === 0); });
+  };
+  var usable = function (n) { var k = nameKey(n); return k.length >= 2 && !stopped(k) && !agencies[k]; };
+  // 後ろについた人の名前（「株式会社ミナトの山田」）を落とす
+  var trimPerson = function (n) { return String(n).replace(/の[一-龥]{1,4}$/, ''); };
+  // 辞書にない会社として出すのは、法人格つきの名前か、カタカナ・英字3文字以上の名前だけ
+  // （漢字だけの短い言葉は「参加者」のように会社名でないことが多い）
+  var looksLikeCompany = function (n) { return hasForm(n) || /^[ァ-ヶーA-Za-z0-9&＆・ ]{3,}$/.test(cleanText(n)); };
   // 1. 辞書の会社と同じ名前
   for (var i = 0; i < groups.length; i++) {
     for (var j = 0; j < groups[i].names.length; j++) {
       var n = groups[i].names[j];
-      if (n && usable(n) && byKey[nameKey(n)]) return { company: byKey[nameKey(n)], by: '署名など（' + n + '）' };
+      var hit = n && usable(n) && (byKey[nameKey(n)] || byKey[nameKey(trimPerson(n))]);
+      if (hit) return { company: hit, by: '署名など（' + n + '）' };
     }
   }
   // 2. 辞書にない会社
   for (i = 0; i < groups.length; i++) {
     for (j = 0; j < groups[i].names.length; j++) {
       n = groups[i].names[j];
-      if (n && usable(n)) return { company: { name: n }, by: '署名など・未登録の会社（' + n + '）' };
+      n = n ? trimPerson(n) : n;
+      if (n && usable(n) && looksLikeCompany(n)) return { company: { name: n }, by: '署名など・未登録の会社（' + n + '）' };
     }
   }
   return null;
