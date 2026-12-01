@@ -401,3 +401,17 @@ test('件名で対応不要（フォームの控え・お知らせなど）。�
   assert.strictEqual(r[a.threadId].company, '株式会社ミナト商事', '会社は今までどおり特定する（受注シートへの反映の確認に使う）');
   assert.strictEqual(r[b.threadId].route, '対応不要');
 });
+
+test('件名で対応不要でも、こちらのお知らせに先方が返信したら、ふつうのやり取りにする', () => {
+  const c2 = Object.assign({}, ctx, { rules: Object.assign({}, rules, { '対応不要（件名）': ['資料ダウンロードありがとうございます'] }) });
+  const a = T({ subject: '【架空】資料ダウンロードありがとうございます', externalDomains: 'minato.example' });
+  const b = T({ subject: 'Re: 【架空】資料ダウンロードありがとうございます', externalDomains: 'kawabe.example' });
+  const msgs = [
+    M({ threadId: a.threadId, date: '2026-12-01 09:00', fromEmail: 'sales@ourco.jp', fromKind: 'セールス', excerpt: '資料のダウンロードありがとうございます' }),
+    M({ threadId: b.threadId, date: '2026-12-01 09:00', fromEmail: 'sales@ourco.jp', fromKind: 'セールス', excerpt: '資料のダウンロードありがとうございます' }),
+    M({ threadId: b.threadId, date: '2026-12-01 10:00', fromEmail: 'jinji@kawabe.example', fromKind: '外部', excerpt: '料金について教えてください' }),
+  ];
+  const r = Object.fromEntries(g.routeThreads([a, b], msgs, c2).map((x) => [x.threadId, x]));
+  assert.strictEqual(r[a.threadId].route, '対応不要');
+  assert.notStrictEqual(r[b.threadId].route, '対応不要');
+});
