@@ -74,11 +74,14 @@ test('請求シートとのずれ：請求シートにない・請求が長い�
     { row: 4, key: 'd', company: 'D社', start: '2026-10-01', end: '2026-12-31', autoRenew: true },
     { row: 5, key: 'e', company: 'E社', start: '2026-06-01', end: '2026-10-31' },
     { row: 6, key: 'f', company: 'F社', start: '2027-01-15', end: '2027-04-14' },
+    { row: 7, key: 'g', company: 'G社', start: '2026-12-22', end: '2027-02-21' },
   ];
   const contracts = {
     b: { billingIds: 'B-2', billingEnd: '2027-03-31' }, c: { billingIds: 'B-3', billingEnd: '2026-12-31' },
     d: { billingIds: 'B-4', billingEnd: '2027-03-31' }, e: { billingIds: 'B-5', billingEnd: '2027-03-31' },
+    g: { billingIds: 'B-7', billingEnd: '2026-12-21' },
   };
+  // G社は次の期間（12/22〜）がまだ先なので、請求が短くてもまだ出さない
   const r = J(g.checkOrdersBilling(orders, contracts, ctx2)).map((x) => [x.company, x.type]);
   assert.deepStrictEqual(r.sort(), [
     ['A社', '受注シートにあるのに請求シートにない'],

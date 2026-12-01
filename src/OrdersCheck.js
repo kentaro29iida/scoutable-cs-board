@@ -193,8 +193,11 @@ function checkOrdersBilling(orders, contracts, ctx) {
     var diff = daysBetween(o.end, c.billingEnd);
     if (diff > (ctx.gapDays || 7) && !o.autoRenew) {
       out.push({ type: ORDERS_CHECK_TYPE.BILL_LATER, key: 'orders:billlater|' + key + '|' + o.end + '|' + c.billingEnd, company: o.company,
-                 date: o.end, detail: where + '／請求シート ' + c.billingIds + ' の満了日 ' + c.billingEnd + '（請求が続く）', threadId: '', orderRow: o.row });
+                 date: o.end, detail: where + '／請求シート ' + c.billingIds + ' の満了日 ' + c.billingEnd +
+                   '（請求が続く、または継続の受注が受注シートにない）', threadId: '', orderRow: o.row });
     } else if (diff < -(ctx.gapDays || 7)) {
+      // 次の期間（継続）がまだ始まっていなければ、請求シートに載るのを待つ
+      if (o.start && o.start > addDays_(ctx.today, ctx.waitDays || 7)) return;
       out.push({ type: ORDERS_CHECK_TYPE.BILL_EARLIER, key: 'orders:billearly|' + key + '|' + o.end + '|' + c.billingEnd, company: o.company,
                  date: c.billingEnd, detail: where + '／請求シート ' + c.billingIds + ' の満了日 ' + c.billingEnd + '（請求の更新漏れ）', threadId: '', orderRow: o.row });
     }

@@ -359,7 +359,7 @@ function reviewTodo(kind, result) {
   if (/^解約が受注シートに反映されていない/.test(result)) return '終了日を停止日に直す（受注シートの T列。受注シートにないお客様は請求シート）';
   if (/^申込が受注シートにない/.test(result)) return '受注シートに申込を書く（書かない申込なら解決）';
   if (/^チャットの変更が受注シートに反映されていない/.test(result)) return '受注シートの期間をチャットの連絡のとおりに直す';
-  if (/^請求の満了日が受注シートより後/.test(result)) return '請求シートの満了日を受注シートに合わせる（請求が続かないように）';
+  if (/^請求の満了日が受注シートより後/.test(result)) return 'どちらが正しいか確かめる（継続なら受注シートに書く、終わりなら請求を止める）';
   if (/^受注シートにあるのに請求シートにない/.test(result)) return '請求シートに登録する';
   if (/^請求の満了日が受注シートより前/.test(result)) return '請求シートの満了日を延ばす（更新漏れ）';
   if (/^記入漏れの候補/.test(result)) return '受注シートに書く（受注でなければ確認済みにする）';
@@ -2811,8 +2811,11 @@ function checkOrdersBilling(orders, contracts, ctx) {
     var diff = daysBetween(o.end, c.billingEnd);
     if (diff > (ctx.gapDays || 7) && !o.autoRenew) {
       out.push({ type: ORDERS_CHECK_TYPE.BILL_LATER, key: 'orders:billlater|' + key + '|' + o.end + '|' + c.billingEnd, company: o.company,
-                 date: o.end, detail: where + '／請求シート ' + c.billingIds + ' の満了日 ' + c.billingEnd + '（請求が続く）', threadId: '', orderRow: o.row });
+                 date: o.end, detail: where + '／請求シート ' + c.billingIds + ' の満了日 ' + c.billingEnd +
+                   '（請求が続く、または継続の受注が受注シートにない）', threadId: '', orderRow: o.row });
     } else if (diff < -(ctx.gapDays || 7)) {
+      // 次の期間（継続）がまだ始まっていなければ、請求シートに載るのを待つ
+      if (o.start && o.start > addDays_(ctx.today, ctx.waitDays || 7)) return;
       out.push({ type: ORDERS_CHECK_TYPE.BILL_EARLIER, key: 'orders:billearly|' + key + '|' + o.end + '|' + c.billingEnd, company: o.company,
                  date: c.billingEnd, detail: where + '／請求シート ' + c.billingIds + ' の満了日 ' + c.billingEnd + '（請求の更新漏れ）', threadId: '', orderRow: o.row });
     }
