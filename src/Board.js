@@ -268,7 +268,8 @@ function buildYomiColumns(rows) {
 }
 
 /**
- * 契約中の列とカード。新しいお客様の開始準備（本契約）→ 稼働中 → 既存のお客様の開始準備（延長）→ 満了まで → 確認、の順。
+ * 契約中の列とカード。新しいお客様の開始準備（本契約）→ 稼働中 → 既存のお客様の開始準備（延長）→ 満了まで、の順。
+ * 過去クライアントは入れない（別の画面。buildPastColumns）。
  * 稼働中は、いまやることが残っている会社だけ（ほかは件数だけ）。
  * @param {Array<Object>} rows データ_契約の行（見出しの key の名前つき）
  * @param {Object<string,boolean>} busyKeys やることが残っている会社の照合キー
@@ -281,8 +282,7 @@ function buildContractColumns(rows, busyKeys, soonDays) {
     { name: '開始準備・本契約', cards: [], hidden: 0, note: '新しいお客様。サーバー・アカウント・オンボの準備' },
     { name: '稼働中', cards: [], hidden: 0, note: 'やることが残っている会社だけ' },
     { name: '開始準備・延長', cards: [], hidden: 0, note: '既存のお客様の次の期間' },
-    { name: expiring, cards: [], hidden: 0, note: '継続の確認' },
-    { name: CONTRACT_STAGE.CHECK, cards: [], hidden: 0, note: '満了日を過ぎた・読めない・Zoho にだけある。続いていないか見直す' }
+    { name: expiring, cards: [], hidden: 0, note: '継続の確認' }
   ];
   rows.forEach(function (r) {
     var i, type, line, date;
@@ -294,8 +294,7 @@ function buildContractColumns(rows, busyKeys, soonDays) {
       i = 3; type = '更新';
       line = '満了 ' + md_(r.end) + '（残り ' + r.days_left + '日）・自動更新' + (r.auto_renew || '不明'); date = r.end;
     } else if (r.stage === CONTRACT_STAGE.CHECK) {
-      i = 4; type = '過去';
-      line = r.stage_reason || r.bucket; date = r.end;
+      return; // 過去クライアントは別の画面（buildPastColumns）
     } else {
       i = 1; type = '稼働';
       line = r.end ? '満了 ' + md_(r.end) + '・自動更新' + (r.auto_renew || '不明') : '満了日なし'; date = r.end;
@@ -332,4 +331,32 @@ function normalizeMediaList(text, aliases) {
 /** 媒体の書き方の照合の形（NFKC・小文字・空白なし）。 */
 function mediaKey_(s) {
   return cleanText(s).toLowerCase().replace(/\s+/g, '');
+}
+
+/**
+ * 過去クライアントの列とカード。過去とみなした理由ごとに3つの列（満了日を過ぎた・読めない・Zoho にだけある）。
+ * 満了日を過ぎたものは新しい順（最近終わった会社が上）。
+ * @param {Array<Object>} rows データ_契約の行（見出しの key の名前つき）
+ */
+function buildPastColumns(rows) {
+  var cols = [
+    { name: '満了日を過ぎている', cards: [], hidden: 0, note: '自動更新の記載なし。続いていないか確かめる' },
+    { name: '満了日が読めない', cards: [], hidden: 0, note: '受注シートにも請求シートにも満了日がない' },
+    { name: 'Zoho にだけある', cards: [], hidden: 0, note: '受注シートにも請求シートにもない' }
+  ];
+  rows.forEach(function (r) {
+    if (r.stage !== CONTRACT_STAGE.CHECK) return;
+    var i = /^Zoho/.test(r.stage_reason || '') ? 2 : (r.bucket === CONTRACT_BUCKET.UNKNOWN || !r.end) ? 1 : 0;
+    cols[i].cards.push({
+      key: r.company_key, company: r.company, agency: r.agency || '直販', media: r.media, type: '過去',
+      line: i === 0 ? '満了 ' + md_(r.end) + (r.end ? '（' + r.end.slice(0, 4) + '年）' : '') : (r.stage_reason || r.bucket),
+      flag: '', reason: r.stage_reason, date: r.end || '', sources: r.sources, billingIds: r.billing_ids,
+      zohoStatus: r.zoho_status, orderEnd: r.order_end, billingEnd: r.billing_end, zohoEnd: r.zoho_end, end: r.end,
+      zohoNote: r.zoho_note || ''
+    });
+  });
+  cols[0].cards.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
+  cols[1].cards.sort(function (a, b) { return String(a.company).localeCompare(String(b.company)); });
+  cols[2].cards.sort(function (a, b) { return String(a.company).localeCompare(String(b.company)); });
+  return cols;
 }

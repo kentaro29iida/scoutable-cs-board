@@ -160,7 +160,7 @@ h1{margin:0;font-size:20px}
 <body>
 <header>
   <span class="logo">CSボード</span>
-  <nav aria-label="メインメニュー"><a class="on" href="#" data-view="todo">対応一覧</a><a href="#" data-view="yomi">ヨミ</a><a href="#" data-view="contracts">契約中</a></nav>
+  <nav aria-label="メインメニュー"><a class="on" href="#" data-view="todo">対応一覧</a><a href="#" data-view="yomi">ヨミ</a><a href="#" data-view="contracts">契約中</a><a href="#" data-view="past">過去クライアント</a></nav>
   <span class="fresh" id="fresh" aria-label="データの最終読み込み"></span>
   <span class="me" id="me"></span>
 </header>
@@ -681,12 +681,12 @@ function loadPipe(force) {
     renderPipe();
   }).withFailureHandler(function (e) { toast('読み込めませんでした：' + e.message); }).getPipelineData(force ? '' : PIPE_VERSION);
 }
-function pipeCols() { return PIPE ? (VIEW === 'yomi' ? PIPE.yomi : PIPE.contracts) : []; }
+function pipeCols() { return PIPE ? (VIEW === 'yomi' ? PIPE.yomi : VIEW === 'past' ? (PIPE.past || []) : PIPE.contracts) : []; }
 function cardOk(k) {
   if (PF.agency && k.agency !== PF.agency) return false;
   if (PF.media && String(k.media || '').indexOf(PF.media) < 0) return false;
   if (PF.q && String(k.company).indexOf(PF.q) < 0) return false;
-  if (PF.stuck && !k.flag) return false;
+  if (PF.stuck && !k.flag && VIEW !== 'past') return false; // 過去クライアントには注意がないので絞り込まない
   return true;
 }
 function fillSelect(id, values, cur) {
@@ -697,10 +697,13 @@ function fillSelect(id, values, cur) {
 }
 function renderPipe() {
   if (VIEW === 'todo') return;
-  document.getElementById('pTitle').textContent = VIEW === 'yomi' ? 'ヨミ' : '契約中';
+  document.getElementById('pTitle').textContent = VIEW === 'yomi' ? 'ヨミ' : VIEW === 'past' ? '過去クライアント' : '契約中';
   document.getElementById('pNote').textContent = VIEW === 'yomi'
     ? 'トライアルのお客様。本契約になったら「契約中」に移ります'
-    : '本契約・延長のお客様。立ち上げ → 送れているかの見守り → 満了前の継続確認';
+    : VIEW === 'past'
+      ? '満了日を過ぎた・読めない・Zoho にだけある会社。続いていたら受注シートか請求シートを直すと「契約中」に戻ります'
+      : '本契約・延長のお客様。立ち上げ → 送れているかの見守り → 満了前の継続確認';
+  document.getElementById('fStuck').hidden = VIEW === 'past';
   var kb = document.getElementById('kanban'); kb.textContent = '';
   if (!PIPE) { kb.append(el('div', 'empty', '読み込み中…')); return; }
   var cols = pipeCols(), all = [];
@@ -752,7 +755,7 @@ function openCard(k) {
   var dr = document.getElementById('drawer'); dr.textContent = ''; dr.classList.add('open');
   var x = el('button', 'x', '閉じる ×'); x.onclick = closeDetail; dr.append(x);
   var h = el('h2', null, k.company); h.id = 'dTitle';
-  dr.append(h, el('div', 'mut', (VIEW === 'yomi' ? 'ヨミ' : '契約中') + '：' + k.type + '　経由：' + (k.agency || '—')));
+  dr.append(h, el('div', 'mut', (VIEW === 'yomi' ? 'ヨミ' : VIEW === 'past' ? '過去クライアント' : '契約中') + '：' + k.type + '　経由：' + (k.agency || '—')));
   if (k.orderRow && PIPE && PIPE.ordersUrl) {
     var top = el('div', 'btns'); top.style.marginTop = '10px';
     var a = el('a', 'btn pri', '受注シートの ' + k.orderRow + '行目を開く ↗'); a.href = ordersRowUrl(PIPE.ordersUrl, k.orderRow);
@@ -764,7 +767,7 @@ function openCard(k) {
   why(w, '段階', k.line, k.reason || '');
   if (k.media) why(w, '媒体', k.media, '');
   if (k.flag) why(w, '注意', k.flag, '直すか確かめてください', true);
-  if (VIEW === 'contracts') {
+  if (VIEW === 'contracts' || VIEW === 'past') {
     why(w, '満了日', k.end || '—', '受注 ' + (k.orderEnd || '—') + '／請求 ' + (k.billingEnd || '—') + '（Zoho ' + (k.zohoEnd || '—') + '）');
     why(w, '出どころ', k.sources || '—', '請求ID ' + (k.billingIds || '—') + '／Zoho ' + (k.zohoStatus || '—'));
     if (k.zohoNote) why(w, 'Zoho', 'ずれ（参考）', k.zohoNote + '。Zoho は週1回ほどの入力なので、受注シート・請求シートを正とし、注意にはしていません');

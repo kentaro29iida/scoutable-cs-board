@@ -655,9 +655,11 @@ function pipelinePayload_(settings, tz) {
     readTable_(SHEETS.MEDIA).forEach(function (r) { if (r[0] && r[1]) aliases[mediaKey_(r[0])] = String(r[1]).trim(); });
   }
   var withMedia = function (rows) { rows.forEach(function (r) { r.media = normalizeMediaList(r.media, aliases); }); return rows; };
+  var contractRows = withMedia(rowsAsObjects_(SHEETS.CONTRACTS, CONTRACT_HEADER, tz));
   return {
     yomi: buildYomiColumns(withMedia(rowsAsObjects_(SHEETS.YOMI, YOMI_HEADER, tz))),
-    contracts: buildContractColumns(withMedia(rowsAsObjects_(SHEETS.CONTRACTS, CONTRACT_HEADER, tz)), busy, soonDays),
+    contracts: buildContractColumns(contractRows, busy, soonDays),
+    past: buildPastColumns(contractRows),
     ordersUrl: ordersSheetLink_(settings, '')
   };
 }

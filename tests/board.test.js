@@ -119,7 +119,7 @@ test('ヨミと契約中の列：段階ごと、注意ありが先、開始準�
   ], { r: true }, 30));
   assert.deepStrictEqual(cons.map((c) => [c.name, c.cards.map((k) => k.company), c.hidden]), [
     ['開始準備・本契約', ['P社'], 0], ['稼働中', ['R社'], 1], ['開始準備・延長', ['Q社'], 0],
-    ['満了まで30日以内', ['T社'], 0], ['過去クライアント', ['U社'], 0],
+    ['満了まで30日以内', ['T社'], 0],
   ]);
   assert.match(cons[3].cards[0].line, /満了 12\/20（残り 19日）・自動更新なし/);
   assert.ok(cons[3].cards[0].flag);
@@ -131,4 +131,18 @@ test('媒体の書き方をそろえる（対応表にないものはそのま�
   assert.strictEqual(g.normalizeMediaList('OfferBox、 dodaキャンパス, OFFERBOX', al), 'OfferBox・dodaキャンパス');
   assert.strictEqual(g.normalizeMediaList('架空媒体', al), '架空媒体');
   assert.strictEqual(g.normalizeMediaList('', al), '');
+});
+
+test('過去クライアント：理由ごとの3列。満了日を過ぎたものは新しい順', () => {
+  const past = J(g.buildPastColumns([
+    { company_key: 'a', company: 'A社', stage: '過去クライアント', bucket: '満了日を過ぎている', end: '2026-08-31', stage_reason: '満了 2026-08-31 を過ぎている（自動更新の記載なし）' },
+    { company_key: 'b', company: 'B社', stage: '過去クライアント', bucket: '満了日を過ぎている', end: '2026-10-31', stage_reason: '満了 2026-10-31 を過ぎている（自動更新の記載なし）' },
+    { company_key: 'c', company: 'C社', stage: '過去クライアント', bucket: '満了日が読めない', end: '', stage_reason: '満了日が受注シートにも請求シートにもない' },
+    { company_key: 'd', company: 'D社', stage: '過去クライアント', bucket: '31日以上先', end: '2027-05-31', stage_reason: 'Zoho にだけある（受注シート・請求シートにない）' },
+    { company_key: 'e', company: 'E社', stage: '稼働中', end: '2027-03-31' },
+  ]));
+  assert.deepStrictEqual(past.map((c) => [c.name, c.cards.map((k) => k.company)]), [
+    ['満了日を過ぎている', ['B社', 'A社']], ['満了日が読めない', ['C社']], ['Zoho にだけある', ['D社']],
+  ]);
+  assert.strictEqual(past[0].cards[0].flag, '', '過去クライアントは注意にしない');
 });
