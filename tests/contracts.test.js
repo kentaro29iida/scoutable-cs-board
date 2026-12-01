@@ -56,8 +56,10 @@ test('トライアルの受注は契約に数えない。請求は契約中な�
   );
   const by = Object.fromEntries(out.map((r) => [r[0], C(r)]));
   assert.ok(!by.t, 'トライアルだけの会社は並べない');
-  assert.match(by.u.flags, /請求は契約中なのに Zoho は稼働待ち/);
-  assert.doesNotMatch(by.v.flags, /稼働待ち/, '始まる前の契約は稼働待ちで正しい');
+  // Zoho とのずれは注意（flags）にせず、参考（zoho_note）に残す
+  assert.match(by.u.zoho_note, /請求は契約中なのに Zoho は稼働待ち/);
+  assert.doesNotMatch(by.u.flags, /Zoho/);
+  assert.doesNotMatch(by.v.zoho_note, /稼働待ち/, '始まる前の契約は稼働待ちで正しい');
 });
 
 test('Zoho は稼働中なのに請求シートに契約中の印がない', () => {
@@ -66,23 +68,25 @@ test('Zoho は稼働中なのに請求シートに契約中の印がない', () 
     [Z({ company_key: 'w', company: 'W社', rpa_status: '稼働中', end: '2027-01-31' }),
      Z({ company_key: 'x', company: 'X社', rpa_status: '稼働中', end: '2027-01-31' })]);
   const by = Object.fromEntries(out.map((r) => [r[0], C(r)]));
-  assert.match(by.w.flags, /請求シートに契約中の印がない/);
-  assert.match(by.x.flags, /請求シートにない/);
+  assert.match(by.w.zoho_note, /請求シートに契約中の印がない/);
+  assert.match(by.x.zoho_note, /請求シートにない/);
+  assert.strictEqual(by.x.stage, '契約の状態を確認', 'Zoho だけで契約中のものは確かめる');
+  assert.strictEqual(by.x.flags, '');
 });
 
 test('Zoho がまだ読めていなければ「Zoho に取引先がない」は出さない', () => {
   const out = build([], [B({ company_key: 'y', company: 'Y社', active_mark: '✔', billing_id: 'B-00005', end: '2027-01-31' })], []);
   assert.strictEqual(out.length, 1);
-  assert.doesNotMatch(C(out[0]).flags, /Zoho/);
+  assert.doesNotMatch(C(out[0]).flags + C(out[0]).zoho_note, /Zoho/);
 });
 
 test('段階：開始前の受注は開始準備、30日以内は満了、期限切れは確認', () => {
   const out = build(
     [O({ company_key: 'p', company: 'P社', kind: '本契約', order_date: '2026/11/20', start: '2026/12/01', end: '2027/05/31' })],
-    [],
-    [Z({ company_key: 'q', company: 'Q社', rpa_status: '稼働中', end: '2026-12-15' }),
-     Z({ company_key: 'r', company: 'R社', rpa_status: '稼働中', end: '2026-10-31', auto_renew: 'なし' }),
-     Z({ company_key: 's', company: 'S社', rpa_status: '稼働中', end: '2027-06-30' })]
+    [B({ company_key: 'q', company: 'Q社', active_mark: '✔', billing_id: 'B-1', end: '2026-12-15' }),
+     B({ company_key: 'r', company: 'R社', active_mark: '✔', billing_id: 'B-2', end: '2026-10-31' }),
+     B({ company_key: 's', company: 'S社', active_mark: '✔', billing_id: 'B-3', end: '2027-06-30' })],
+    []
   );
   const by = Object.fromEntries(out.map((r) => [r[0], C(r)]));
   assert.strictEqual(by.p.stage, '開始準備');
@@ -101,4 +105,17 @@ test('開始準備の種別（本契約／延長）と媒体を残す', () => {
   assert.strictEqual(c.stage, '開始準備');
   assert.strictEqual(c.next_kind, '延長');
   assert.strictEqual(c.media, '架空媒体');
+});
+
+test('満了日は受注シートと請求シートを正とし、Zoho は両方にないときだけ使う。Zoho とのずれは注意にしない', () => {
+  const out = build(
+    [O({ company_key: 'm', company: 'M社', kind: '本契約', order_date: '2026/10/01', end: '2027/01/31', auto_renew: 'FALSE' })],
+    [B({ company_key: 'm', company: 'M社', active_mark: '✔', billing_id: 'B-9', end: '2027-01-31' })],
+    [Z({ company_key: 'm', company: 'M社', rpa_status: '稼働中', end: '2027-06-30', auto_renew: 'あり' })]
+  );
+  const c = C(out[0]);
+  assert.strictEqual(c.end, '2027-01-31');
+  assert.strictEqual(c.auto_renew, 'なし');
+  assert.strictEqual(c.flags, '');
+  assert.match(c.zoho_note, /Zoho の満了日 2027-06-30/);
 });

@@ -268,7 +268,8 @@ function buildYomiColumns(rows) {
 }
 
 /**
- * 契約中の列とカード。開始準備は本契約と延長の2列。稼働中は、いまやることが残っている会社だけ（ほかは件数だけ）。
+ * 契約中の列とカード。新しいお客様の開始準備（本契約）→ 稼働中 → 既存のお客様の開始準備（延長）→ 満了まで → 確認、の順。
+ * 稼働中は、いまやることが残っている会社だけ（ほかは件数だけ）。
  * @param {Array<Object>} rows データ_契約の行（見出しの key の名前つき）
  * @param {Object<string,boolean>} busyKeys やることが残っている会社の照合キー
  * @param {number} soonDays 満了が近いとみなす日数
@@ -277,16 +278,16 @@ function buildYomiColumns(rows) {
 function buildContractColumns(rows, busyKeys, soonDays) {
   var expiring = CONTRACT_STAGE.EXPIRING.replace('{n}', soonDays);
   var cols = [
-    { name: '開始準備・本契約', cards: [], hidden: 0, note: 'サーバー・アカウント・オンボの準備' },
-    { name: '開始準備・延長', cards: [], hidden: 0, note: '' },
+    { name: '開始準備・本契約', cards: [], hidden: 0, note: '新しいお客様。サーバー・アカウント・オンボの準備' },
     { name: '稼働中', cards: [], hidden: 0, note: 'やることが残っている会社だけ' },
+    { name: '開始準備・延長', cards: [], hidden: 0, note: '既存のお客様の次の期間' },
     { name: expiring, cards: [], hidden: 0, note: '継続の確認' },
     { name: CONTRACT_STAGE.CHECK, cards: [], hidden: 0, note: '満了日が読めない・過ぎている' }
   ];
   rows.forEach(function (r) {
     var i, type, line, date;
     if (r.stage === CONTRACT_STAGE.PREPARING) {
-      i = r.next_kind === '延長' ? 1 : 0;
+      i = r.next_kind === '延長' ? 2 : 0;
       type = r.next_kind === '延長' ? '延長' : '本契約';
       line = '開始 ' + md_(r.next_start); date = r.next_start;
     } else if (r.stage === expiring) {
@@ -296,14 +297,15 @@ function buildContractColumns(rows, busyKeys, soonDays) {
       i = 4; type = '確認';
       line = r.bucket + (r.end ? '（満了 ' + md_(r.end) + '）' : ''); date = r.end;
     } else {
-      i = 2; type = '稼働';
+      i = 1; type = '稼働';
       line = r.end ? '満了 ' + md_(r.end) + '・自動更新' + (r.auto_renew || '不明') : '満了日なし'; date = r.end;
-      if (!busyKeys[r.company_key]) { cols[2].hidden++; return; }
+      if (!busyKeys[r.company_key]) { cols[1].hidden++; return; }
     }
     cols[i].cards.push({
       key: r.company_key, company: r.company, agency: r.agency || '直販', media: r.media, type: type, line: line,
       flag: r.flags || '', reason: r.stage_reason, date: date || '', sources: r.sources, billingIds: r.billing_ids,
-      zohoStatus: r.zoho_status, orderEnd: r.order_end, billingEnd: r.billing_end, zohoEnd: r.zoho_end, end: r.end
+      zohoStatus: r.zoho_status, orderEnd: r.order_end, billingEnd: r.billing_end, zohoEnd: r.zoho_end, end: r.end,
+      zohoNote: r.zoho_note || ''
     });
   });
   cols.forEach(function (c) { sortCards_(c.cards); });

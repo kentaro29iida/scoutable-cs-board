@@ -10,7 +10,7 @@ var CONTRACT_HEADER = [
   '請求の満了日 (billing_end)', '請求ID (billing_ids)', 'Zohoの状態 (zoho_status)', 'Zohoの満了日 (zoho_end)',
   '取引先番号 (account_no)', 'どこで契約中か (sources)', '確認が要る (flags)',
   '段階 (stage)', '次の開始日 (next_start)', '段階の根拠 (stage_reason)',
-  '次の開始の種別 (next_kind)', '媒体 (media)'
+  '次の開始の種別 (next_kind)', '媒体 (media)', 'Zohoとのずれ (zoho_note)'
 ];
 
 /** 契約中の画面の列（§20.5）。稼働中のうち「対応中」と「終了予定」はメールの取り込み（手順5〜）で分ける。 */
@@ -123,8 +123,9 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd, gapDays) 
     if (c.zohoStatus === '稼働中') sources.push('Zoho');
     if (!sources.length) return;
 
-    var end = maxStr_(maxStr_(c.orderEnd, c.billingEnd), c.zohoEnd);
-    var renew = c.zohoRenew || (c.orderRenew === true ? 'あり' : (c.orderRenew === false ? 'なし' : ''));
+    // 受注シートと請求シートを正とする。Zoho は入力が週1回ほどで遅れるので、両方に満了日がないときだけ使う
+    var end = maxStr_(c.orderEnd, c.billingEnd) || c.zohoEnd;
+    var renew = c.orderRenew === true ? 'あり' : (c.orderRenew === false ? 'なし' : c.zohoRenew);
     var days = end ? daysBetween(today, end) : '';
     var bucket;
     if (!end) bucket = CONTRACT_BUCKET.UNKNOWN;
@@ -139,20 +140,26 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd, gapDays) 
     var behind = [];
     if (c.orderEnd && daysBetween(c.orderEnd, end) > gapDays) behind.push('受注 ' + c.orderEnd);
     if (c.billingEnd && daysBetween(c.billingEnd, end) > gapDays) behind.push('請求 ' + c.billingEnd);
-    if (c.zohoEnd && daysBetween(c.zohoEnd, end) > gapDays) behind.push('Zoho ' + c.zohoEnd);
     if (behind.length) flags.push('満了日が古いまま：' + behind.join('・'));
+    // Zoho とのずれは、注意にはしない（Zoho を正としない）。参考として別の列に残す
+    var zoho = [];
+    if (c.zohoEnd && (c.orderEnd || c.billingEnd) && Math.abs(daysBetween(c.zohoEnd, end)) > gapDays) zoho.push('Zoho の満了日 ' + c.zohoEnd);
     // 始まる前の契約は Zoho で「稼働待ち」が正しいので、始まっているものだけ挙げる
     if (c.zohoStatus && c.zohoStatus !== '稼働中' && c.billingActive && c.billingStart && c.billingStart <= today) {
-      flags.push('請求は契約中なのに Zoho は' + c.zohoStatus);
+      zoho.push('請求は契約中なのに Zoho は' + c.zohoStatus);
     }
     var marks = c.billingMarks.concat(pendingMarks[key] || []);
     if (c.zohoStatus === '稼働中' && !c.billingActive) {
-      flags.push(marks.length ? 'Zoho は稼働中なのに請求シートに契約中の印がない' : 'Zoho は稼働中なのに請求シートにない');
+      zoho.push(marks.length ? 'Zoho は稼働中なのに請求シートに契約中の印がない' : 'Zoho は稼働中なのに請求シートにない');
     }
-    if (hasZoho && !c.zohoStatus) flags.push('Zoho に取引先がない');
+    if (hasZoho && !c.zohoStatus) zoho.push('Zoho に取引先がない');
+    var zohoOnly = sources.length === 1 && sources[0] === 'Zoho';
 
     var stage, stageWhy;
-    if (c.nextStart) {
+    if (zohoOnly) {
+      // Zoho だけで契約中（受注シート・請求シートにない）は、契約中かどうかを確かめる
+      stage = CONTRACT_STAGE.CHECK; stageWhy = 'Zoho だけで契約中（受注シート・請求シートにない）';
+    } else if (c.nextStart) {
       stage = CONTRACT_STAGE.PREPARING; stageWhy = c.nextStartKind + 'の開始 ' + c.nextStart + '（受注シート）';
     } else if (bucket === CONTRACT_BUCKET.SOON.replace('{n}', soonDays)) {
       stage = CONTRACT_STAGE.EXPIRING.replace('{n}', soonDays); stageWhy = '満了 ' + end;
@@ -166,7 +173,7 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd, gapDays) 
       key, c.name, c.agency, bucket, end, days, renew, c.orderEnd, c.lastOrder,
       c.billingEnd, c.billingIds.join('、'), c.zohoStatus, c.zohoEnd, c.accountNo.join('、'),
       sources.join('・'), flags.join('、'), stage, c.nextStart, stageWhy,
-      c.nextStart ? c.nextStartKind : '', c.media
+      c.nextStart ? c.nextStartKind : '', c.media, zoho.join('、')
     ]);
   });
   out.sort(function (a, b) { return String(a[4] || '9999').localeCompare(String(b[4] || '9999')); });
