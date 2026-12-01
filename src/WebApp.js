@@ -12,7 +12,13 @@ function currentViewer_() {
   var email = '';
   try { email = String(Session.getActiveUser().getEmail() || '').toLowerCase(); } catch (e) { /* 取れなければ見せない */ }
   var m = email ? webMembers_().filter(function (x) { return x.email === email; })[0] : null;
-  return { email: email, name: m ? m.name : '', role: m ? m.role : '', allowed: !!m };
+  var role = m ? m.role : '';
+  // 担当の終了日を過ぎた人（現場を離れた人）は、見られるが操作はできない
+  if (m && m.until) {
+    var today = Utilities.formatDate(new Date(), boardTimeZone_(), 'yyyy-MM-dd');
+    if (today > m.until) role = '見るだけ';
+  }
+  return { email: email, name: m ? m.name : '', role: role, allowed: !!m };
 }
 
 /** 設定_メンバー（5分だけ覚えておく。メンバーを変えたら、画面に効くまで最大5分）。 */
@@ -163,7 +169,9 @@ function boardPayload_(role, tz, now, today) {
     canResolve: canResolveReview_(role),
     reviewsHidden: hidden,
     // 担当を直すときの選択肢（名前と立場だけ）
-    members: webMembers_().filter(function (m) { return ['CS', 'セールス', '管理者'].indexOf(m.role) >= 0 && m.name; })
+    members: webMembers_().filter(function (m) {
+      return ['CS', 'セールス', '管理者'].indexOf(m.role) >= 0 && m.name && (!m.until || today <= m.until);
+    })
       .map(function (m) { return { name: m.name, role: m.role }; })
   };
 }
