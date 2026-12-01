@@ -147,13 +147,31 @@ function importChatRequests() {
     var sig = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, JSON.stringify(rows), Utilities.Charset.UTF_8));
     var props = PropertiesService.getScriptProperties();
     var tail = errors.length ? '。読めなかったルーム：' + errors.join('、') : '';
-    if (props.getProperty(CHAT_REQ_SIG_KEY_) === sig && hasTab_(SHEETS.CHAT_MSGS)) return CHAT_UNCHANGED_MSG_ + '（' + rows.length + '件）' + tail;
+    var allFailed = errors.length === spaces.length;
+    if (props.getProperty(CHAT_REQ_SIG_KEY_) === sig && hasTab_(SHEETS.CHAT_MSGS)) {
+      var same = CHAT_UNCHANGED_MSG_ + '（' + rows.length + '件）' + tail;
+      recordChatRead_(!allFailed, same, tz);
+      return same;
+    }
     replaceTextTab_(SHEETS.CHAT_MSGS, CHAT_MSG_HEADER, rows);
     props.setProperty(CHAT_REQ_SIG_KEY_, sig);
     var msg = 'チャット ' + spaces.length + 'ルームの投稿 ' + rows.length + '件を読み取り（直近 ' + days + '日）' + tail;
     log_('チャットの読み取り', errors.length ? '確認' : 'OK', rows.length, msg);
+    recordChatRead_(!allFailed, msg, tz);
     return msg;
   });
+}
+
+/**
+ * チャットを読んだ時刻を残す（画面の「最終読み込み」に出す）。定期実行でもメニューからでも、読み終えたら記録する。
+ * どのルームも読めなかったときは、読み終えた時刻を前のままにして失敗として出す。
+ */
+function recordChatRead_(ok, result, tz) {
+  var props = PropertiesService.getScriptProperties();
+  var prev = {};
+  try { prev = JSON.parse(props.getProperty('STATUS_chat') || '{}'); } catch (e) { /* 前の記録が読めなくても続ける */ }
+  var at = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
+  props.setProperty('STATUS_chat', JSON.stringify({ at: at, done: ok ? at : (prev.done || ''), ok: ok, result: String(result).slice(0, 400) }));
 }
 
 /** データ_チャットの行を、buildChatRequests に渡す形にする。 */

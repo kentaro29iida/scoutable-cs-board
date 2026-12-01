@@ -569,6 +569,8 @@ function dataFreshness_(settings, now, tz) {
     { key: 'mail', label: 'メール', limitMin: mailMin * 3 + 2, every: mailMin + '分おき' },
     { key: 'decisions', label: '決定報告', limitMin: decWindow ? decMin * 3 + 2 : sheetHours * 120 + 10, alt: 'sheets',
       every: '平日 ' + (settings['決定報告を細かく読む時間帯'] || '09:00-20:00') + ' は' + decMin + '分おき、ほかは' + sheetHours + '時間おき' },
+    { key: 'chat', label: 'チャット', limitMin: decWindow ? decMin * 3 + 2 : sheetHours * 120 + 10,
+      every: '平日 ' + (settings['決定報告を細かく読む時間帯'] || '09:00-20:00') + ' は' + decMin + '分おき、ほかは' + sheetHours + '時間おき' },
     { key: 'sheets', label: '受注・請求・Zoho', limitMin: sheetHours * 120 + 10, every: sheetHours + '時間おき' }
   ];
   var read = function (k) { try { return JSON.parse(props.getProperty('STATUS_' + k) || 'null'); } catch (e) { return null; } };
