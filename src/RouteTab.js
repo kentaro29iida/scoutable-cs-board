@@ -44,14 +44,28 @@ function dealOwners_() {
 }
 
 /** 会社名の辞書：契約・ヨミ・受注に加えて、Zoho の取引先と商談（見込み客）の会社名も使う。 */
+var COMPANY_NAMES_KEY_ = 'companyNames';
+
+/**
+ * 辞書のもとの会社名（重なりなし）。5つのタブ（約3,000行）を読むので、6時間覚えておく。
+ * 受注・請求・Zoho・契約・ヨミを書き直したとき（replaceDataTab_）に捨てて、次に使うときに作り直す。
+ */
+function companyNames_() {
+  return webCache_(COMPANY_NAMES_KEY_, 21600, function () {
+    var seen = {}, out = [];
+    [].concat(
+      columnValues_(SHEETS.CONTRACTS, CONTRACT_HEADER, 'company'),
+      columnValues_(SHEETS.YOMI, YOMI_HEADER, 'company'),
+      columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company'),
+      columnValues_(SHEETS.ZOHO_ACCOUNTS, ZOHO_ACCOUNT_HEADER, 'company'),
+      columnValues_(SHEETS.ZOHO_DEALS, ZOHO_DEAL_HEADER, 'company')
+    ).forEach(function (n) { n = String(n).trim(); if (n && !seen[n]) { seen[n] = true; out.push(n); } });
+    return out;
+  });
+}
+
 function companyDictionary_(agencies) {
-  var names = [].concat(
-    columnValues_(SHEETS.CONTRACTS, CONTRACT_HEADER, 'company'),
-    columnValues_(SHEETS.YOMI, YOMI_HEADER, 'company'),
-    columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company'),
-    columnValues_(SHEETS.ZOHO_ACCOUNTS, ZOHO_ACCOUNT_HEADER, 'company'),
-    columnValues_(SHEETS.ZOHO_DEALS, ZOHO_DEAL_HEADER, 'company'));
-  return buildCompanyDictionary(names, agencies || getAgencyIndex());
+  return buildCompanyDictionary(companyNames_(), agencies || getAgencyIndex());
 }
 
 /** 振り分けの1件を、データ_振り分けの1行にする。 */

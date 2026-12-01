@@ -36,6 +36,8 @@ function replaceDataTab_(sheetName, header, rows) {
   if (rows.length) sh.getRange(2, 1, rows.length, header.length).setValues(safeRows_(rows));
   sh.setFrozenRows(1);
   touchBoard_();
+  // 受注・請求・Zoho・契約・ヨミを書き直したら、覚えておいた会社名の辞書を捨てる（次に使うときに作り直す）
+  try { CacheService.getScriptCache().remove(COMPANY_NAMES_KEY_); } catch (e) { /* 捨てられなくても6時間で切れる */ }
 }
 
 /**
@@ -122,18 +124,45 @@ function tailRows_(sheetName, width, n) {
 }
 
 /**
- * 画面から何度も読むもの（設定・メンバー・振り分けの言葉など）を、数分だけ覚えておく。
- * 覚えておけない大きさのとき、または読めないときは、そのつど読む。
+ * 何度も使うもの（設定・メンバー・画面のデータ・会社名の辞書など）を、しばらく覚えておく。
+ * Google の一時保存は1件100KBまでなので、大きいものは90KBずつに分けて覚える。読めないとき・壊れているときは作り直す。
  */
-function webCache_(key, seconds, fn) {
+var CACHE_CHUNK_ = 90000;
+
+function cacheGetJson_(key) {
   var cache = CacheService.getScriptCache();
-  var hit = null;
-  try { hit = cache.get(key); } catch (e) { /* 覚えたものが読めなければ読み直す */ }
-  if (hit) { try { return JSON.parse(hit); } catch (e) { /* 壊れていれば読み直す */ } }
-  var value = fn();
+  try {
+    var head = cache.get(key);
+    if (!head) return null;
+    if (head.indexOf('#chunks:') !== 0) return JSON.parse(head);
+    var n = Number(head.slice(8));
+    var keys = [];
+    for (var i = 0; i < n; i++) keys.push(key + '#' + i);
+    var got = cache.getAll(keys), parts = [];
+    for (var j = 0; j < n; j++) { if (got[keys[j]] == null) return null; parts.push(got[keys[j]]); }
+    return JSON.parse(parts.join(''));
+  } catch (e) {
+    return null;
+  }
+}
+
+function cachePutJson_(key, value, seconds) {
   try {
     var s = JSON.stringify(value);
-    if (s.length < 90000) cache.put(key, s, seconds);
-  } catch (e) { /* 覚えられなくても結果は返す */ }
+    var cache = CacheService.getScriptCache();
+    if (s.length <= CACHE_CHUNK_) { cache.put(key, s, seconds); return; }
+    var pieces = {}, n = 0;
+    for (var i = 0; i < s.length; i += CACHE_CHUNK_) pieces[key + '#' + (n++)] = s.slice(i, i + CACHE_CHUNK_);
+    if (n > 20) return; // 1.8MB を超えるものは覚えない
+    cache.putAll(pieces, seconds);
+    cache.put(key, '#chunks:' + n, seconds);
+  } catch (e) { /* 覚えられなくても動く */ }
+}
+
+function webCache_(key, seconds, fn) {
+  var hit = cacheGetJson_(key);
+  if (hit != null) return hit;
+  var value = fn();
+  cachePutJson_(key, value, seconds);
   return value;
 }

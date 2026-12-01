@@ -140,6 +140,8 @@ function runScheduled_(key, job, fn) {
   } finally {
     QUIET_LOG_ = false;
   }
+  // データが変わっていれば、画面のデータを先に作っておく（開いた人を待たせない）
+  if (ok) warmWebCaches_();
   var tz = boardTimeZone_();
   var props = PropertiesService.getScriptProperties();
   var at = Utilities.formatDate(started, tz, 'yyyy-MM-dd HH:mm');

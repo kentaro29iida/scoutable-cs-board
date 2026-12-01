@@ -78,12 +78,16 @@ function getBoardData(clientVersion) {
                generatedAt: Utilities.formatDate(now, tz, 'yyyy-MM-dd HH:mm:ss') };
   if (clientVersion && clientVersion === version) return Object.assign({ same: true }, head);
 
-  var payload = webCache_('board|' + version + '|' + me.role, 600, function () { return boardPayload_(me.role, tz, now, today); });
-  return Object.assign(payload, head, { same: false, me: { name: me.name, role: me.role, email: me.email } });
+  var payload = webCache_('board|' + version, 21600, function () { return boardPayload_(tz, now, today); });
+  // 立場で変わるのは、押せるかどうかだけ（データは全員で同じものを使い回す。押したときの確かめはサーバーでする）
+  return Object.assign(payload, head, {
+    same: false, me: { name: me.name, role: me.role, email: me.email },
+    canUndo: me.role === '管理者' || me.role === 'CS', canResolve: canResolveReview_(me.role)
+  });
 }
 
-/** 画面のデータの本体（立場ごとに同じなので使い回せる）。 */
-function boardPayload_(role, tz, now, today) {
+/** 画面のデータの本体（立場によらず同じなので、全員で使い回す）。 */
+function boardPayload_(tz, now, today) {
   var rules = webRouteRules_();
 
   var T = function (k) { return headerIndex(TODO_HEADER, k); };
@@ -94,10 +98,6 @@ function boardPayload_(role, tz, now, today) {
              excerpt: String(r[T('excerpt')]).slice(0, 120), manual: String(r[T('manual')]).toUpperCase() === 'TRUE' };
   });
   var board = buildBoardList(todos, today, rules);
-  board.groups.forEach(function (g) {
-    g.items.forEach(function (t) { t.canOperate = canOperate(role, t.route); });
-  });
-  board.waiting.forEach(function (t) { t.canOperate = canOperate(role, t.route); });
 
   // 要確認：振り分けで決められなかったスレッド（要確認の行だけを探して読む）と、決定報告と受注シートのずれ
   var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
@@ -143,7 +143,7 @@ function boardPayload_(role, tz, now, today) {
       reviews.push({ kind: '受注シートへの反映', key: key, threadId: r[OC('thread_id')], company: r[OC('company')],
                      title: r[OC('type')], detail: r[OC('detail')], date: r[OC('date')], orderRow: orderRow,
                      // メールもチャットもないもの（請求シートとのずれ）は、押すと受注シートのその行を開く
-                     link: !r[OC('thread_id')] && orderRow ? ordersSheetLink_(webSettings_(), orderRow) : '',
+                     link: !r[OC('thread_id')] && orderRow ? 'row' : '',
                      todo: reviewTodo('受注シートへの反映', r[OC('type')]) });
     });
   }
@@ -168,9 +168,9 @@ function boardPayload_(role, tz, now, today) {
     board: board,
     reviews: reviews,
     autoLog: autoLog,
-    canUndo: role === '管理者' || role === 'CS',
-    canResolve: canResolveReview_(role),
     reviewsHidden: hidden,
+    // 受注シートの URL（行の番号は画面で付ける。行ごとに調べると遅いので1回だけ）
+    ordersUrl: ordersSheetLink_(webSettings_(), ''),
     // 担当を直すときの選択肢（名前と立場だけ）
     members: webMembers_().filter(function (m) {
       return ['CS', 'セールス', '管理者'].indexOf(m.role) >= 0 && m.name && (!m.until || today <= m.until);
@@ -298,17 +298,8 @@ function getTodoDetail(threadId) {
 function getCompanyNames() {
   var me = currentViewer_();
   if (!me.allowed) throw new Error('見る権限がありません');
-  // 受注・契約の読み直しは1時間おきなので、10分だけ覚えておく
-  return webCache_('companies', 600, function () {
-    var seen = {}, out = [];
-    [].concat(columnValues_(SHEETS.CONTRACTS, CONTRACT_HEADER, 'company'), columnValues_(SHEETS.YOMI, YOMI_HEADER, 'company'),
-      columnValues_(SHEETS.ORDERS, ORDER_HEADER, 'company'), columnValues_(SHEETS.ZOHO_ACCOUNTS, ZOHO_ACCOUNT_HEADER, 'company'),
-      columnValues_(SHEETS.ZOHO_DEALS, ZOHO_DEAL_HEADER, 'company')).forEach(function (n) {
-      n = String(n).trim();
-      if (n && !seen[n]) { seen[n] = true; out.push(n); }
-    });
-    return out.sort();
-  });
+  // 会社名の辞書と同じものを使う（受注・契約などを読み直すまで覚えている）
+  return companyNames_().slice().sort();
 }
 
 /**
@@ -645,29 +636,44 @@ function getPipelineData(clientVersion) {
   var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
   var version = boardVersion_() + '|' + today;
   if (clientVersion && clientVersion === version) return { same: true, version: version };
-  var payload = webCache_('pipe|' + version, 600, function () {
-    // やることが残っている会社（完了以外）。契約中の「稼働中」は、この会社だけカードにする
-    var T = function (k) { return headerIndex(TODO_HEADER, k); };
-    var busy = {};
-    displayRows_(SHEETS.TODOS, TODO_HEADER.length).forEach(function (r) {
-      if (r[T('state')] !== TODO_STATE.DONE && r[T('company')]) busy[nameKey(r[T('company')])] = true;
-    });
-    var soonDays = Number(settings['満了が近いとみなす日数'] || 30);
-    // 媒体の書き方をそろえる（設定_媒体）
-    var aliases = {};
-    if (hasTab_(SHEETS.MEDIA)) {
-      readTable_(SHEETS.MEDIA).forEach(function (r) { if (r[0] && r[1]) aliases[mediaKey_(r[0])] = String(r[1]).trim(); });
-    }
-    var withMedia = function (rows) { rows.forEach(function (r) { r.media = normalizeMediaList(r.media, aliases); }); return rows; };
-    var yomi = buildYomiColumns(withMedia(rowsAsObjects_(SHEETS.YOMI, YOMI_HEADER, tz)));
-    // ヨミのカードから受注シートの行を開けるように
-    yomi.forEach(function (c) {
-      c.cards.forEach(function (k) { k.link = k.orderRow ? ordersSheetLink_(settings, k.orderRow) : ''; });
-    });
-    return {
-      yomi: yomi,
-      contracts: buildContractColumns(withMedia(rowsAsObjects_(SHEETS.CONTRACTS, CONTRACT_HEADER, tz)), busy, soonDays)
-    };
-  });
+  var payload = webCache_('pipe|' + version, 21600, function () { return pipelinePayload_(settings, tz); });
   return Object.assign(payload, { same: false, version: version, today: today });
+}
+
+/** ヨミと契約中の画面のデータの本体（全員で使い回す）。 */
+function pipelinePayload_(settings, tz) {
+  // やることが残っている会社（完了以外）。契約中の「稼働中」は、この会社だけカードにする
+  var T = function (k) { return headerIndex(TODO_HEADER, k); };
+  var busy = {};
+  displayRows_(SHEETS.TODOS, TODO_HEADER.length).forEach(function (r) {
+    if (r[T('state')] !== TODO_STATE.DONE && r[T('company')]) busy[nameKey(r[T('company')])] = true;
+  });
+  var soonDays = Number(settings['満了が近いとみなす日数'] || 30);
+  // 媒体の書き方をそろえる（設定_媒体）
+  var aliases = {};
+  if (hasTab_(SHEETS.MEDIA)) {
+    readTable_(SHEETS.MEDIA).forEach(function (r) { if (r[0] && r[1]) aliases[mediaKey_(r[0])] = String(r[1]).trim(); });
+  }
+  var withMedia = function (rows) { rows.forEach(function (r) { r.media = normalizeMediaList(r.media, aliases); }); return rows; };
+  return {
+    yomi: buildYomiColumns(withMedia(rowsAsObjects_(SHEETS.YOMI, YOMI_HEADER, tz))),
+    contracts: buildContractColumns(withMedia(rowsAsObjects_(SHEETS.CONTRACTS, CONTRACT_HEADER, tz)), busy, soonDays),
+    ordersUrl: ordersSheetLink_(settings, '')
+  };
+}
+
+/**
+ * 画面のデータを先に作って覚えておく（定期実行のあとに呼ぶ）。データが変わったあと最初に開いた人を待たせないため。
+ * 覚えているものがあれば何もしない。
+ */
+function warmWebCaches_() {
+  try {
+    var settings = getGeneralSettings();
+    var tz = boardTimeZone_(settings);
+    var now = new Date();
+    var today = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
+    var version = boardVersion_() + '|' + today;
+    webCache_('board|' + version, 21600, function () { return boardPayload_(tz, now, today); });
+    webCache_('pipe|' + version, 21600, function () { return pipelinePayload_(settings, tz); });
+  } catch (e) { /* 先回りできなくても、画面を開いたときに作る */ }
 }
