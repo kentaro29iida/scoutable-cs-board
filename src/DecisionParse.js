@@ -188,7 +188,7 @@ function markCancellations(decisions, posts, cancelWords, days) {
  * 決定報告の受注と受注シートを照合する（§18.2）。受注シートを正とし、ずれは「確認してください」として出す。
  * 日付の差が小さい組から順に結び付ける。
  * @param {Array<Object>} decisions markReposts・markCancellations を通したもの
- * @param {Array<Object>} orders データ_受注の行 {row, date, kind, company, key, start, end}
+ * @param {Array<Object>} orders データ_受注の行 {row, date, kind, company, key, start, end, autoRenew(true/false)}
  * @param {{before:number, after:number}} win 投稿日から何日前〜何日後の受注シートの行を同じ受注とみなすか
  * @return {{rows:Array<Object>, sheetOnly:Array<Object>, extraRows:Array<Object>}}
  */
@@ -230,6 +230,10 @@ function matchDecisions(decisions, orders, win) {
     var chatNew = d.kind === '本契約', chatCont = d.kind === '延長' || d.kind === '延長の候補';
     if (o.kind !== 'トライアル' && ((chatNew && o.kind === '延長') || (chatCont && o.kind === '本契約'))) {
       r.notes.push('新規か継続か：決定報告 ' + d.kind + '／受注シート ' + o.kind);
+    }
+    // 自動更新か期間契約か（受注シートの「自動更新」を正とする）。決定報告に書いてあるときだけ比べる
+    if (d.autoRenew && typeof o.autoRenew === 'boolean' && (d.autoRenew === 'あり') !== o.autoRenew) {
+      r.notes.push('自動更新：決定報告 ' + d.autoRenew + '／受注シート ' + (o.autoRenew ? 'あり' : 'なし'));
     }
     if ((d.kind === 'トライアル') !== (o.kind === 'トライアル')) r.notes.push('トライアルか：決定報告 ' + d.kind + '／受注シート ' + o.kind);
     r.result = r.notes.length ? '食い違い' : '一致';

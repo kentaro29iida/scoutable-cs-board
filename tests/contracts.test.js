@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const g = require('./load')();
+const J = (x) => JSON.parse(JSON.stringify(x));
 
 function row(header, obj) {
   return header.map((h) => {
@@ -40,7 +41,9 @@ test('区分：30日以内・期限切れ（自動更新あり／なし）・読
   ]);
   const by = Object.fromEntries(out.map((r) => [r[0], C(r)]));
   assert.strictEqual(by.a.bucket, '満了まで30日以内');
-  assert.strictEqual(by.b.bucket, '満了日を過ぎている（自動更新あり）');
+  // 自動更新でも、満了日を過ぎて請求シートに契約中の印がなければ終わったとみなす
+  assert.strictEqual(by.b.bucket, '満了日を過ぎている');
+  assert.strictEqual(by.b.contract_type, '自動更新');
   assert.strictEqual(by.c.bucket, '満了日を過ぎている');
   assert.strictEqual(by.d.bucket, '満了日が読めない');
   assert.ok(!by.e, '稼働待ちだけの会社は並べない');
@@ -119,4 +122,60 @@ test('満了日は受注シートと請求シートを正とし、Zoho は両方
   assert.strictEqual(c.auto_renew, 'なし');
   assert.strictEqual(c.flags, '');
   assert.match(c.zoho_note, /Zoho の満了日 2027-06-30/);
+});
+
+test('自動更新の日付：満了日のあと1か月ごと。申し出は各期間の終わりの1か月前まで', () => {
+  // 満了日がまだ先：次の更新は満了日
+  assert.deepStrictEqual(J(g.autoRenewDates('2026-12-29', '2026-11-28', 1)),
+    { next: '2026-12-29', noticeBy: '2026-11-29', earliestEnd: '2026-12-29' });
+  // 申し出期限を過ぎていたら、今日申し出ても次の期間の終わりまで
+  assert.deepStrictEqual(J(g.autoRenewDates('2026-12-15', '2026-11-28', 1)),
+    { next: '2026-12-15', noticeBy: '2026-11-15', earliestEnd: '2027-01-15' });
+  // 満了日を過ぎていたら1か月ずつ送る（2026-09-30 → 10-31 → 11-30）
+  assert.deepStrictEqual(J(g.autoRenewDates('2026-09-30', '2026-11-28', 1)),
+    { next: '2026-11-30', noticeBy: '2026-10-30', earliestEnd: '2026-12-31' });
+  // その月にない日は月末にする
+  assert.strictEqual(g.shiftMonths_('2027-01-31', 1), '2027-02-28');
+});
+
+test('契約の型：受注シートの自動更新を正とし、自動更新は満了日のあとも稼働中（1か月ごとの次の更新日つき）', () => {
+  const out = build(
+    [O({ company_key: 'a', company: 'A社', kind: '本契約', order_date: '2026/06/01', end: '2026/09/30', auto_renew: 'TRUE' }),
+     O({ company_key: 'f', company: 'F社', kind: '本契約', order_date: '2026/06/01', end: '2026/12/10', auto_renew: 'FALSE' }),
+     O({ company_key: 'k', company: 'K社', kind: '本契約', order_date: '2026/06/01', end: '2026/12/10', auto_renew: 'TRUE' })],
+    [B({ company_key: 'a', company: 'A社', active_mark: '✔', billing_id: 'B-1', end: '2026-11-30' })],
+    []
+  );
+  const by = Object.fromEntries(out.map((r) => [r[0], C(r)]));
+  assert.strictEqual(by.a.contract_type, '自動更新');
+  assert.strictEqual(by.a.stage, '稼働中');
+  assert.strictEqual(by.a.bucket, '自動更新で続く');
+  assert.strictEqual(by.a.next_renewal, '2026-11-30');
+  assert.strictEqual(by.a.flags, '', '自動更新は受注シートの満了日が請求シートより前でも注意にしない');
+  assert.strictEqual(by.f.contract_type, '期間契約');
+  assert.strictEqual(by.f.stage, '満了まで30日以内');
+  assert.match(by.f.stage_reason, /期間契約/);
+  // 自動更新は満了日が近くても「満了まで」に並べない
+  assert.strictEqual(by.k.stage, '稼働中');
+  assert.strictEqual(by.k.next_renewal, '2026-12-10');
+  assert.strictEqual(by.k.notice_by, '2026-11-10');
+  assert.strictEqual(by.k.earliest_end, '2027-01-10');
+});
+
+test('自動更新の解約：停止日で終わる。申請より新しい受注があれば解約は使わない', () => {
+  const o = [O({ company_key: 'a', company: 'A社', kind: '本契約', order_date: '2026/06/01', end: '2026/09/30', auto_renew: 'TRUE' }),
+             O({ company_key: 'b', company: 'B社', kind: '本契約', order_date: '2026/06/01', end: '2026/09/30', auto_renew: 'TRUE' }),
+             O({ company_key: 'c', company: 'C社', kind: '延長', order_date: '2026/11/20', end: '2027/02/19', auto_renew: 'TRUE' })];
+  const b = ['a', 'b', 'c'].map((k, i) => B({ company_key: k, company: k.toUpperCase() + '社', active_mark: '✔', billing_id: 'B-' + i, end: '2026-11-30' }));
+  const out = g.buildContracts(o, b, [], today, 30, (v) => g.normalizeDateCell(v), 7, {
+    cancels: { a: { stop: '2026-12-20', day: '2026-11-10' }, b: { stop: '2026-11-15', day: '2026-10-10' }, c: { stop: '2026-11-30', day: '2026-10-01' } }
+  });
+  const by = Object.fromEntries(out.map((r) => [r[0], C(r)]));
+  assert.strictEqual(by.a.stage, '満了まで30日以内');
+  assert.strictEqual(by.a.cancel_stop, '2026-12-20');
+  assert.strictEqual(by.a.end, '2026-12-20');
+  assert.strictEqual(by.b.stage, '過去クライアント');
+  assert.match(by.b.stage_reason, /解約/);
+  assert.strictEqual(by.c.cancel_stop, '', '解約のあとに延長の受注がある');
+  assert.strictEqual(by.c.stage, '稼働中');
 });

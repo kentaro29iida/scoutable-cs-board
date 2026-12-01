@@ -112,7 +112,7 @@ test('ヨミと契約中の列：段階ごと、注意ありが先、開始準�
   const cons = J(g.buildContractColumns([
     { company_key: 'p', company: 'P社', stage: '開始準備', next_kind: '本契約', next_start: '2026-12-10' },
     { company_key: 'q', company: 'Q社', stage: '開始準備', next_kind: '延長', next_start: '2026-12-05' },
-    { company_key: 'r', company: 'R社', stage: '稼働中', end: '2027-03-31', auto_renew: 'あり' },
+    { company_key: 'r', company: 'R社', stage: '稼働中', end: '2026-09-30', contract_type: '自動更新', next_renewal: '2026-12-31', notice_by: '2026-11-30' },
     { company_key: 's', company: 'S社', stage: '稼働中', end: '2027-03-31' },
     { company_key: 't', company: 'T社', stage: '満了まで30日以内', end: '2026-12-20', days_left: 19, auto_renew: 'なし', flags: '満了日が古いまま：請求 2026-11-30' },
     { company_key: 'u', company: 'U社', stage: '過去クライアント', bucket: '満了日が読めない', stage_reason: '満了日が受注シートにも請求シートにもない' },
@@ -121,8 +121,13 @@ test('ヨミと契約中の列：段階ごと、注意ありが先、開始準�
     ['開始準備・本契約', ['P社'], 0], ['稼働中', ['R社'], 1], ['開始準備・延長', ['Q社'], 0],
     ['満了まで30日以内', ['T社'], 0],
   ]);
-  assert.match(cons[3].cards[0].line, /満了 12\/20（残り 19日）・自動更新なし/);
+  assert.match(cons[3].cards[0].line, /満了 12\/20（残り 19日）/);
+  assert.strictEqual(cons[3].cards[0].type, '満了');
   assert.ok(cons[3].cards[0].flag);
+  // 自動更新の会社は「自更」の印と、次の更新日
+  assert.strictEqual(cons[1].cards[0].auto, true);
+  assert.match(cons[1].cards[0].line, /次の更新 12\/31（申し出 11\/30まで）/);
+  assert.strictEqual(cons[3].cards[0].auto, false);
 });
 
 test('媒体の書き方をそろえる（対応表にないものはそのまま、重なりは1つに）', () => {

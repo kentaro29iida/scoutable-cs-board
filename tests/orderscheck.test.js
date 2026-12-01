@@ -89,3 +89,20 @@ test('請求シートとのずれ：請求シートにない・請求が長い�
     ['C社', '請求の満了日が受注シートより前'],
   ]);
 });
+
+test('解約の停止日を会社ごとにまとめる（いちばん新しい申請）', () => {
+  const threads = [
+    { threadId: 't1', subject: '【休止・解約申請】株式会社ミナト', company: '株式会社ミナト', firstDate: '2026-11-01 10:00' },
+    { threadId: 't2', subject: '【休止・解約申請】株式会社ミナト', company: '株式会社ミナト', firstDate: '2026-11-20 10:00' },
+    { threadId: 't3', subject: 'ご相談', company: '株式会社カワベ', firstDate: '2026-11-20 10:00' },
+  ];
+  const csMails = [
+    { threadId: 't1', date: '2026-11-02 10:00', excerpt: 'サーバー停止日は2026年11月30日です' },
+    { threadId: 't2', date: '2026-11-21 10:00', excerpt: '停止日は2026年12月31日となります' },
+    { threadId: 't3', date: '2026-11-21 10:00', excerpt: '停止日は2026年12月31日' },
+  ];
+  const r = J(g.cancelStops(threads, csMails, ['【休止・解約申請】']));
+  assert.deepStrictEqual(Object.keys(r), [g.nameKey('株式会社ミナト')]);
+  assert.strictEqual(r[g.nameKey('株式会社ミナト')].stop, '2026-12-31');
+  assert.strictEqual(r[g.nameKey('株式会社ミナト')].day, '2026-11-20');
+});

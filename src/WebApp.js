@@ -164,6 +164,13 @@ function boardPayload_(tz, now, today) {
              subject: r[L('subject')], before: r[L('before')], after: r[L('after')], reason: r[L('reason')], undone: r[L('undone')] };
   }), 20);
 
+  // 自動更新の会社には「自更」の印（解約の申し出は1か月前まで、などを見落とさないため）
+  var autoKeys = autoRenewKeys_();
+  var markAuto = function (x) { if (x.company && autoKeys[nameKey(x.company)]) x.auto = true; };
+  board.groups.forEach(function (g) { g.items.forEach(markAuto); });
+  board.waiting.forEach(markAuto);
+  reviews.forEach(markAuto);
+
   return {
     board: board,
     reviews: reviews,
@@ -177,6 +184,17 @@ function boardPayload_(tz, now, today) {
     })
       .map(function (m) { return { name: m.name, role: m.role }; })
   };
+}
+
+/** 契約の型が自動更新の会社（照合キー → true）。 */
+function autoRenewKeys_() {
+  var out = {};
+  if (!hasTab_(SHEETS.CONTRACTS)) return out;
+  var K = function (k) { return headerIndex(CONTRACT_HEADER, k); };
+  readTable_(SHEETS.CONTRACTS).forEach(function (r) {
+    if (r[K('contract_type')] === CONTRACT_TYPE.AUTO && r[K('stage')] !== CONTRACT_STAGE.CHECK) out[String(r[K('company_key')])] = true;
+  });
+  return out;
 }
 
 /**

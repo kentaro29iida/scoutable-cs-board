@@ -282,33 +282,45 @@ function buildContractColumns(rows, busyKeys, soonDays) {
     { name: '開始準備・本契約', cards: [], hidden: 0, note: '新しいお客様。サーバー・アカウント・オンボの準備' },
     { name: '稼働中', cards: [], hidden: 0, note: 'やることが残っている会社だけ' },
     { name: '開始準備・延長', cards: [], hidden: 0, note: '既存のお客様の次の期間' },
-    { name: expiring, cards: [], hidden: 0, note: '継続の確認' }
+    { name: expiring, cards: [], hidden: 0, note: '期間契約は延長するかの確認。自更は解約で終わるものだけ' }
   ];
   rows.forEach(function (r) {
     var i, type, line, date;
+    var auto = r.contract_type === CONTRACT_TYPE.AUTO;
     if (r.stage === CONTRACT_STAGE.PREPARING) {
       i = r.next_kind === '延長' ? 2 : 0;
       type = r.next_kind === '延長' ? '延長' : '本契約';
       line = '開始 ' + md_(r.next_start); date = r.next_start;
     } else if (r.stage === expiring) {
-      i = 3; type = '更新';
-      line = '満了 ' + md_(r.end) + '（残り ' + r.days_left + '日）・自動更新' + (r.auto_renew || '不明'); date = r.end;
+      i = 3;
+      type = r.cancel_stop ? '解約' : '満了';
+      line = (r.cancel_stop ? '解約で終了 ' : '満了 ') + md_(r.end) + '（残り ' + r.days_left + '日）'; date = r.end;
     } else if (r.stage === CONTRACT_STAGE.CHECK) {
       return; // 過去クライアントは別の画面（buildPastColumns）
     } else {
       i = 1; type = '稼働';
-      line = r.end ? '満了 ' + md_(r.end) + '・自動更新' + (r.auto_renew || '不明') : '満了日なし'; date = r.end;
+      line = r.cancel_stop ? '解約で終了 ' + md_(r.end)
+        : auto && r.next_renewal ? '次の更新 ' + md_(r.next_renewal) + '（申し出 ' + md_(r.notice_by) + 'まで）'
+        : r.end ? '満了 ' + md_(r.end) : '満了日なし';
+      date = auto && r.next_renewal ? r.next_renewal : r.end;
       if (!busyKeys[r.company_key]) { cols[1].hidden++; return; }
     }
-    cols[i].cards.push({
-      key: r.company_key, company: r.company, agency: r.agency || '直販', media: r.media, type: type, line: line,
-      flag: r.flags || '', reason: r.stage_reason, date: date || '', sources: r.sources, billingIds: r.billing_ids,
-      zohoStatus: r.zoho_status, orderEnd: r.order_end, billingEnd: r.billing_end, zohoEnd: r.zoho_end, end: r.end,
-      zohoNote: r.zoho_note || ''
-    });
+    cols[i].cards.push(contractCard_(r, type, line, date));
   });
   cols.forEach(function (c) { sortCards_(c.cards); });
   return cols;
+}
+
+/** 契約中・過去クライアントのカード。auto は自動更新の会社（画面で「自更」の印を付ける）。 */
+function contractCard_(r, type, line, date) {
+  return {
+    key: r.company_key, company: r.company, agency: r.agency || '直販', media: r.media, type: type, line: line,
+    flag: r.flags || '', reason: r.stage_reason, date: date || '', sources: r.sources, billingIds: r.billing_ids,
+    zohoStatus: r.zoho_status, orderEnd: r.order_end, billingEnd: r.billing_end, zohoEnd: r.zoho_end, end: r.end,
+    zohoNote: r.zoho_note || '', contractType: r.contract_type || CONTRACT_TYPE.UNKNOWN,
+    auto: r.contract_type === CONTRACT_TYPE.AUTO, nextRenewal: r.next_renewal || '', noticeBy: r.notice_by || '',
+    earliestEnd: r.earliest_end || '', cancelStop: r.cancel_stop || ''
+  };
 }
 
 /**
@@ -340,20 +352,18 @@ function mediaKey_(s) {
  */
 function buildPastColumns(rows) {
   var cols = [
-    { name: '満了日を過ぎている', cards: [], hidden: 0, note: '自動更新の記載なし。続いていないか確かめる' },
+    { name: '満了日を過ぎている', cards: [], hidden: 0, note: '期間契約の満了・自更の解約など。続いていないか確かめる' },
     { name: '満了日が読めない', cards: [], hidden: 0, note: '受注シートにも請求シートにも満了日がない' },
     { name: 'Zoho にだけある', cards: [], hidden: 0, note: '受注シートにも請求シートにもない' }
   ];
   rows.forEach(function (r) {
     if (r.stage !== CONTRACT_STAGE.CHECK) return;
     var i = /^Zoho/.test(r.stage_reason || '') ? 2 : (r.bucket === CONTRACT_BUCKET.UNKNOWN || !r.end) ? 1 : 0;
-    cols[i].cards.push({
-      key: r.company_key, company: r.company, agency: r.agency || '直販', media: r.media, type: '過去',
-      line: i === 0 ? '満了 ' + md_(r.end) + (r.end ? '（' + r.end.slice(0, 4) + '年）' : '') : (r.stage_reason || r.bucket),
-      flag: '', reason: r.stage_reason, date: r.end || '', sources: r.sources, billingIds: r.billing_ids,
-      zohoStatus: r.zoho_status, orderEnd: r.order_end, billingEnd: r.billing_end, zohoEnd: r.zoho_end, end: r.end,
-      zohoNote: r.zoho_note || ''
-    });
+    var line = i === 0 ? (r.cancel_stop ? '解約で終了 ' : '満了 ') + md_(r.end) + (r.end ? '（' + r.end.slice(0, 4) + '年）' : '')
+      : (r.stage_reason || r.bucket);
+    var card = contractCard_(r, '過去', line, r.end || '');
+    card.flag = '';
+    cols[i].cards.push(card);
   });
   cols[0].cards.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
   cols[1].cards.sort(function (a, b) { return String(a.company).localeCompare(String(b.company)); });

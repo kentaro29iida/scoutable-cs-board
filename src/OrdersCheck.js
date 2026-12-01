@@ -40,6 +40,38 @@ function stopDatesInText(text) {
   return out;
 }
 
+/** その会社のスレッドで、day 以降に CS が送ったメールに書かれた停止日（古い順ではない）。 */
+function stopsAfter_(key, day, csMails, companyOf) {
+  var stops = [];
+  csMails.forEach(function (m) {
+    if (nameKey(companyOf[m.threadId] || '') !== key || String(m.date).slice(0, 10) < day) return;
+    stopDatesInText(m.excerpt).forEach(function (d) { if (stops.indexOf(d) < 0) stops.push(d); });
+  });
+  return stops;
+}
+
+/**
+ * 休止・解約申請のあと CS が返信した停止日を、会社ごとにまとめる（自動更新の会社がいつ終わるかを知るため）。
+ * @param {Array<Object>} threads データ_振り分けの行 {threadId, subject, company, firstDate, lastDate}
+ * @param {Array<Object>} csMails CS が送ったメール {threadId, date, excerpt}
+ * @param {string[]} cancelWords 解約申請の件名の言葉
+ * @return {Object<string,{stop:string, day:string, company:string, threadId:string}>} 照合キー → いちばん新しい申請の停止日
+ */
+function cancelStops(threads, csMails, cancelWords) {
+  var companyOf = {};
+  threads.forEach(function (t) { companyOf[t.threadId] = t.company; });
+  var out = {};
+  threads.forEach(function (t) {
+    var key = nameKey(t.company || '');
+    var day = String(t.firstDate || t.lastDate || '').slice(0, 10);
+    if (!key || !day || !firstHit_(t.subject, cancelWords || [])) return;
+    var stops = stopsAfter_(key, day, csMails, companyOf);
+    if (!stops.length) return;
+    if (!out[key] || day > out[key].day) out[key] = { stop: stops.sort().pop(), day: day, company: t.company, threadId: t.threadId };
+  });
+  return out;
+}
+
 /**
  * 受注シートへの反映漏れを出す。
  * @param {Object} input {
@@ -67,11 +99,7 @@ function checkOrdersReflection(input, ctx) {
 
     // 1. 休止・解約申請 → CS が返信した停止日と、orders の稼働終了予定日
     if (firstHit_(t.subject, ctx.cancelWords || [])) {
-      var stops = [];
-      (input.csMails || []).forEach(function (m) {
-        if (nameKey(companyOf[m.threadId] || '') !== key || String(m.date).slice(0, 10) < day) return;
-        stopDatesInText(m.excerpt).forEach(function (d) { if (stops.indexOf(d) < 0) stops.push(d); });
-      });
+      var stops = stopsAfter_(key, day, input.csMails || [], companyOf);
       if (!stops.length) return; // まだ停止日が決まっていない（CS のやることとして一覧に出ている）
       var stop = stops.sort().pop();
       var rows = ordersByKey[key] || [];

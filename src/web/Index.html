@@ -147,7 +147,10 @@ h1{margin:0;font-size:20px}
 .kc > div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kc:hover{border-color:#B9B6AE}
 .kc .kt{display:inline-block;font-size:10px;padding:0 5px;border-radius:4px;margin-right:5px;color:#fff;vertical-align:1px}
-.kt-トライ{background:#2F63C4}.kt-本契約{background:#1D6B2C}.kt-延長{background:#0E7A68}.kt-更新{background:#8A3D99}.kt-稼働{background:#5B5E66}.kt-過去{background:#8A8D93}
+.kt-トライ{background:#2F63C4}.kt-本契約{background:#1D6B2C}.kt-延長{background:#0E7A68}.kt-満了{background:#B26A00}.kt-解約{background:#B3261E}.kt-稼働{background:#5B5E66}.kt-過去{background:#8A8D93}
+/* 自動更新の会社の印 */
+.jk{display:inline-block;font-size:10px;line-height:15px;padding:0 4px;border-radius:4px;border:1px solid #6B3FA0;color:#6B3FA0;
+  background:#F3EEF9;font-weight:700;margin:0 5px 0 0;vertical-align:1px;white-space:nowrap}
 .kc .co{font-weight:700}
 .kc .l2{color:var(--mut);font-size:11px}
 .kc .fl{color:var(--hot);font-size:11px;margin-top:auto}
@@ -193,6 +196,7 @@ h1{margin:0;font-size:20px}
     <div class="pfil">
       <label>代理店 <select id="fAgency"></select></label>
       <label>媒体 <select id="fMedia"></select></label>
+      <label id="fTypeL">契約の型 <select id="fType"><option value="">すべて</option><option value="自動更新">自更だけ</option><option value="期間契約">期間契約だけ</option><option value="不明">不明</option></select></label>
       <input type="search" id="fSearch" placeholder="会社名で探す">
       <button id="fStuck" class="chip">注意クライアント <b id="fStuckN">0</b>件</button>
     </div>
@@ -263,7 +267,9 @@ function render() {
     }
     var r = el('div', 'row click');
     var tw = el('span', 'tw');
-    tw.append(el('b', t.company ? null : 'unk', short(t.company) || '（会社未特定）'), el('span', 'sub', t.subject));
+    var nb = el('b', t.company ? null : 'unk', short(t.company) || '（会社未特定）');
+    if (t.auto) nb.prepend(jk());
+    tw.append(nb, el('span', 'sub', t.subject));
     // 「完了」はいちばん左（すぐ押せるように）
     r.append(doneButton(canOp(t.route), function () { resolveWaiting(t); }),
       el('span', 'st', t.state + (t.followOn ? '（' + md(t.followOn) + ' まで）' : '')), tw,
@@ -291,6 +297,7 @@ function render() {
     kd.title = mail ? 'メールの振り分け' : x.title;
     var tw = el('span', 'tw');
     var line = el('span', 'line1');
+    if (x.auto) line.append(jk());
     line.append(el('b', x.company ? null : 'unk', short(x.company) || '（会社未特定）'), document.createTextNode('：' + x.todo));
     tw.append(line, el('span', 'sub', mail ? x.title + '　' + x.detail : x.detail));
     var who = el('span', 'who' + (x.reviewer ? '' : ' unk'), x.reviewer || '未割当');
@@ -330,7 +337,9 @@ function render() {
       sub.append(document.createTextNode(t.subject + '　' + (t.excerpt || '').slice(0, 80)));
       dodiv.append(el('b', null, t.todo), sub);
       dodiv.title = t.reason;
-      var co = el('span', 'cell c3' + (t.company ? '' : ' unk'), short(t.company) || '（会社未特定）');
+      var co = el('span', 'cell c3' + (t.company ? '' : ' unk'));
+      if (t.auto) co.append(jk());
+      co.append(document.createTextNode(short(t.company) || '（会社未特定）'));
       var who = el('span', 'cell c4');
       var rl = t.route === 'CS' ? 'rl rl-cs' : t.route === 'セールス' ? 'rl rl-sales' : 'rl rl-check';
       who.append(el('span', rl, t.route), t.owner ? document.createTextNode(t.owner) : el('span', 'unk', '未割当'));
@@ -664,7 +673,9 @@ function saveFix(btn) {
 // 1分ごとの読み直しでは、前回の印を送る。データが変わっていなければ、最終読み込みの時刻だけが返る。
 // 自分で操作したあとは force で読み直す。
 // ---- 手順10：ヨミと契約中 ----
-var VIEW = 'todo', PIPE = null, PIPE_VERSION = '', PF = { agency: '', media: '', q: '', stuck: false }, SHOW_ALL = {};
+var VIEW = 'todo', PIPE = null, PIPE_VERSION = '', PF = { agency: '', media: '', q: '', stuck: false, type: '' }, SHOW_ALL = {};
+// 自動更新の会社の印「自更」
+function jk() { var s = el('span', 'jk', '自更'); s.title = '自動更新の会社（満了日のあとも1か月ごとに続く。解約は申し出の期限までに）'; return s; }
 var COL_COLOR = ['#2F63C4', '#0E7A68', '#1D6B2C', '#8A3D99', '#B26A00'];
 function setView(v) {
   VIEW = v;
@@ -686,6 +697,7 @@ function cardOk(k) {
   if (PF.agency && k.agency !== PF.agency) return false;
   if (PF.media && String(k.media || '').indexOf(PF.media) < 0) return false;
   if (PF.q && String(k.company).indexOf(PF.q) < 0) return false;
+  if (PF.type && VIEW !== 'yomi' && k.contractType !== PF.type) return false;
   if (PF.stuck && !k.flag && VIEW !== 'past') return false; // 過去クライアントには注意がないので絞り込まない
   return true;
 }
@@ -704,6 +716,7 @@ function renderPipe() {
       ? '満了日を過ぎた・読めない・Zoho にだけある会社。続いていたら受注シートか請求シートを直すと「契約中」に戻ります'
       : '本契約・延長のお客様。立ち上げ → 送れているかの見守り → 満了前の継続確認';
   document.getElementById('fStuck').hidden = VIEW === 'past';
+  document.getElementById('fTypeL').hidden = VIEW === 'yomi';
   var kb = document.getElementById('kanban'); kb.textContent = '';
   if (!PIPE) { kb.append(el('div', 'empty', '読み込み中…')); return; }
   var cols = pipeCols(), all = [];
@@ -728,14 +741,16 @@ function renderPipe() {
     var max = SHOW_ALL[VIEW + ci] ? 9999 : 40;
     cards.slice(0, max).forEach(function (k) {
       var card = el('div', 'kc' + (k.flag ? ' flag' : ''));
-      var t1 = el('div'); t1.append(el('span', 'kt kt-' + k.type, k.type), el('span', 'co', short(k.company) || k.company));
+      var t1 = el('div'); t1.append(el('span', 'kt kt-' + k.type, k.type));
+      if (k.auto) t1.append(jk());
+      t1.append(el('span', 'co', short(k.company) || k.company));
       card.append(t1);
       // どのカードも同じ高さ（会社・媒体・日付・経由・注意の5行。長いものは「…」で切り、全文はカーソルを合わせると出る）
       card.append(el('div', 'l2', k.media || '媒体の記入なし'));
       card.append(el('div', 'l2', k.line));
       card.append(el('div', 'l2', '経由：' + (k.agency || '—')));
       if (k.flag) card.append(el('div', 'fl', '⚠ ' + k.flag));
-      card.title = [k.company, k.media, k.line, '経由：' + (k.agency || '—'), k.flag ? '注意：' + k.flag : ''].filter(Boolean).join('\n');
+      card.title = [k.company + (k.auto ? '（自更：自動更新）' : ''), k.media, k.line, '経由：' + (k.agency || '—'), k.flag ? '注意：' + k.flag : ''].filter(Boolean).join('\n');
       card.tabIndex = 0; card.setAttribute('role', 'button');
       card.onclick = function () { openCard(k); };
       card.onkeydown = function (e) { if (e.key === 'Enter') openCard(k); };
@@ -768,6 +783,16 @@ function openCard(k) {
   if (k.media) why(w, '媒体', k.media, '');
   if (k.flag) why(w, '注意', k.flag, '直すか確かめてください', true);
   if (VIEW === 'contracts' || VIEW === 'past') {
+    if (k.auto && k.cancelStop) {
+      why(w, '契約の型', '自更（自動更新）・解約あり', '休止・解約申請のあと CS が返信した停止日 ' + k.cancelStop + ' で終わる');
+    } else if (k.auto && k.nextRenewal) {
+      why(w, '契約の型', '自更（自動更新・1か月ごと）', '次の更新 ' + k.nextRenewal + '（この日で止めるには ' + k.noticeBy + ' までに申し出）。' +
+        '今日申し出たときの終了日 ' + k.earliestEnd);
+    } else if (k.contractType === '期間契約') {
+      why(w, '契約の型', '期間契約', '満了日で終わる。続けるなら延長の受注');
+    } else {
+      why(w, '契約の型', k.contractType || '不明', k.auto ? '満了日を過ぎ、請求シートにも契約中の印がない' : '受注シートの「自動更新」が読めない（受注シートにない会社）');
+    }
     why(w, '満了日', k.end || '—', '受注 ' + (k.orderEnd || '—') + '／請求 ' + (k.billingEnd || '—') + '（Zoho ' + (k.zohoEnd || '—') + '）');
     why(w, '出どころ', k.sources || '—', '請求ID ' + (k.billingIds || '—') + '／Zoho ' + (k.zohoStatus || '—'));
     if (k.zohoNote) why(w, 'Zoho', 'ずれ（参考）', k.zohoNote + '。Zoho は週1回ほどの入力なので、受注シート・請求シートを正とし、注意にはしていません');
@@ -795,6 +820,7 @@ document.querySelectorAll('header nav a').forEach(function (a) {
 });
 document.getElementById('fAgency').onchange = function () { PF.agency = this.value; renderPipe(); };
 document.getElementById('fMedia').onchange = function () { PF.media = this.value; renderPipe(); };
+document.getElementById('fType').onchange = function () { PF.type = this.value; renderPipe(); };
 document.getElementById('fSearch').oninput = function () { PF.q = this.value.trim(); renderPipe(); };
 document.getElementById('fStuck').onclick = function () { PF.stuck = !PF.stuck; renderPipe(); };
 function load(force) {

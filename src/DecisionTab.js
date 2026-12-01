@@ -39,7 +39,8 @@ function buildDecisionMatchTab() {
     var toYmd = function (v) { return normalizeDateCell(v, tz); };
     var orders = (hasTab_(SHEETS.ORDERS) ? readTable_(SHEETS.ORDERS) : []).map(function (r) {
       return { row: r[O('row')], date: toYmd(r[O('order_date')]), kind: r[O('kind')], company: r[O('company')],
-               key: String(r[O('company_key')]), start: toYmd(r[O('start')]), end: toYmd(r[O('end')]) };
+               key: String(r[O('company_key')]), start: toYmd(r[O('start')]), end: toYmd(r[O('end')]),
+               autoRenew: String(r[O('auto_renew')]).toUpperCase() === 'TRUE' };
     });
     var win = Number(settings['決定報告と受注シートを結び付ける日数'] || 3);
     var res = matchDecisions(decisions, orders, { before: win, after: win });
@@ -77,23 +78,30 @@ var ORDERS_CHECK_HEADER = [
  * 受注シート（orders）への反映漏れを確かめ、「データ_受注シートへの反映」に書く。
  * 休止・解約申請と申込のメール、チャットの変更の連絡、請求シートとのずれ。
  */
+/** 振り分けたスレッド（最初の日つき）と、CS が送ったメール。解約の停止日を読むのに使う。 */
+function threadsAndCsMails() {
+  var TH = function (k) { return headerIndex(THREAD_HEADER, k); };
+  var firstDate = {};
+  displayRows_(SHEETS.THREADS, THREAD_HEADER.length).forEach(function (r) { firstDate[r[TH('thread_id')]] = normalizeDateTime(r[TH('first_date')]); });
+  var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
+  var threads = displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length).map(function (r) {
+    return { threadId: r[R('thread_id')], subject: r[R('subject')], route: r[R('route')], company: r[R('company')],
+             lastDate: normalizeDateTime(r[R('last_date')]), firstDate: firstDate[r[R('thread_id')]] || '' };
+  });
+  var M = function (k) { return headerIndex(MAIL_HEADER, k); };
+  var csMails = displayRows_(SHEETS.MAILS, MAIL_HEADER.length).filter(function (r) {
+    return !r[M('excluded')] && r[M('from_kind')] === SENDER_KIND.CS;
+  }).map(function (r) { return { threadId: r[M('thread_id')], date: normalizeDateTime(r[M('date')]), excerpt: r[M('excerpt')] }; });
+  return { threads: threads, csMails: csMails };
+}
+
 function buildOrdersCheckTab() {
   return withLock_(function () {
     var settings = getGeneralSettings();
     var tz = boardTimeZone_(settings);
     var rules = routeRulesFrom(readTable_(SHEETS.ROUTE_RULES));
-    var TH = function (k) { return headerIndex(THREAD_HEADER, k); };
-    var firstDate = {};
-    displayRows_(SHEETS.THREADS, THREAD_HEADER.length).forEach(function (r) { firstDate[r[TH('thread_id')]] = normalizeDateTime(r[TH('first_date')]); });
-    var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
-    var threads = displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length).map(function (r) {
-      return { threadId: r[R('thread_id')], subject: r[R('subject')], route: r[R('route')], company: r[R('company')],
-               lastDate: normalizeDateTime(r[R('last_date')]), firstDate: firstDate[r[R('thread_id')]] || '' };
-    });
-    var M = function (k) { return headerIndex(MAIL_HEADER, k); };
-    var csMails = displayRows_(SHEETS.MAILS, MAIL_HEADER.length).filter(function (r) {
-      return !r[M('excluded')] && r[M('from_kind')] === SENDER_KIND.CS;
-    }).map(function (r) { return { threadId: r[M('thread_id')], date: normalizeDateTime(r[M('date')]), excerpt: r[M('excerpt')] }; });
+    var mail = threadsAndCsMails();
+    var threads = mail.threads, csMails = mail.csMails;
     var O = function (k) { return headerIndex(ORDER_HEADER, k); };
     var orders = (hasTab_(SHEETS.ORDERS) ? readTable_(SHEETS.ORDERS) : []).map(function (r) {
       return { row: r[O('row')], date: normalizeDateCell(r[O('order_date')], tz), key: String(r[O('company_key')] || ''),

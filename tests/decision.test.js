@@ -113,3 +113,20 @@ test('同じ会社でも報告から日が離れた受注シートの行は「�
   assert.deepStrictEqual(res.sheetOnly.map((o) => o.row), [2]);
   assert.deepStrictEqual(res.extraRows, []);
 });
+
+test('照合：自動更新の食い違い（決定報告に書いてあるときだけ比べる）', () => {
+  const decisions = [
+    D({ posted: '2026-11-02 10:00', company: '株式会社ミナト', autoRenew: 'なし' }),
+    D({ posted: '2026-11-02 11:00', company: '株式会社カワベ', autoRenew: '' }),
+    D({ posted: '2026-11-02 12:00', company: '株式会社ヒカリ', autoRenew: 'あり' }),
+  ];
+  const orders = [
+    O({ row: 10, date: '2026-11-02', company: '株式会社ミナト', autoRenew: true }),
+    O({ row: 11, date: '2026-11-02', company: '株式会社カワベ', autoRenew: true }),
+    O({ row: 12, date: '2026-11-02', company: '株式会社ヒカリ', autoRenew: true }),
+  ];
+  const by = Object.fromEntries(J(g.matchDecisions(decisions, orders, { before: 3, after: 3 })).rows.map((r) => [r.company, r]));
+  assert.match(by['株式会社ミナト'].notes.join(), /自動更新：決定報告 なし／受注シート あり/);
+  assert.strictEqual(by['株式会社カワベ'].result, '一致');
+  assert.strictEqual(by['株式会社ヒカリ'].result, '一致');
+});
