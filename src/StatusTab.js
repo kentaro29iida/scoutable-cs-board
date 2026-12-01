@@ -68,7 +68,8 @@ function buildTodoTab() {
     if (chatMsgs.length) {
       var requests = buildChatRequests(chatMsgs, {
         members: ctx.members, today: ctx.today, rules: ctx.rules, companies: companyDictionary_(),
-        since: normalizeDateCell(settings['チャットの依頼を拾い始める日'], tz), followDays: ctx.followDays, holidays: ctx.holidays });
+        since: normalizeDateCell(settings['チャットの依頼を拾い始める日'], tz), followDays: ctx.followDays, holidays: ctx.holidays,
+        noMentionSpaces: chatSpaces_().reduce(function (o, sp) { if (sp.noMention) o[sp.space] = true; return o; }, {}) });
       var chat = buildChatTodos(requests, prev, manual);
       res.todos = res.todos.concat(chat.todos);
       res.changes = res.changes.concat(chat.changes);

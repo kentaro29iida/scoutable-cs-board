@@ -13,9 +13,10 @@ const rules = g.routeRulesFrom([
 const members = [
   { name: '山川花子', role: 'CS' }, { name: '海野太郎', role: 'CS', until: '2026-12-31' }, { name: '森田一郎', role: 'セールス' },
 ];
-const ctx = { members, today: '2026-12-01', rules, companies: g.buildCompanyDictionary(['株式会社ミナト商事'], {}) };
+// 決定報告のルーム（s1）はメンションなしの依頼も拾う。チームのルーム（s2）は拾わない
+const ctx = { members, today: '2026-12-01', rules, companies: g.buildCompanyDictionary(['株式会社ミナト商事'], {}), noMentionSpaces: { s1: true } };
 let n = 0;
-const M = (o) => Object.assign({ room: 'CS依頼', route: 'CS', messageId: 'm' + (++n), threadId: 't1', senderId: '', mentions: '', reactions: '' }, o);
+const M = (o) => Object.assign({ room: 'CS依頼', space: 's1', route: 'CS', messageId: 'm' + (++n), threadId: 't1', senderId: '', mentions: '', reactions: '' }, o);
 const run = (msgs, c = ctx) => J(g.buildChatRequests(msgs, c));
 
 test('依頼の言葉かメンションで依頼。CS が返信したら対応中、完了の言葉で完了', () => {
@@ -72,7 +73,8 @@ test('依頼にしないもの：お礼だけ・CS 以外だけへの連絡・CS
   assert.strictEqual(one({ sender: '山川 花子', text: '@海野 太郎 受注明細を変更しています' }), 0, 'CS どうしの報告');
   assert.strictEqual(one({ sender: '山川 花子', text: '@海野 太郎 明日の作業をお願いします' }), 1, 'CS どうしの依頼');
   assert.strictEqual(one({ sender: '森田 一郎', text: '@森田 一郎 備忘録' }), 0, '自分へのメンション');
-  assert.strictEqual(one({ sender: '森田 一郎', text: '@山川 花子 利用期間の変更がありました' }), 1, 'セールスから CS への連絡');
+  assert.strictEqual(one({ sender: '森田 一郎', text: '@山川 花子 利用期間の変更がありました' }), 0, '依頼の言葉のない連絡・報告は依頼にしない');
+  assert.strictEqual(one({ sender: '森田 一郎', text: '@山川 花子 日程が決まりました。念のため私も同席します!' }), 0, 'メンションつきの報告');
   assert.strictEqual(one({ sender: '森田 一郎', text: '@山川 花子 設定をお願いします', created: '2026-11-20 10:00' }), 0, '拾い始める日より前');
 });
 
@@ -96,4 +98,13 @@ test('読み（ひらがな）で呼ばれた CS を、メンションと同じ�
   assert.strictEqual(r.length, 1);
   assert.ok(['海野太郎', '山川花子'].includes(r[0].owner));
   assert.strictEqual(r[0].ownerBy, 'チャットでメンションされた人');
+});
+
+test('メンションのない依頼：拾うルームの、セールス・管理者からの投稿だけ', () => {
+  const c = Object.assign({}, ctx, { rules: g.routeRulesFrom([['チャットの依頼の言葉', 'お願いいたします'], ['チャットの依頼の言葉', 'お願いします']]) });
+  const one = (o) => run([M(Object.assign({ threadId: 'z' + (++n), created: '2026-12-01 10:00' }, o))], c).length;
+  assert.strictEqual(one({ space: 's1', sender: '森田 一郎', text: '媒体の追加もお願いします' }), 1, '決定報告のルームのセールスの依頼');
+  assert.strictEqual(one({ space: 's2', sender: '森田 一郎', text: '【月次の報告】集計しました。ご確認お願いいたします!' }), 0, 'チームのルームのメンションなし');
+  assert.strictEqual(one({ space: 's1', sender: '架空 次郎', text: 'ご確認お願いいたします' }), 0, 'メンバーでない人のメンションなし');
+  assert.strictEqual(one({ space: 's2', sender: '架空 次郎', text: '@山川 花子 折り返しをお願いします' }), 1, 'メンションがあれば、だれからでも依頼');
 });

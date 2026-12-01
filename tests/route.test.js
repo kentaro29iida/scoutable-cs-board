@@ -386,3 +386,18 @@ test('担当：グループのアドレスから送った CS は署名のあた�
 test('フォームの会社名：引用の印とかっこ以降を落とす', () => {
   assert.strictEqual(J(g.companyHints('> 会社名 >> 株式会社カクウ採用(カクウ代理店(株)'))[0].name, '株式会社カクウ採用');
 });
+
+test('件名で対応不要（フォームの控え・お知らせなど）。申込より先に見る', () => {
+  const c2 = Object.assign({}, ctx, { rules: Object.assign({}, rules, { '対応不要（件名）': ['【休止・解約申請】', '機能説明会'] }) });
+  const a = T({ subject: '【休止・解約申請】株式会社ミナト商事', groups: 'cs-team@ourco.jp' });
+  const b = T({ subject: '【架空媒体】機能説明会のご案内', externalDomains: 'media.example' });
+  const msgs = [
+    M({ threadId: a.threadId, date: '2026-12-01 09:00', fromEmail: 'form@ourco.jp', fromKind: '社内', excerpt: 'フォームが送信されました。アカウントの解約' }),
+    M({ threadId: b.threadId, date: '2026-12-01 09:00', fromEmail: 'info@media.example', fromKind: '外部', excerpt: 'ログイン方法の説明会のご案内です' }),
+  ];
+  const r = Object.fromEntries(g.routeThreads([a, b], msgs, c2).map((x) => [x.threadId, x]));
+  assert.strictEqual(r[a.threadId].route, '対応不要');
+  assert.match(r[a.threadId].reason, /【休止・解約申請】/);
+  assert.strictEqual(r[a.threadId].company, '株式会社ミナト商事', '会社は今までどおり特定する（受注シートへの反映の確認に使う）');
+  assert.strictEqual(r[b.threadId].route, '対応不要');
+});

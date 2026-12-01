@@ -2,10 +2,9 @@
  * Google Chat の依頼を、やることにする（純粋関数）。手順11（チャットの依頼）。
  *
  * 読むルームは「設定_チャット」で指定したものだけ。スレッドごとに見て、
- *   依頼：
- *     - セールス・管理者など CS 以外の人の投稿で、CS をメンション（@）したもの（お礼・返事だけの投稿は除く）
- *     - メンションのない投稿で、依頼の言葉（設定_振り分けの「チャットの依頼の言葉」）があるもの
- *     - CS から CS へのメンションは、依頼の言葉があるときだけ
+ *   依頼：依頼の言葉（設定_振り分けの「チャットの依頼の言葉」）が必ず要る。そのうえで
+ *     - CS をメンション（@）か読みで呼んだ投稿（だれからでも）
+ *     - メンションのない投稿は、設定_チャットで「メンションなしの依頼も拾う」ルームの、セールス・管理者からの投稿だけ
  *     CS 以外の人だけをメンションした投稿・自分へのメンション・決定報告の投稿・「チャットの依頼を拾い始める日」より前の投稿は依頼にしない
  *     （「よろしくお願いします」「ありがとう」などは「チャットの依頼にしない言葉」）
  *   完了：最後の依頼のあと、CS が完了の言葉（「チャットの完了の言葉」）で返信した、
@@ -42,6 +41,7 @@ function chatNameKey_(s) {
  *   text, mentions, reactions}（mentions は「users/…」か名前を「、」でつないだもの、reactions は「✅×2」を「、」でつないだもの）
  * @param {Object} ctx {
  *   members: Array<{name, role, until}>, today: 'yyyy-MM-dd', since: 依頼を拾い始める日 'yyyy-MM-dd'（なければ制限なし）,
+ *   noMentionSpaces: メンションなしの依頼も拾うルーム（スペースID → true）,
  *   followDays, holidays: 完了の候補にするまでの営業日数と休業日,
  *   rules: routeRulesFrom の結果（チャットの依頼の言葉・チャットの依頼にしない言葉・チャットの完了の言葉・チャットの完了のリアクション）,
  *   companies: buildCompanyDictionary の結果 }
@@ -90,17 +90,15 @@ function buildChatRequests(msgs, ctx) {
     var text = String(m.text || '');
     if (DECISION_HEADING_RE_.test(text)) return false; // 決定報告そのものは依頼ではない
     if (ctx.since && String(m.created).slice(0, 10) < ctx.since) return false;
+    // 依頼の言葉（お願いします・ください・？ など）は必ず要る。メンションや報告だけ（「予約が入りました」）は依頼にしない
+    if (!firstHit_(stripPhrases(text), requestWords)) return false;
     var others = mentionedOthers(m);
     var toCs = others.filter(isCs);
-    var asks = !!firstHit_(stripPhrases(text), requestWords);
     if (others.length && !toCs.length) return false; // CS 以外の人だけへの連絡
-    if (isCs(memberOf(m))) return toCs.length > 0 && asks; // CS どうしは、依頼の言葉があるときだけ
-    if (toCs.length) {
-      // お礼・返事だけ（「ありがとう」「OKです」など）で、依頼の言葉がないものは依頼にしない
-      var thanksOnly = notRequest.some(function (w) { return w && text.indexOf(w) >= 0; }) && !asks;
-      return !thanksOnly;
-    }
-    return asks;
+    if (toCs.length) return true;                    // CS へのメンション・呼びかけつきの依頼
+    // メンションのない依頼は、そのルームで拾う設定（設定_チャット）で、セールス・管理者が送ったものだけ
+    var mem = memberOf(m);
+    return !!(ctx.noMentionSpaces || {})[m.space] && !!mem && (mem.role === 'セールス' || mem.role === '管理者');
   };
   var reactionIn = function (m, list) {
     var r = String(m.reactions || '');

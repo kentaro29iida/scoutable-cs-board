@@ -79,14 +79,18 @@ var CHAT_MSG_HEADER = [
 var CHAT_REQ_SIG_KEY_ = 'CHAT_REQUEST_SIGNATURE';
 var CHAT_UNCHANGED_MSG_ = 'チャットは前回から変わりなし';
 
-/** 設定_チャット：[スペースID, ルーム名, 行き先（CS／セールス）, 使う（TRUE／FALSE）]。使うものだけ。 */
+/**
+ * 設定_チャット：[スペースID, ルーム名, 行き先（CS／セールス）, 使う（TRUE／FALSE）, メモ, メンションなしの依頼も拾う（TRUE／FALSE）]。
+ * 使うものだけ。
+ */
 function chatSpaces_() {
   if (!hasTab_(SHEETS.CHAT_SPACES)) return [];
   return readTable_(SHEETS.CHAT_SPACES).filter(function (r) {
     return r[3] === true || String(r[3]).toUpperCase() === 'TRUE';
   }).map(function (r) {
     var id = String(r[0]).trim();
-    return { space: /^spaces\//.test(id) ? id : 'spaces/' + id, room: String(r[1] || '').trim(), route: String(r[2] || '').trim() || ROUTE.CS };
+    return { space: /^spaces\//.test(id) ? id : 'spaces/' + id, room: String(r[1] || '').trim(), route: String(r[2] || '').trim() || ROUTE.CS,
+             noMention: r[5] === true || String(r[5]).toUpperCase() === 'TRUE' };
   });
 }
 

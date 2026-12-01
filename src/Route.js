@@ -244,13 +244,17 @@ function routeThreads(threads, msgs, ctx) {
     var route, reason;
 
     var apply = firstHit_(t.subject, R['申込']);
+    // フォームの控え・お知らせ・社内の集計など、件名で先方に返信しないとわかるもの
+    var noReply = firstHit_(t.subject, R['対応不要（件名）']);
     var csSender = list.filter(function (m) { return addressIn_(m.fromEmail, R['CSへ（送信元）']); })[0];
     var salesSender = list.filter(function (m) { return addressIn_(m.fromEmail, R['セールスへ（送信元）']); })[0];
     var onlyRecord = list.length && list.every(function (m) {
       return m.fromKind === SENDER_KIND.AUTO || addressIn_(m.fromEmail, R['対応不要（送信元）']);
     });
 
-    if (apply) {
+    if (noReply) {
+      route = ROUTE.NONE; reason = '件名に「' + noReply + '」（先方に返信しないもの。記録として残す）';
+    } else if (apply) {
       route = ROUTE.APPLY; reason = '件名に「' + apply + '」';
     } else if (csSender) {
       route = ROUTE.CS; reason = '送信元 ' + csSender.fromEmail + '（お問い合わせフォーム）';
