@@ -675,6 +675,19 @@ function chatMsgsFromTab_() {
 
 var CHAT_TODO_PREFIX = 'chat:';
 
+/**
+ * 本文で、読み（設定_メンバーの「読み」。「、」で複数可）に「さん」「くん」「ちゃん」「様」を付けて呼んでいるか。
+ * ひらがなで登録すれば、カタカナで書かれていても当てる（「いそべさん」「イソベさん」）。
+ */
+function calledByKana_(text, kana) {
+  return String(kana || '').split(/[、,\s]+/).some(function (k) {
+    k = cleanText(k);
+    if (k.length < 2) return false;
+    var kata = k.replace(/[\u3041-\u3096]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) + 0x60); });
+    return [k, kata].some(function (v) { return new RegExp(v + '(?:さん|くん|ちゃん|様|さま)').test(text); });
+  });
+}
+
 /** 名前を比べる形（空白をすべて落とす）。 */
 function chatNameKey_(s) {
   return cleanText(s).replace(/\s+/g, '');
@@ -725,7 +738,8 @@ function buildChatRequests(msgs, ctx) {
     });
     var text = chatNameKey_(m.text);
     (ctx.members || []).forEach(function (mem) {
-      if (mem !== me && text.indexOf('@' + chatNameKey_(mem.name)) >= 0 && out.indexOf(mem) < 0) out.push(mem);
+      if (mem === me || out.indexOf(mem) >= 0) return;
+      if (text.indexOf('@' + chatNameKey_(mem.name)) >= 0 || calledByKana_(text, mem.kana)) out.push(mem);
     });
     return out;
   };
@@ -3650,7 +3664,7 @@ function activeMembers_() {
     // 担当の終了日（退職・異動の日）。この日を過ぎたら、新しく担当を振らない
     var until = r[4] instanceof Date ? Utilities.formatDate(r[4], boardTimeZone_(), 'yyyy-MM-dd') : normalizeDateCell(r[4], boardTimeZone_());
     return { email: String(r[0]).trim().toLowerCase(), name: String(r[1] || '').trim(), role: String(r[2] || '').trim(),
-             until: until || '' };
+             until: until || '', kana: String(r[5] || '').trim() };
   });
 }
 

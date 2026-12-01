@@ -87,3 +87,13 @@ test('対応中のリアクションで対応中。対応中のまま動きが�
   assert.strictEqual(later.state, '完了の候補');
   assert.match(later.reason, /2営業日動きがない/);
 });
+
+test('読み（ひらがな）で呼ばれた CS を、メンションと同じに扱う', () => {
+  const c = Object.assign({}, ctx, { members: [
+    { name: '山川花子', role: 'CS', kana: 'やまかわ' }, { name: '海野太郎', role: 'CS', kana: 'うみの' }, { name: '森田一郎', role: 'セールス' },
+  ] });
+  const r = run([M({ threadId: 'k1', created: '2026-12-01 09:00', sender: '森田 一郎', text: 'うみのくんか、ヤマカワさんか、お手すきで確認お願いします!' })], c);
+  assert.strictEqual(r.length, 1);
+  assert.ok(['海野太郎', '山川花子'].includes(r[0].owner));
+  assert.strictEqual(r[0].ownerBy, 'チャットでメンションされた人');
+});

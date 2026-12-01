@@ -82,7 +82,7 @@ function activeMembers_() {
     // 担当の終了日（退職・異動の日）。この日を過ぎたら、新しく担当を振らない
     var until = r[4] instanceof Date ? Utilities.formatDate(r[4], boardTimeZone_(), 'yyyy-MM-dd') : normalizeDateCell(r[4], boardTimeZone_());
     return { email: String(r[0]).trim().toLowerCase(), name: String(r[1] || '').trim(), role: String(r[2] || '').trim(),
-             until: until || '' };
+             until: until || '', kana: String(r[5] || '').trim() };
   });
 }
 
