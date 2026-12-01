@@ -112,7 +112,7 @@ function boardPayload_(role, tz, now, today) {
     });
   var hidden = 0;
   var resolved = resolvedReviewKeys_();
-  // 「解決」を押したメールの振り分けは出さない（新しいメールが来て要確認のままなら、また出す）
+  // 「完了」を押したメールの振り分けは出さない（新しいメールが来て要確認のままなら、また出す）
   reviews = reviews.filter(function (x) {
     var done = resolved[x.key];
     if (done && String(done.at) >= String(x.date)) { hidden++; return false; }
@@ -527,11 +527,11 @@ function resolveReviewFromWeb(key, action, note) {
       [[at, /^thread:/.test(key) ? 'メールの振り分け' : /^orders:/.test(key) ? '受注シートへの反映' : '決定報告と受注シート', key, action, me.name || me.email,
         String(note || '').slice(0, 200)]]);
   });
-  return { ok: true, message: action === '確認済み' ? '解決にしました（要確認から外れます）' :
+  return { ok: true, message: action === '確認済み' ? '完了にしました（要確認から外れます）' :
     action === '担当' ? '担当を ' + note + ' さんにしました' : '要確認に戻しました' };
 }
 
-/** 帯の「解決」（先方待ち・社内待ち）：やることを完了にする。setTodoStateFromWeb と同じ確かめをする。 */
+/** 帯の「完了」（先方待ち・社内待ち）：やることを完了にする。setTodoStateFromWeb と同じ確かめをする。 */
 function resolveWaitingFromWeb(threadId, expected) {
   return setTodoStateFromWeb(threadId, TODO_STATE.DONE, expected);
 }

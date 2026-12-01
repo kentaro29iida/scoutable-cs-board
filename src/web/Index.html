@@ -70,7 +70,7 @@ h1{margin:0;font-size:20px}
 .sec .n{color:var(--mut);font-weight:400;margin-left:6px}
 .sec.over{color:var(--hot)}
 .list{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
-.it{display:grid;grid-template-columns:24px 30px minmax(220px,1fr) 170px 150px 56px 14px;gap:8px;align-items:center;padding:7px 10px;border-top:1px solid #F0EEE9}
+.it{display:grid;grid-template-columns:52px 30px minmax(220px,1fr) 170px 150px 56px 14px;gap:8px;align-items:center;padding:7px 10px;border-top:1px solid #F0EEE9}
 .it:first-child{border-top:0}
 .it.over{background:#FFF5F3}
 .it .do{min-width:0}
@@ -129,7 +129,7 @@ h1{margin:0;font-size:20px}
 .mail .h .k{font-size:10px;padding:0 5px;border-radius:4px;background:#ECEAE4;color:var(--mut)}
 .mail .b{white-space:pre-wrap;word-break:break-word;margin-top:4px}
 .hist{font-size:11px;color:var(--mut)}
-@media (max-width:760px){.it{grid-template-columns:24px 30px 1fr 56px 14px}.it .c3,.it .c4{display:none}
+@media (max-width:760px){.it{grid-template-columns:52px 30px 1fr 56px 14px}.it .c3,.it .c4{display:none}
   .panel .row,.panel.rev .row{grid-template-columns:52px 1fr 14px}.panel .row .st,.panel .row .dt,.panel .row .who,.panel .row .cell{grid-column:2}}
 </style>
 </head>
@@ -150,9 +150,9 @@ h1{margin:0;font-size:20px}
         <button data-f="me">自分</button><button data-f="cs">CS</button><button data-f="sales">セールス</button><button data-f="all" class="on">すべて</button>
       </div>
     </div>
-    <div class="strip" id="waitStrip"><b id="waitTitle"></b><span class="mut">先方から返信が来たら、または返事がないまま期日が来たら、自動で下のリストに戻ります。片づいたものは「解決」</span><button id="waitBtn">一覧を開く</button></div>
+    <div class="strip" id="waitStrip"><b id="waitTitle"></b><span class="mut">先方から返信が来たら、または返事がないまま期日が来たら、自動で下のリストに戻ります。片づいたものは「完了」</span><button id="waitBtn">一覧を開く</button></div>
     <div class="panel" id="waitPanel" hidden></div>
-    <div class="strip" id="revStrip"><b id="revTitle"></b><span class="mut">システムが決めきれなかったものと、決定報告と受注シートのずれ。片づいたものは「解決」、中身を見るときは行を押す</span><span class="mut" id="revHidden"></span><button id="revBtn">中身を見る</button></div>
+    <div class="strip" id="revStrip"><b id="revTitle"></b><span class="mut">システムが決めきれなかったものと、決定報告と受注シートのずれ。片づいたものは「完了」、中身を見るときは行を押す</span><span class="mut" id="revHidden"></span><button id="revBtn">中身を見る</button></div>
     <div class="panel rev" id="revPanel" hidden></div>
     <div id="groups"></div>
     <div class="foot" id="foot"></div>
@@ -224,7 +224,7 @@ function render() {
     var r = el('div', 'row click');
     var tw = el('span', 'tw');
     tw.append(el('b', t.company ? null : 'unk', short(t.company) || '（会社未特定）'), el('span', 'sub', t.subject));
-    // 「解決」はいちばん左（すぐ押せるように）
+    // 「完了」はいちばん左（すぐ押せるように）
     r.append(doneButton(t.canOperate, function () { resolveWaiting(t); }),
       el('span', 'st', t.state + (t.followOn ? '（' + md(t.followOn) + ' まで）' : '')), tw,
       el('span', 'mut cell', (t.owner || '担当未定')), el('span', 'ch', '›'));
@@ -267,7 +267,7 @@ function render() {
       r.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openReview(x.key); } }; }
     rp.append(r);
   });
-  document.getElementById('revHidden').textContent = d.reviewsHidden ? '（解決にした ' + d.reviewsHidden + '件は出していません）' : '';
+  document.getElementById('revHidden').textContent = d.reviewsHidden ? '（完了にした ' + d.reviewsHidden + '件は出していません）' : '';
   if (!d.reviews.length) rp.append(el('div', 'empty', '要確認はありません'));
 
   var gs = document.getElementById('groups'); gs.textContent = '';
@@ -279,10 +279,9 @@ function render() {
     if (!items.length) list.append(el('div', 'empty', 'ありません'));
     items.forEach(function (t) {
       var row = el('div', 'it' + (g.overdue ? ' over' : '') + (OPEN === t.threadId ? ' sel' : ''));
-      var cb = el('input'); cb.type = 'checkbox'; cb.disabled = !t.canOperate || busy;
-      cb.onclick = function (e) { e.stopPropagation(); };
-      cb.setAttribute('aria-label', short(t.company) + '：' + t.todo + 'を完了にする');
-      cb.onchange = function () { setState(t, '完了'); };
+      // 帯と同じ緑の「完了」ボタン（押すと完了。画面下の「元に戻す」で戻せる）
+      var cb = doneButton(t.canOperate, function () { setState(t, '完了'); });
+      cb.setAttribute('aria-label', (short(t.company) || '（会社未特定）') + '：' + t.todo + 'を完了にする');
       var u = el('span', 'u u-' + t.urgency, t.urgency);
       var dodiv = el('span', 'do' + (t.hot ? ' hot' : ''));
       var sub = el('span', 'sub');
@@ -324,16 +323,16 @@ function render() {
     al.append(a);
   });
   if (!d.autoLog.length) al.append(el('div', 'empty', 'まだありません'));
-  document.getElementById('foot').textContent = '画面は1分ごとに自動で更新（読み込みの間隔は、上の「最終読み込み」の時刻にカーソルを合わせると出ます）。チェックを入れると完了（元に戻せます）。行を押すと、理由とメールを見て直せます。';
+  document.getElementById('foot').textContent = '画面は1分ごとに自動で更新（読み込みの間隔は、上の「最終読み込み」の時刻にカーソルを合わせると出ます）。「完了」を押すと一覧から外れます（画面下の「元に戻す」で戻せます。新しいメールが来たら自動でまた出ます）。行を押すと、理由とメールを見て直せます。';
 }
 // 要確認の帯の左の短い名前（長い名前は行を押した先に出す）
 var REVIEW_LABEL = { '記入漏れの候補': '記入漏れ？', '決定報告に報告がない': '報告なし', '1件の報告に受注シートが複数行': '複数行', '食い違い': '食い違い',
   '解約が受注シートに反映されていない': '解約未反映', '申込が受注シートにない': '申込未記入',
   'チャットの変更が受注シートに反映されていない': '変更未反映', '請求の満了日が受注シートより後': '請求が長い',
   '受注シートにあるのに請求シートにない': '請求なし', '請求の満了日が受注シートより前': '請求が短い' };
-// 帯の「解決」ボタン（行を開かずに片づける）
+// 「完了」ボタン（今日のやること・帯の行を、開かずに片づける）
 function doneButton(enabled, fn) {
-  var b = el('button', 'done-btn', '解決'); b.type = 'button';
+  var b = el('button', 'done-btn', '完了'); b.type = 'button';
   b.disabled = !enabled || busy;
   b.title = enabled ? 'これで片づいた（帯から外す。元に戻せます）' : '片づける権限がありません';
   b.onclick = function (e) { e.stopPropagation(); if (!busy) fn(); };
@@ -345,7 +344,7 @@ function resolveWaiting(t) {
   google.script.run.withSuccessHandler(function (r) {
     busy = false;
     if (!r.ok) { toast(r.message); load(true); return; }
-    toast((short(t.company) || '（会社未特定）') + '：解決にしました（完了）', function () {
+    toast((short(t.company) || '（会社未特定）') + '：完了にしました', function () {
       google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(true); }).setTodoStateFromWeb(t.threadId, r.before, '完了');
     });
     load(true);
@@ -459,7 +458,7 @@ function renderReview(d) {
         .withFailureHandler(function (e) { busy = false; toast('照合し直せませんでした：' + e.message); openReview(it.key); }).rematchFromWeb();
     };
     var note = el('input', 'note-in full'); note.type = 'text'; note.placeholder = 'メモ（書かなくてよい）';
-    var ok = el('button', 'btn full', '解決（このままでよい）'); ok.style.justifySelf = 'start';
+    var ok = el('button', 'btn full', '完了（このままでよい）'); ok.style.justifySelf = 'start';
     ok.onclick = function () {
       ok.disabled = true;
       google.script.run.withSuccessHandler(function (r) {
@@ -470,7 +469,7 @@ function renderReview(d) {
       }).withFailureHandler(function (e) { ok.disabled = false; toast('できませんでした：' + e.message); }).resolveReviewFromWeb(it.key, '確認済み', note.value);
     };
     box.append(re, el('div', 'hist full', '受注シートを直したら押してください。ずれがなくなれば、この件は要確認から消えます。'), note, ok,
-      el('div', 'hist full', '直すものがないときに。帯の「解決」と同じです。だれがいつ解決したかは自動で残ります。'));
+      el('div', 'hist full', '直すものがないときに。帯の「完了」と同じです。だれがいつ完了にしたかは自動で残ります。'));
     dr.append(box);
   }
 

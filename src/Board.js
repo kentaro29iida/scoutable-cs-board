@@ -88,7 +88,7 @@ function reviewTodo(kind, result) {
   if (kind === 'メールの振り分け') return 'CS かセールスか（対応不要か）を決める';
   result = String(result || '');
   if (/^解約が受注シートに反映されていない/.test(result)) return '終了日を停止日に直す（受注シートの T列。受注シートにないお客様は請求シート）';
-  if (/^申込が受注シートにない/.test(result)) return '受注シートに申込を書く（書かない申込なら解決）';
+  if (/^申込が受注シートにない/.test(result)) return '受注シートに申込を書く（書かない申込なら完了）';
   if (/^チャットの変更が受注シートに反映されていない/.test(result)) return '受注シートの期間をチャットの連絡のとおりに直す';
   if (/^請求の満了日が受注シートより後/.test(result)) return 'どちらが正しいか確かめる（継続なら受注シートに書く、終わりなら請求を止める）';
   if (/^受注シートにあるのに請求シートにない/.test(result)) return '請求シートに登録する';
