@@ -139,8 +139,11 @@ function boardPayload_(role, tz, now, today) {
     displayRows_(SHEETS.ORDERS_CHECK, ORDERS_CHECK_HEADER.length).forEach(function (r) {
       var key = r[OC('key')];
       if (resolved[key]) { hidden++; return; }
+      var orderRow = r[OC('order_row')];
       reviews.push({ kind: '受注シートへの反映', key: key, threadId: r[OC('thread_id')], company: r[OC('company')],
-                     title: r[OC('type')], detail: r[OC('detail')], date: r[OC('date')], orderRow: r[OC('order_row')],
+                     title: r[OC('type')], detail: r[OC('detail')], date: r[OC('date')], orderRow: orderRow,
+                     // メールもチャットもないもの（請求シートとのずれ）は、押すと受注シートのその行を開く
+                     link: !r[OC('thread_id')] && orderRow ? ordersSheetLink_(webSettings_(), orderRow) : '',
                      todo: reviewTodo('受注シートへの反映', r[OC('type')]) });
     });
   }
@@ -584,7 +587,15 @@ function chatTodoDetail_(threadId, me) {
   if (!rows.length) rows = rowsWhere_(SHEETS.CHAT_MSGS, CHAT_MSG_HEADER.length, C('message_id'), key);
   var T = function (k) { return headerIndex(TODO_HEADER, k); };
   var todo = (rowsWhere_(SHEETS.TODOS, TODO_HEADER.length, T('thread_id'), threadId)[0] || {}).values;
-  if (!todo) return { ok: false, message: 'このやることは見つかりませんでした。画面を読み直してください' };
+  if (!todo && !rows.length) return { ok: false, message: 'このチャットは見つかりませんでした。画面を読み直してください' };
+  // やることになっていないチャット（要確認の「チャットの変更」から開いたときなど）も、投稿は見せる
+  if (!todo) {
+    todo = TODO_HEADER.map(function () { return ''; });
+    todo[T('route')] = ROUTE.CS;
+    todo[T('subject')] = '［' + rows[0].values[C('room')] + '］' + cleanText(rows[0].values[C('text')]).slice(0, 60);
+    todo[T('reason')] = '（やることにしていないチャットです）';
+  }
+  var noTodo = !todo[T('state')];
   var msgs = rows.map(function (h) { return h.values; }).map(function (v) {
     return { date: normalizeDateTime(v[C('created')]), fromName: v[C('sender')] || '（名前なし）', fromEmail: '', fromKind: 'チャット',
              subject: '', excerpt: v[C('text')], attachments: v[C('reactions')] ? 'リアクション ' + v[C('reactions')] : '' };
@@ -602,6 +613,6 @@ function chatTodoDetail_(threadId, me) {
     state: todo[T('state')], stateReason: todo[T('reason')], followOn: '',
     domains: [], gmail: '', chatLink: first ? chatLink_(first[C('message_id')], first[C('thread_id')]) : '',
     mails: msgs, history: history.slice(0, 20),
-    canOperate: canOperate(me.role, route), canFix: false
+    canOperate: !noTodo && canOperate(me.role, route), canFix: false
   };
 }

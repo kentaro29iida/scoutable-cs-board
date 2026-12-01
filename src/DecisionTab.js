@@ -73,7 +73,10 @@ var ORDERS_CHECK_HEADER = [
   '種類 (type)', '会社 (company)', '日付 (date)', '中身 (detail)', 'スレッドID (thread_id)', '受注シートの行 (order_row)', 'キー (key)'
 ];
 
-/** 休止・解約申請と申込のメールが、受注シート（orders）に反映されたかを確かめ、「データ_受注シートへの反映」に書く。 */
+/**
+ * 受注シート（orders）への反映漏れを確かめ、「データ_受注シートへの反映」に書く。
+ * 休止・解約申請と申込のメール、チャットの変更の連絡、請求シートとのずれ。
+ */
 function buildOrdersCheckTab() {
   return withLock_(function () {
     var settings = getGeneralSettings();
@@ -94,7 +97,8 @@ function buildOrdersCheckTab() {
     var O = function (k) { return headerIndex(ORDER_HEADER, k); };
     var orders = (hasTab_(SHEETS.ORDERS) ? readTable_(SHEETS.ORDERS) : []).map(function (r) {
       return { row: r[O('row')], date: normalizeDateCell(r[O('order_date')], tz), key: String(r[O('company_key')] || ''),
-               company: r[O('company')], end: normalizeDateCell(r[O('end')], tz) };
+               company: r[O('company')], start: normalizeDateCell(r[O('start')], tz), end: normalizeDateCell(r[O('end')], tz),
+               autoRenew: r[O('auto_renew')] === true || String(r[O('auto_renew')]).toUpperCase() === 'TRUE' };
     });
     var contracts = {};
     if (hasTab_(SHEETS.CONTRACTS)) {
@@ -110,6 +114,17 @@ function buildOrdersCheckTab() {
       applyDays: Number(settings['申込から受注シートに載るまでの営業日数'] || 2),
       today: Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'), holidays: holidays
     });
+    var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+    // チャットの変更の連絡（設定_チャットのルーム）と、受注シート・請求シートのずれ
+    res = res.concat(checkChatChanges(chatMsgsFromTab_(), orders, contracts, {
+      changeWords: rules['チャットの変更の言葉'] || [], companies: companyDictionary_(),
+      since: normalizeDateCell(settings['チャットの依頼を拾い始める日'], tz), today: today,
+      applyDays: Number(settings['申込から受注シートに載るまでの営業日数'] || 2), holidays: holidays
+    }));
+    res = res.concat(checkOrdersBilling(orders, contracts, {
+      today: today, gapDays: Number(settings['満了日のずれを挙げる日数'] || 7),
+      waitDays: Number(settings['請求シートに載るのを待つ日数'] || 7)
+    }));
     replaceTextTab_(SHEETS.ORDERS_CHECK, ORDERS_CHECK_HEADER, res.map(function (x) {
       return [x.type, x.company, x.date, x.detail, x.threadId, x.orderRow, x.key];
     }));

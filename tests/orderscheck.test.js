@@ -46,3 +46,43 @@ test('解約：受注シートにない会社は、請求シートの状態も�
   assert.match(one({ '架空工業': { billingIds: 'B-001', billingEnd: '' } }), /請求シート B-001 に満了日の記載なし/);
   assert.match(one({}), /請求シートにもない/);
 });
+
+test('チャットの変更：変更後の期間が受注シート（なければ請求シート）に反映されていなければ出す', () => {
+  const companies = g.buildCompanyDictionary(['株式会社ミナト商事'], {});
+  const c = { changeWords: ['変更'], companies, since: '2026-12-01', today: '2026-12-04', applyDays: 2, holidays: [] };
+  const msg = { room: '決定報告', messageId: 'm1', threadId: 'th1', created: '2026-12-01 10:00',
+    text: '@山川 花子 株式会社ミナト商事 利用期間に変更がありました ▼変更前: 2026/10/9 〜 2026/12/7 ▼変更後: 2026年12月9日~2027年2月6日' };
+  assert.deepStrictEqual(J(g.changedPeriodInText(msg.text, 2026)), { start: '2026-12-09', end: '2027-02-06' });
+  const orders = [{ row: 20, key: 'ミナト商事', start: '2026-10-09', end: '2026-12-07' }];
+  const r = J(g.checkChatChanges([msg], orders, {}, c));
+  assert.strictEqual(r.length, 1);
+  assert.strictEqual(r[0].type, 'チャットの変更が受注シートに反映されていない');
+  assert.strictEqual(r[0].threadId, 'chat:th1');
+  assert.match(r[0].detail, /期間 2026-12-09〜2027-02-06／受注シート 2026-10-09〜2026-12-07（20行目）/);
+  // 受注シートが直っていれば・請求シートだけ直すものなら・まだ日がたっていなければ出さない
+  assert.strictEqual(g.checkChatChanges([msg], [{ row: 20, key: 'ミナト商事', end: '2027-02-06' }], {}, c).length, 0);
+  assert.strictEqual(g.checkChatChanges([msg], orders, { 'ミナト商事': { billingIds: 'B-1', billingEnd: '2027-02-06' } }, c).length, 0);
+  assert.strictEqual(g.checkChatChanges([msg], orders, {}, Object.assign({}, c, { today: '2026-12-02' })).length, 0);
+});
+
+test('請求シートとのずれ：請求シートにない・請求が長い（自動更新なし）・請求が短い。終わった契約とまだ先の受注は出さない', () => {
+  const ctx2 = { today: '2026-12-01', gapDays: 7, waitDays: 7 };
+  const orders = [
+    { row: 1, key: 'a', company: 'A社', start: '2026-11-01', end: '2027-01-31' },
+    { row: 2, key: 'b', company: 'B社', start: '2026-10-01', end: '2026-12-31', autoRenew: false },
+    { row: 3, key: 'c', company: 'C社', start: '2026-10-01', end: '2027-03-31' },
+    { row: 4, key: 'd', company: 'D社', start: '2026-10-01', end: '2026-12-31', autoRenew: true },
+    { row: 5, key: 'e', company: 'E社', start: '2026-06-01', end: '2026-10-31' },
+    { row: 6, key: 'f', company: 'F社', start: '2027-01-15', end: '2027-04-14' },
+  ];
+  const contracts = {
+    b: { billingIds: 'B-2', billingEnd: '2027-03-31' }, c: { billingIds: 'B-3', billingEnd: '2026-12-31' },
+    d: { billingIds: 'B-4', billingEnd: '2027-03-31' }, e: { billingIds: 'B-5', billingEnd: '2027-03-31' },
+  };
+  const r = J(g.checkOrdersBilling(orders, contracts, ctx2)).map((x) => [x.company, x.type]);
+  assert.deepStrictEqual(r.sort(), [
+    ['A社', '受注シートにあるのに請求シートにない'],
+    ['B社', '請求の満了日が受注シートより後'],
+    ['C社', '請求の満了日が受注シートより前'],
+  ]);
+});

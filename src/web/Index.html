@@ -257,8 +257,13 @@ function render() {
     who.title = x.reviewer ? '担当：' + x.reviewer + '（' + x.reviewerBy + '）' : '';
     r.append(doneButton(d.canResolve, function () { resolveReview(x); }), kd, tw, who, el('span', 'mut dt', x.date.slice(5, 16)),
       el('span', 'ch', '›'));
-    if (mail || ordersKind) clickable(r, x.threadId);
-    else { r.tabIndex = 0; r.setAttribute('role', 'button'); r.onclick = function () { openReview(x.key); };
+    if (mail || (ordersKind && x.threadId)) clickable(r, x.threadId);
+    else if (ordersKind && x.link) {
+      r.tabIndex = 0; r.setAttribute('role', 'link'); r.title = '受注シートの ' + x.orderRow + '行目を開く';
+      r.onclick = function () { window.open(x.link, '_blank', 'noopener'); };
+      r.onkeydown = function (e) { if (e.key === 'Enter') window.open(x.link, '_blank', 'noopener'); };
+    }
+    else if (!ordersKind) { r.tabIndex = 0; r.setAttribute('role', 'button'); r.onclick = function () { openReview(x.key); };
       r.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openReview(x.key); } }; }
     rp.append(r);
   });
@@ -323,7 +328,9 @@ function render() {
 }
 // 要確認の帯の左の短い名前（長い名前は行を押した先に出す）
 var REVIEW_LABEL = { '記入漏れの候補': '記入漏れ？', '決定報告に報告がない': '報告なし', '1件の報告に受注シートが複数行': '複数行', '食い違い': '食い違い',
-  '解約が受注シートに反映されていない': '解約未反映', '申込が受注シートにない': '申込未記入' };
+  '解約が受注シートに反映されていない': '解約未反映', '申込が受注シートにない': '申込未記入',
+  'チャットの変更が受注シートに反映されていない': '変更未反映', '請求の満了日が受注シートより後': '請求が長い',
+  '受注シートにあるのに請求シートにない': '請求なし', '請求の満了日が受注シートより前': '請求が短い' };
 // 帯の「解決」ボタン（行を開かずに片づける）
 function doneButton(enabled, fn) {
   var b = el('button', 'done-btn', '解決'); b.type = 'button';
