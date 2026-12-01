@@ -115,11 +115,11 @@ test('ヨミと契約中の列：段階ごと、注意ありが先、開始準�
     { company_key: 'r', company: 'R社', stage: '稼働中', end: '2027-03-31', auto_renew: 'あり' },
     { company_key: 's', company: 'S社', stage: '稼働中', end: '2027-03-31' },
     { company_key: 't', company: 'T社', stage: '満了まで30日以内', end: '2026-12-20', days_left: 19, auto_renew: 'なし', flags: '満了日が古いまま：請求 2026-11-30' },
-    { company_key: 'u', company: 'U社', stage: '契約の状態を確認', bucket: '満了日が読めない' },
+    { company_key: 'u', company: 'U社', stage: '過去クライアント', bucket: '満了日が読めない', stage_reason: '満了日が受注シートにも請求シートにもない' },
   ], { r: true }, 30));
   assert.deepStrictEqual(cons.map((c) => [c.name, c.cards.map((k) => k.company), c.hidden]), [
     ['開始準備・本契約', ['P社'], 0], ['稼働中', ['R社'], 1], ['開始準備・延長', ['Q社'], 0],
-    ['満了まで30日以内', ['T社'], 0], ['契約の状態を確認', ['U社'], 0],
+    ['満了まで30日以内', ['T社'], 0], ['過去クライアント', ['U社'], 0],
   ]);
   assert.match(cons[3].cards[0].line, /満了 12\/20（残り 19日）・自動更新なし/);
   assert.ok(cons[3].cards[0].flag);

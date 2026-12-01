@@ -18,7 +18,8 @@ var CONTRACT_STAGE = {
   PREPARING: '開始準備',
   ACTIVE: '稼働中',
   EXPIRING: '満了まで{n}日以内',
-  CHECK: '契約の状態を確認'
+  // 満了日を過ぎている（自動更新なし）・読めない・Zoho だけ。注意にはせず、まとめて見直せるように別の列に置く
+  CHECK: '過去クライアント'
 };
 
 var CONTRACT_BUCKET = {
@@ -134,8 +135,6 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd, gapDays) 
     else bucket = CONTRACT_BUCKET.LATER;
 
     var flags = [];
-    if (bucket === CONTRACT_BUCKET.EXPIRED) flags.push('満了日を過ぎているのに契約中（自動更新の記載なし）');
-    if (bucket === CONTRACT_BUCKET.UNKNOWN) flags.push('満了日がどこからも読めない');
     // gapDays 日より古い出どころを挙げる（いちばん遅い日に合わせて直すかを人が決める）
     var behind = [];
     if (c.orderEnd && daysBetween(c.orderEnd, end) > gapDays) behind.push('受注 ' + c.orderEnd);
@@ -158,13 +157,14 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd, gapDays) 
     var stage, stageWhy;
     if (zohoOnly) {
       // Zoho だけで契約中（受注シート・請求シートにない）は、契約中かどうかを確かめる
-      stage = CONTRACT_STAGE.CHECK; stageWhy = 'Zoho だけで契約中（受注シート・請求シートにない）';
+      stage = CONTRACT_STAGE.CHECK; stageWhy = 'Zoho にだけある（受注シート・請求シートにない）';
     } else if (c.nextStart) {
       stage = CONTRACT_STAGE.PREPARING; stageWhy = c.nextStartKind + 'の開始 ' + c.nextStart + '（受注シート）';
     } else if (bucket === CONTRACT_BUCKET.SOON.replace('{n}', soonDays)) {
       stage = CONTRACT_STAGE.EXPIRING.replace('{n}', soonDays); stageWhy = '満了 ' + end;
     } else if (bucket === CONTRACT_BUCKET.EXPIRED || bucket === CONTRACT_BUCKET.UNKNOWN) {
-      stage = CONTRACT_STAGE.CHECK; stageWhy = bucket;
+      stage = CONTRACT_STAGE.CHECK;
+      stageWhy = bucket === CONTRACT_BUCKET.UNKNOWN ? '満了日が受注シートにも請求シートにもない' : '満了 ' + end + ' を過ぎている（自動更新の記載なし）';
     } else {
       stage = CONTRACT_STAGE.ACTIVE; stageWhy = end ? '満了 ' + end : '';
     }

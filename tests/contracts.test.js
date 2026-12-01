@@ -70,7 +70,7 @@ test('Zoho は稼働中なのに請求シートに契約中の印がない', () 
   const by = Object.fromEntries(out.map((r) => [r[0], C(r)]));
   assert.match(by.w.zoho_note, /請求シートに契約中の印がない/);
   assert.match(by.x.zoho_note, /請求シートにない/);
-  assert.strictEqual(by.x.stage, '契約の状態を確認', 'Zoho だけで契約中のものは確かめる');
+  assert.strictEqual(by.x.stage, '過去クライアント', 'Zoho にだけある会社は過去クライアントで見直す');
   assert.strictEqual(by.x.flags, '');
 });
 
@@ -92,7 +92,8 @@ test('段階：開始前の受注は開始準備、30日以内は満了、期限
   assert.strictEqual(by.p.stage, '開始準備');
   assert.strictEqual(by.p.next_start, '2026-12-01');
   assert.strictEqual(by.q.stage, '満了まで30日以内');
-  assert.strictEqual(by.r.stage, '契約の状態を確認');
+  assert.strictEqual(by.r.stage, '過去クライアント');
+  assert.strictEqual(by.r.flags, '', '満了日を過ぎただけでは注意にしない');
   assert.strictEqual(by.s.stage, '稼働中');
 });
 

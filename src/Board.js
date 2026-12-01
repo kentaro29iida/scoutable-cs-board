@@ -282,7 +282,7 @@ function buildContractColumns(rows, busyKeys, soonDays) {
     { name: '稼働中', cards: [], hidden: 0, note: 'やることが残っている会社だけ' },
     { name: '開始準備・延長', cards: [], hidden: 0, note: '既存のお客様の次の期間' },
     { name: expiring, cards: [], hidden: 0, note: '継続の確認' },
-    { name: CONTRACT_STAGE.CHECK, cards: [], hidden: 0, note: '満了日が読めない・過ぎている' }
+    { name: CONTRACT_STAGE.CHECK, cards: [], hidden: 0, note: '満了日を過ぎた・読めない・Zoho にだけある。続いていないか見直す' }
   ];
   rows.forEach(function (r) {
     var i, type, line, date;
@@ -294,8 +294,8 @@ function buildContractColumns(rows, busyKeys, soonDays) {
       i = 3; type = '更新';
       line = '満了 ' + md_(r.end) + '（残り ' + r.days_left + '日）・自動更新' + (r.auto_renew || '不明'); date = r.end;
     } else if (r.stage === CONTRACT_STAGE.CHECK) {
-      i = 4; type = '確認';
-      line = r.bucket + (r.end ? '（満了 ' + md_(r.end) + '）' : ''); date = r.end;
+      i = 4; type = '過去';
+      line = r.stage_reason || r.bucket; date = r.end;
     } else {
       i = 1; type = '稼働';
       line = r.end ? '満了 ' + md_(r.end) + '・自動更新' + (r.auto_renew || '不明') : '満了日なし'; date = r.end;
