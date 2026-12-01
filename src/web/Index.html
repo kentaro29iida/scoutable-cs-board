@@ -38,7 +38,7 @@ h1{margin:0;font-size:20px}
 .strip b{color:var(--stripText)}
 .strip button{margin-left:auto;border:0;background:none;color:var(--cs);font:inherit;cursor:pointer}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 10px}
-.panel .row{display:grid;grid-template-columns:150px minmax(0,1fr) 110px 52px 14px;gap:10px;align-items:center;padding:7px 4px;border-top:1px solid #F0EEE9}
+.panel .row{display:grid;grid-template-columns:52px 150px minmax(0,1fr) 110px 14px;gap:10px;align-items:center;padding:7px 4px;border-top:1px solid #F0EEE9}
 .panel .row .st{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .panel .row .ch,.it .ch{color:#A3A099;font-size:15px;text-align:right}
 .panel .row .tw{min-width:0}
@@ -49,7 +49,7 @@ h1{margin:0;font-size:20px}
 .panel .grp{font-weight:700;font-size:12px;color:var(--stripText);padding:8px 4px 2px;border-top:1px solid #F0EEE9}
 .panel .grp:first-child{border-top:0}
 .panel .grp .n{color:var(--mut);font-weight:400;margin-left:6px}
-.panel.rev .row{grid-template-columns:110px minmax(0,1fr) 92px 92px 52px 14px}
+.panel.rev .row{grid-template-columns:52px 170px minmax(0,1fr) 92px 92px 14px}
 .done-btn{border:1px solid #9FC5A8;background:#F1FAF3;color:var(--ok);border-radius:6px;padding:3px 0;font:inherit;font-size:12px;
   cursor:pointer;width:48px}
 .done-btn:hover{background:#DFF2E4}
@@ -130,7 +130,7 @@ h1{margin:0;font-size:20px}
 .mail .b{white-space:pre-wrap;word-break:break-word;margin-top:4px}
 .hist{font-size:11px;color:var(--mut)}
 @media (max-width:760px){.it{grid-template-columns:24px 30px 1fr 56px 14px}.it .c3,.it .c4{display:none}
-  .panel .row,.panel.rev .row{grid-template-columns:1fr 52px 14px}.panel .row .st,.panel .row .dt,.panel .row .who,.panel .row .cell{grid-column:1}}
+  .panel .row,.panel.rev .row{grid-template-columns:52px 1fr 14px}.panel .row .st,.panel .row .dt,.panel .row .who,.panel .row .cell{grid-column:2}}
 </style>
 </head>
 <body>
@@ -224,8 +224,10 @@ function render() {
     var r = el('div', 'row click');
     var tw = el('span', 'tw');
     tw.append(el('b', t.company ? null : 'unk', short(t.company) || '（会社未特定）'), el('span', 'sub', t.subject));
-    r.append(el('span', 'st', t.state + (t.followOn ? '（' + md(t.followOn) + ' まで）' : '')), tw,
-      el('span', 'mut cell', (t.owner || '担当未定')), doneButton(t.canOperate, function () { resolveWaiting(t); }), el('span', 'ch', '›'));
+    // 「解決」はいちばん左（すぐ押せるように）
+    r.append(doneButton(t.canOperate, function () { resolveWaiting(t); }),
+      el('span', 'st', t.state + (t.followOn ? '（' + md(t.followOn) + ' まで）' : '')), tw,
+      el('span', 'mut cell', (t.owner || '担当未定')), el('span', 'ch', '›'));
     clickable(r, t.threadId); wp.append(r);
   });
   if (!d.board.waiting.length) wp.append(el('div', 'empty', '先方待ち・社内待ちはありません'));
@@ -253,7 +255,7 @@ function render() {
     tw.append(line, el('span', 'sub', mail ? x.title + '　' + x.detail : x.detail));
     var who = el('span', 'who' + (x.reviewer ? '' : ' unk'), x.reviewer || '未割当');
     who.title = x.reviewer ? '担当：' + x.reviewer + '（' + x.reviewerBy + '）' : '';
-    r.append(kd, tw, who, el('span', 'mut dt', x.date.slice(5, 16)), doneButton(d.canResolve, function () { resolveReview(x); }),
+    r.append(doneButton(d.canResolve, function () { resolveReview(x); }), kd, tw, who, el('span', 'mut dt', x.date.slice(5, 16)),
       el('span', 'ch', '›'));
     if (mail || ordersKind) clickable(r, x.threadId);
     else { r.tabIndex = 0; r.setAttribute('role', 'button'); r.onclick = function () { openReview(x.key); };
@@ -303,8 +305,8 @@ function render() {
       ub.onclick = function (e) { e.stopPropagation(); undo(x.no); }; top.append(ub);
     }
     if (x.undone) top.append(el('span', null, '　（元に戻した）'));
-    var name = el('div', 'nm', short(x.company) || '（会社未特定）');
-    var sub = el('div', 'sj', x.subject || '');
+    // 会社名だけを出す（件名はカーソルを合わせると出る）
+    var name = el('div', 'nm', short(x.company) || '（会社未特定）'); name.title = x.subject || '';
     var ch = el('div', 'chain');
     x.chain.forEach(function (s, i) {
       if (i) ch.append(document.createTextNode(' → '));
@@ -312,7 +314,7 @@ function render() {
     });
     // 理由は1行に短くし（日付は「12/2」の形）、全文はカーソルを合わせると出す
     var why = el('div', 'why1', shortDates(x.reason)); why.title = x.reason;
-    a.append(top, name, sub, ch, why);
+    a.append(top, name, ch, why);
     if (x.threadId) clickable(a, x.threadId);
     al.append(a);
   });
