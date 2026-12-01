@@ -53,6 +53,20 @@ function headerIndex(header, key) {
 
 function maxStr_(a, b) { return (b && b > a) ? b : a; }
 
+/**
+ * 請求シートの会社名欄から、自動更新か期間契約かを読む（受注シートにない昔からのお客様のため）。
+ * 「自動更新あり／無し」→ そのとおり。「期間固定」→ 期間契約。「月跨ぎ自動更新(1ヶ月毎)」など「自動更新」だけ → 自動更新。
+ * @return {?boolean} 自動更新=true、期間契約=false、書いていない=null
+ */
+function billingRenewOf(text) {
+  var t = cleanText(text);
+  var r = autoRenewOf(t);
+  if (r !== null) return r;
+  if (/期間固定/.test(t)) return false;
+  if (/自動更新/.test(t)) return true;
+  return null;
+}
+
 /** 'yyyy-mm-dd' の n か月後（マイナスなら前）の同じ日。その月にない日は月末にする。 */
 function shiftMonths_(ymd, n) {
   var p = ymd.split('-').map(Number);
@@ -104,7 +118,7 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd, gapDays, 
   var get = function (key, name) {
     if (!by[key]) {
       by[key] = { key: key, name: name, agency: '', orderEnd: '', lastOrder: '', orderRenew: null, nextStart: '', nextStartKind: '', media: '',
-                  billingEnd: '', billingStart: '', billingIds: [], billingActive: false, billingMarks: [],
+                  billingEnd: '', billingStart: '', billingIds: [], billingActive: false, billingMarks: [], billingRenew: null,
                   zohoStatus: '', zohoEnd: '', zohoRenew: '', accountNo: [] };
     }
     return by[key];
@@ -141,6 +155,9 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd, gapDays, 
     if (st && (!c.billingStart || st < c.billingStart)) c.billingStart = st;
     c.billingIds.push(r[B('billing_id')]);
     c.billingEnd = maxStr_(c.billingEnd, toYmd(r[B('end')]));
+    // 契約中の行のどれかが自動更新なら自動更新（解約の申し出がないと止まらないため）
+    var br = billingRenewOf(r[B('raw')]);
+    if (br === true || (br === false && c.billingRenew === null)) c.billingRenew = br;
     if (!c.agency) c.agency = r[B('agency')];
   });
 
@@ -171,8 +188,13 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd, gapDays, 
 
     // 受注シートと請求シートを正とする。Zoho は入力が週1回ほどで遅れるので、両方に満了日がないときだけ使う
     var end = maxStr_(c.orderEnd, c.billingEnd) || c.zohoEnd;
-    var renew = c.orderRenew === true ? 'あり' : (c.orderRenew === false ? 'なし' : c.zohoRenew);
+    // 受注シート → 請求シートの会社名欄 → Zoho の順
+    var renewOf = function (b) { return b === true ? 'あり' : (b === false ? 'なし' : ''); };
+    var renew = renewOf(c.orderRenew) || renewOf(c.billingRenew) || c.zohoRenew;
     var type = renew === 'あり' ? CONTRACT_TYPE.AUTO : (renew === 'なし' ? CONTRACT_TYPE.FIXED : CONTRACT_TYPE.UNKNOWN);
+    // 満了日がどこにもなく、請求シートで契約中なら「期間の定めのない自動更新」（解約の申し出があるまで毎月続く）
+    var noTerm = !end && c.billingActive && type !== CONTRACT_TYPE.FIXED;
+    if (noTerm) { type = CONTRACT_TYPE.AUTO; renew = renew || 'あり'; }
 
     // 自動更新：解約の申し出（停止日）がなければ、満了日のあとも1か月ごとに続く。
     // ただし満了日を過ぎて請求シートにも契約中の印がなければ、終わったとみなす（昔の解約はメールに残っていないため）
@@ -181,13 +203,14 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd, gapDays, 
     var next = { next: '', noticeBy: '', earliestEnd: '' }, cancelStop = '', autoGoing = false;
     if (type === CONTRACT_TYPE.AUTO) {
       if (cancel) { cancelStop = cancel.stop; end = cancel.stop; }
+      else if (noTerm) autoGoing = true;
       else if (end && (end >= today || c.billingActive)) { next = autoRenewDates(end, today, noticeMonths); autoGoing = true; }
     }
 
-    var days = autoGoing ? daysBetween(today, next.next) : (end ? daysBetween(today, end) : '');
+    var days = autoGoing ? (next.next ? daysBetween(today, next.next) : '') : (end ? daysBetween(today, end) : '');
     var bucket;
-    if (!end) bucket = CONTRACT_BUCKET.UNKNOWN;
-    else if (autoGoing) bucket = CONTRACT_BUCKET.AUTO;
+    if (autoGoing) bucket = CONTRACT_BUCKET.AUTO;
+    else if (!end) bucket = CONTRACT_BUCKET.UNKNOWN;
     else if (days < 0) bucket = CONTRACT_BUCKET.EXPIRED;
     else if (days <= soonDays) bucket = CONTRACT_BUCKET.SOON.replace('{n}', soonDays);
     else bucket = CONTRACT_BUCKET.LATER;
@@ -232,7 +255,8 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd, gapDays, 
         : '満了 ' + end + ' を過ぎている（' + (type === CONTRACT_TYPE.FIXED ? '期間契約' : '自動更新の記載なし') + '）';
     } else {
       stage = CONTRACT_STAGE.ACTIVE;
-      stageWhy = autoGoing ? '自動更新（1か月ごと）。次の更新 ' + next.next + '（解約の申し出期限 ' + next.noticeBy + '）'
+      stageWhy = autoGoing && noTerm ? '期間の定めのない自動更新（満了日の記載がなく、請求シートで契約中）。解約の申し出があるまで毎月続く'
+        : autoGoing ? '自動更新（1か月ごと）。次の更新 ' + next.next + '（解約の申し出期限 ' + next.noticeBy + '）'
         : cancelStop ? '自動更新を解約。停止日 ' + end : end ? '満了 ' + end : '';
     }
 

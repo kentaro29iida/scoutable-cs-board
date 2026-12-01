@@ -788,6 +788,8 @@ function openCard(k) {
     } else if (k.auto && k.nextRenewal) {
       why(w, '契約の型', '自更（自動更新・1か月ごと）', '次の更新 ' + k.nextRenewal + '（この日で止めるには ' + k.noticeBy + ' までに申し出）。' +
         '今日申し出たときの終了日 ' + k.earliestEnd);
+    } else if (k.auto && k.type !== '過去') {
+      why(w, '契約の型', '自更（期間の定めなし）', '満了日の記載がなく、請求シートで契約中。解約の申し出があるまで毎月続く（申し出は1か月前まで）');
     } else if (k.contractType === '期間契約') {
       why(w, '契約の型', '期間契約', '満了日で終わる。続けるなら延長の受注');
     } else {

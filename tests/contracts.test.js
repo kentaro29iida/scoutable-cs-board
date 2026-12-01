@@ -179,3 +179,25 @@ test('自動更新の解約：停止日で終わる。申請より新しい受�
   assert.strictEqual(by.c.cancel_stop, '', '解約のあとに延長の受注がある');
   assert.strictEqual(by.c.stage, '稼働中');
 });
+
+test('請求シートの会社名欄から自動更新を読む。満了日がなく請求で契約中なら期間の定めのない自動更新', () => {
+  assert.strictEqual(g.billingRenewOf('ミナト株式会社 offerbox →月跨ぎ自動更新(1ヶ月毎)'), true);
+  assert.strictEqual(g.billingRenewOf('ミナト株式会社 期間固定2026/9/14~2027/1/13'), false);
+  assert.strictEqual(g.billingRenewOf('ミナト株式会社 自動更新無し'), false);
+  assert.strictEqual(g.billingRenewOf('ミナト株式会社 (OfferBox)'), null);
+  const out = build([],
+    [B({ company_key: 'a', company: 'A社', active_mark: '✔', billing_id: 'B-1', raw: 'A社 (OfferBox)' }),
+     B({ company_key: 'b', company: 'B社', active_mark: '✔', billing_id: 'B-2', end: '2026-12-31', raw: 'B社 OfferBox 自動更新' }),
+     B({ company_key: 'c', company: 'C社', active_mark: '✔', billing_id: 'B-3', end: '2027-03-31', raw: 'C社 期間固定' }),
+     B({ company_key: 'd', company: 'D社', active_mark: '-', billing_id: 'B-4', raw: 'D社 (OfferBox)' })],
+    []);
+  const by = Object.fromEntries(out.map((r) => [r[0], C(r)]));
+  assert.strictEqual(by.a.contract_type, '自動更新');
+  assert.strictEqual(by.a.stage, '稼働中');
+  assert.strictEqual(by.a.bucket, '自動更新で続く');
+  assert.match(by.a.stage_reason, /期間の定めのない自動更新/);
+  assert.strictEqual(by.b.contract_type, '自動更新');
+  assert.strictEqual(by.b.next_renewal, '2026-12-31');
+  assert.strictEqual(by.c.contract_type, '期間契約');
+  assert.ok(!by.d, '契約中の印がない会社は並べない');
+});

@@ -301,6 +301,7 @@ function buildContractColumns(rows, busyKeys, soonDays) {
       i = 1; type = '稼働';
       line = r.cancel_stop ? '解約で終了 ' + md_(r.end)
         : auto && r.next_renewal ? '次の更新 ' + md_(r.next_renewal) + '（申し出 ' + md_(r.notice_by) + 'まで）'
+        : auto ? '期間の定めなし（毎月更新）'
         : r.end ? '満了 ' + md_(r.end) : '満了日なし';
       date = auto && r.next_renewal ? r.next_renewal : r.end;
       if (!busyKeys[r.company_key]) { cols[1].hidden++; return; }
