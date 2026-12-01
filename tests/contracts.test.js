@@ -91,3 +91,14 @@ test('段階：開始前の受注は開始準備、30日以内は満了、期限
   assert.strictEqual(by.r.stage, '契約の状態を確認');
   assert.strictEqual(by.s.stage, '稼働中');
 });
+
+test('開始準備の種別（本契約／延長）と媒体を残す', () => {
+  const out = build(
+    [O({ company_key: 'p', company: 'P社', kind: '延長', order_date: '2026/11/20', start: '2026/12/10', end: '2027/03/09', media: '架空媒体' })],
+    [], []
+  );
+  const c = C(out[0]);
+  assert.strictEqual(c.stage, '開始準備');
+  assert.strictEqual(c.next_kind, '延長');
+  assert.strictEqual(c.media, '架空媒体');
+});

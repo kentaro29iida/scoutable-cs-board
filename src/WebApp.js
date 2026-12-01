@@ -616,3 +616,52 @@ function chatTodoDetail_(threadId, me) {
     canOperate: !noTodo && canOperate(me.role, route), canFix: false
   };
 }
+
+// ---- 手順10：ヨミと契約中 ----
+
+/** データのタブを、見出しの key を名前にした入れ物の並びで読む（日付は 'yyyy-MM-dd'）。 */
+function rowsAsObjects_(sheetName, header, tz) {
+  if (!hasTab_(sheetName)) return [];
+  var keys = header.map(function (h) { var m = /\(([^)]+)\)\s*$/.exec(h); return m ? m[1] : h; });
+  return readTable_(sheetName).map(function (r) {
+    var o = {};
+    keys.forEach(function (k, i) {
+      var v = r[i];
+      o[k] = v instanceof Date ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : (v === true ? 'TRUE' : v === false ? '' : String(v == null ? '' : v));
+    });
+    return o;
+  });
+}
+
+/**
+ * ヨミと契約中の画面のデータ（google.script.run から呼ぶ）。印が同じならデータは読まない。
+ * @param {string=} clientVersion
+ */
+function getPipelineData(clientVersion) {
+  var me = currentViewer_();
+  if (!me.allowed) throw new Error('見る権限がありません');
+  var settings = webSettings_();
+  var tz = boardTimeZone_(settings);
+  var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  var version = boardVersion_() + '|' + today;
+  if (clientVersion && clientVersion === version) return { same: true, version: version };
+  var payload = webCache_('pipe|' + version, 600, function () {
+    // やることが残っている会社（完了以外）。契約中の「稼働中」は、この会社だけカードにする
+    var T = function (k) { return headerIndex(TODO_HEADER, k); };
+    var busy = {};
+    displayRows_(SHEETS.TODOS, TODO_HEADER.length).forEach(function (r) {
+      if (r[T('state')] !== TODO_STATE.DONE && r[T('company')]) busy[nameKey(r[T('company')])] = true;
+    });
+    var soonDays = Number(settings['満了が近いとみなす日数'] || 30);
+    var yomi = buildYomiColumns(rowsAsObjects_(SHEETS.YOMI, YOMI_HEADER, tz));
+    // ヨミのカードから受注シートの行を開けるように
+    yomi.forEach(function (c) {
+      c.cards.forEach(function (k) { k.link = k.orderRow ? ordersSheetLink_(settings, k.orderRow) : ''; });
+    });
+    return {
+      yomi: yomi,
+      contracts: buildContractColumns(rowsAsObjects_(SHEETS.CONTRACTS, CONTRACT_HEADER, tz), busy, soonDays)
+    };
+  });
+  return Object.assign(payload, { same: false, version: version, today: today });
+}

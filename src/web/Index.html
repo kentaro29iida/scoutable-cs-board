@@ -7,6 +7,7 @@
 :root{--bg:#F6F5F1;--card:#FFFFFF;--line:#E2E0DA;--text:#1B1C1E;--mut:#5B5E66;--cs:#2643C9;--sales:#B85A00;--hot:#9F1D12;
   --strip:#FFF8E6;--stripLine:#D9B45A;--stripText:#6B4700;--ok:#1D6B2C}
 *{box-sizing:border-box}
+[hidden]{display:none !important}
 body{margin:0;background:var(--bg);color:var(--text);font:12px/1.5 "Hiragino Sans","Noto Sans JP","Yu Gothic UI",sans-serif}
 header{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:10px 20px;background:#1F2A44;color:#fff}
 header .logo{font-weight:700;font-size:15px}
@@ -129,6 +130,27 @@ h1{margin:0;font-size:20px}
 .mail .h .k{font-size:10px;padding:0 5px;border-radius:4px;background:#ECEAE4;color:var(--mut)}
 .mail .b{white-space:pre-wrap;word-break:break-word;margin-top:4px}
 .hist{font-size:11px;color:var(--mut)}
+#pipeView{padding:14px 20px 28px}
+.phead{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-bottom:10px}
+.pfil{margin-left:auto;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pfil select,.pfil input{font:inherit;padding:4px 7px;border:1px solid #CFCCC4;border-radius:6px;background:#fff}
+.chip{border:1px solid var(--line);background:#fff;border-radius:999px;padding:4px 12px;font:inherit;cursor:pointer}
+.chip.on{background:var(--hot);border-color:var(--hot);color:#fff}
+.kanban{display:flex;gap:10px;overflow-x:auto;align-items:flex-start;padding-bottom:8px}
+.kcol{flex:0 0 260px;background:#EEECE6;border-radius:10px;padding:8px;max-height:calc(100vh - 170px);overflow-y:auto}
+.kcol h3{margin:2px 4px 2px;font-size:13px;display:flex;gap:6px;align-items:baseline}
+.kcol h3 .bar{width:4px;height:14px;border-radius:2px;display:inline-block;align-self:center}
+.kcol .cnt{color:var(--mut);font-weight:400}
+.kcol .knote{color:var(--mut);font-size:11px;margin:0 4px 6px}
+.kc{background:#fff;border:1px solid var(--line);border-radius:8px;padding:7px 9px;margin-bottom:6px;cursor:pointer}
+.kc:hover{border-color:#B9B6AE}
+.kc .kt{display:inline-block;font-size:10px;padding:0 5px;border-radius:4px;margin-right:5px;color:#fff;vertical-align:1px}
+.kt-トライ{background:#2F63C4}.kt-本契約{background:#1D6B2C}.kt-延長{background:#0E7A68}.kt-更新{background:#8A3D99}.kt-稼働{background:#5B5E66}.kt-確認{background:#B26A00}
+.kc .co{font-weight:700}
+.kc .l2{color:var(--mut);font-size:11px;margin-top:2px}
+.kc .fl{color:var(--hot);font-size:11px;margin-top:3px}
+.kc.flag{border-left:3px solid var(--hot)}
+.kmore{border:0;background:none;color:var(--cs);font:inherit;font-size:12px;cursor:pointer;padding:4px}
 @media (max-width:760px){.it{grid-template-columns:52px 30px 1fr 56px 14px}.it .c3,.it .c4{display:none}
   .panel .row,.panel.rev .row{grid-template-columns:52px 1fr 14px}.panel .row .st,.panel .row .dt,.panel .row .who,.panel .row .cell{grid-column:2}}
 </style>
@@ -136,11 +158,11 @@ h1{margin:0;font-size:20px}
 <body>
 <header>
   <span class="logo">CSボード</span>
-  <nav aria-label="メインメニュー"><a class="on" href="#">対応一覧</a><a class="soon" href="#">ヨミ（準備中）</a><a class="soon" href="#">契約中（準備中）</a></nav>
+  <nav aria-label="メインメニュー"><a class="on" href="#" data-view="todo">対応一覧</a><a href="#" data-view="yomi">ヨミ</a><a href="#" data-view="contracts">契約中</a></nav>
   <span class="fresh" id="fresh" aria-label="データの最終読み込み"></span>
   <span class="me" id="me"></span>
 </header>
-<main>
+<main id="todoView">
   <div class="col">
     <div class="head">
       <h1>今日のやること</h1>
@@ -163,6 +185,18 @@ h1{margin:0;font-size:20px}
     <div id="alog"></div>
   </aside>
 </main>
+<section id="pipeView" hidden>
+  <div class="phead">
+    <h1 id="pTitle"></h1><span class="mut" id="pNote"></span>
+    <div class="pfil">
+      <label>代理店 <select id="fAgency"></select></label>
+      <label>媒体 <select id="fMedia"></select></label>
+      <input type="search" id="fSearch" placeholder="会社名で探す">
+      <button id="fStuck" class="chip">注意クライアント <b id="fStuckN">0</b>件</button>
+    </div>
+  </div>
+  <div class="kanban" id="kanban"></div>
+</section>
 <div class="drawer" id="drawer" role="dialog" aria-modal="false" aria-labelledby="dTitle"></div>
 <datalist id="companyList"></datalist>
 <div class="toast" id="toast" role="status"><span id="toastMsg"></span><button id="toastUndo" hidden>元に戻す</button></div>
@@ -613,6 +647,132 @@ function saveFix(btn) {
 }
 // 1分ごとの読み直しでは、前回の印を送る。データが変わっていなければ、最終読み込みの時刻だけが返る。
 // 自分で操作したあとは force で読み直す。
+// ---- 手順10：ヨミと契約中 ----
+var VIEW = 'todo', PIPE = null, PIPE_VERSION = '', PF = { agency: '', media: '', q: '', stuck: false }, SHOW_ALL = {};
+var COL_COLOR = ['#2F63C4', '#0E7A68', '#1D6B2C', '#8A3D99', '#B26A00'];
+function setView(v) {
+  VIEW = v;
+  document.querySelectorAll('header nav a').forEach(function (a) { a.classList.toggle('on', a.dataset.view === v); });
+  document.getElementById('todoView').hidden = v !== 'todo';
+  document.getElementById('pipeView').hidden = v === 'todo';
+  closeDetail();
+  if (v !== 'todo') { renderPipe(); loadPipe(!PIPE); }
+}
+function loadPipe(force) {
+  google.script.run.withSuccessHandler(function (d) {
+    if (!d.same) PIPE = d;
+    PIPE_VERSION = d.version || '';
+    renderPipe();
+  }).withFailureHandler(function (e) { toast('読み込めませんでした：' + e.message); }).getPipelineData(force ? '' : PIPE_VERSION);
+}
+function pipeCols() { return PIPE ? (VIEW === 'yomi' ? PIPE.yomi : PIPE.contracts) : []; }
+function cardOk(k) {
+  if (PF.agency && k.agency !== PF.agency) return false;
+  if (PF.media && String(k.media || '').indexOf(PF.media) < 0) return false;
+  if (PF.q && String(k.company).indexOf(PF.q) < 0) return false;
+  if (PF.stuck && !k.flag) return false;
+  return true;
+}
+function fillSelect(id, values, cur) {
+  var sel = document.getElementById(id), keep = cur;
+  sel.textContent = '';
+  var o0 = el('option', null, 'すべて'); o0.value = ''; sel.append(o0);
+  values.forEach(function (v) { var o = el('option', null, v); o.value = v; o.selected = v === keep; sel.append(o); });
+}
+function renderPipe() {
+  if (VIEW === 'todo') return;
+  document.getElementById('pTitle').textContent = VIEW === 'yomi' ? 'ヨミ' : '契約中';
+  document.getElementById('pNote').textContent = VIEW === 'yomi'
+    ? 'トライアルのお客様。本契約になったら「契約中」に移ります'
+    : '本契約・延長のお客様。立ち上げ → 送れているかの見守り → 満了前の継続確認';
+  var kb = document.getElementById('kanban'); kb.textContent = '';
+  if (!PIPE) { kb.append(el('div', 'empty', '読み込み中…')); return; }
+  var cols = pipeCols(), all = [];
+  cols.forEach(function (c) { all = all.concat(c.cards); });
+  var agencies = {}, medias = {};
+  all.forEach(function (k) {
+    if (k.agency) agencies[k.agency] = 1;
+    String(k.media || '').split(/[・、,]/).forEach(function (m) { m = m.trim(); if (m) medias[m] = 1; });
+  });
+  fillSelect('fAgency', Object.keys(agencies).sort(), PF.agency);
+  fillSelect('fMedia', Object.keys(medias).sort(), PF.media);
+  var stuckN = all.filter(function (k) { return k.flag && (!PF.agency || k.agency === PF.agency); }).length;
+  document.getElementById('fStuckN').textContent = String(stuckN);
+  document.getElementById('fStuck').classList.toggle('on', PF.stuck);
+  cols.forEach(function (c, ci) {
+    var cards = c.cards.filter(cardOk);
+    var col = el('div', 'kcol');
+    var h = el('h3'); var bar = el('span', 'bar'); bar.style.background = COL_COLOR[ci % COL_COLOR.length];
+    h.append(bar, document.createTextNode(c.name), el('span', 'cnt', cards.length + '件'));
+    col.append(h);
+    if (c.note || c.hidden) col.append(el('div', 'knote', (c.note || '') + (c.hidden ? '（ほか ' + c.hidden + '社はやることなし）' : '')));
+    var max = SHOW_ALL[VIEW + ci] ? 9999 : 40;
+    cards.slice(0, max).forEach(function (k) {
+      var card = el('div', 'kc' + (k.flag ? ' flag' : ''));
+      var t1 = el('div'); t1.append(el('span', 'kt kt-' + k.type, k.type), el('span', 'co', short(k.company) || k.company));
+      card.append(t1);
+      if (k.media) card.append(el('div', 'l2', k.media));
+      card.append(el('div', 'l2', k.line + '　経由：' + (k.agency || '—')));
+      if (k.flag) card.append(el('div', 'fl', '⚠ ' + k.flag));
+      card.tabIndex = 0; card.setAttribute('role', 'button');
+      card.onclick = function () { openCard(k); };
+      card.onkeydown = function (e) { if (e.key === 'Enter') openCard(k); };
+      col.append(card);
+    });
+    if (!cards.length) col.append(el('div', 'empty', 'ありません'));
+    if (cards.length > max) {
+      var more = el('button', 'kmore', 'ほか ' + (cards.length - max) + '件を出す');
+      more.onclick = function () { SHOW_ALL[VIEW + ci] = true; renderPipe(); };
+      col.append(more);
+    }
+    kb.append(col);
+  });
+}
+function openCard(k) {
+  OPEN = null; OPEN_REV = null;
+  var dr = document.getElementById('drawer'); dr.textContent = ''; dr.classList.add('open');
+  var x = el('button', 'x', '閉じる ×'); x.onclick = closeDetail; dr.append(x);
+  var h = el('h2', null, k.company); h.id = 'dTitle';
+  dr.append(h, el('div', 'mut', (VIEW === 'yomi' ? 'ヨミ' : '契約中') + '：' + k.type + '　経由：' + (k.agency || '—')));
+  if (k.link) {
+    var top = el('div', 'btns'); top.style.marginTop = '10px';
+    var a = el('a', 'btn pri', '受注シートの ' + k.orderRow + '行目を開く ↗'); a.href = k.link; a.target = '_blank'; a.rel = 'noopener';
+    top.append(a); dr.append(top);
+  }
+  dr.append(el('h3', null, 'いまの状態'));
+  var w = el('dl', 'why');
+  why(w, '段階', k.line, k.reason || '');
+  if (k.media) why(w, '媒体', k.media, '');
+  if (k.flag) why(w, '注意', k.flag, '直すか確かめてください', true);
+  if (VIEW === 'contracts') {
+    why(w, '満了日', k.end || '—', '受注 ' + (k.orderEnd || '—') + '／請求 ' + (k.billingEnd || '—') + '／Zoho ' + (k.zohoEnd || '—'));
+    why(w, '出どころ', k.sources || '—', '請求ID ' + (k.billingIds || '—') + '／Zoho ' + (k.zohoStatus || '—'));
+  }
+  dr.append(w);
+  // この会社のやること（対応一覧から）
+  var mine = [];
+  if (DATA) {
+    DATA.board.groups.forEach(function (g) { g.items.forEach(function (t) { if (sameCo(t.company, k.company)) mine.push(t); }); });
+    DATA.board.waiting.forEach(function (t) { if (sameCo(t.company, k.company)) mine.push(t); });
+  }
+  dr.append(el('h3', null, 'この会社のやること（' + mine.length + '件）'));
+  mine.forEach(function (t) {
+    var r = el('div', 'mail'); r.style.cursor = 'pointer';
+    var hh = el('div', 'h'); hh.append(el('b', null, t.state), el('span', 'mut', t.owner || '未割当'));
+    r.append(hh, el('div', 'b', t.subject));
+    r.onclick = function () { setView('todo'); openDetail(t.threadId); };
+    dr.append(r);
+  });
+  if (!mine.length) dr.append(el('div', 'hist', 'いま残っているやることはありません'));
+}
+function sameCo(a, b) { var f = function (s) { return short(s).replace(/\s+/g, ''); }; return a && b && f(a) === f(b); }
+document.querySelectorAll('header nav a').forEach(function (a) {
+  a.onclick = function (e) { e.preventDefault(); setView(a.dataset.view); };
+});
+document.getElementById('fAgency').onchange = function () { PF.agency = this.value; renderPipe(); };
+document.getElementById('fMedia').onchange = function () { PF.media = this.value; renderPipe(); };
+document.getElementById('fSearch').oninput = function () { PF.q = this.value.trim(); renderPipe(); };
+document.getElementById('fStuck').onclick = function () { PF.stuck = !PF.stuck; renderPipe(); };
 function load(force) {
   google.script.run.withSuccessHandler(function (d) {
     if (d.same && DATA) { DATA.freshness = d.freshness; DATA.generatedAt = d.generatedAt; }
@@ -645,7 +805,11 @@ document.getElementById('waitBtn').onclick = function () { var p = document.getE
 document.getElementById('revBtn').onclick = function () { var p = document.getElementById('revPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '中身を見る' : '閉じる'; };
 document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && (OPEN || OPEN_REV)) closeDetail(); });
 load(true);
-setInterval(function () { if (!busy && document.visibilityState === 'visible') load(false); }, 60000);
+setInterval(function () {
+  if (busy || document.visibilityState !== 'visible') return;
+  load(false);
+  if (VIEW !== 'todo') loadPipe(false);
+}, 60000);
 // 別のタブから戻ってきたときは、すぐ確かめる
 document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && !busy) load(false); });
 </script>

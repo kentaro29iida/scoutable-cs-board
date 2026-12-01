@@ -9,7 +9,8 @@ var CONTRACT_HEADER = [
   '残り日数 (days_left)', '自動更新 (auto_renew)', '受注の満了日 (order_end)', '最後の受注日 (last_order)',
   '請求の満了日 (billing_end)', '請求ID (billing_ids)', 'Zohoの状態 (zoho_status)', 'Zohoの満了日 (zoho_end)',
   '取引先番号 (account_no)', 'どこで契約中か (sources)', '確認が要る (flags)',
-  '段階 (stage)', '次の開始日 (next_start)', '段階の根拠 (stage_reason)'
+  '段階 (stage)', '次の開始日 (next_start)', '段階の根拠 (stage_reason)',
+  '次の開始の種別 (next_kind)', '媒体 (media)'
 ];
 
 /** 契約中の画面の列（§20.5）。稼働中のうち「対応中」と「終了予定」はメールの取り込み（手順5〜）で分ける。 */
@@ -56,7 +57,7 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd, gapDays) 
   var hasZoho = zoho.length > 0; // Zoho の CSV がまだ読めていなければ、Zoho がらみの確認は出さない
   var get = function (key, name) {
     if (!by[key]) {
-      by[key] = { key: key, name: name, agency: '', orderEnd: '', lastOrder: '', orderRenew: null, nextStart: '', nextStartKind: '',
+      by[key] = { key: key, name: name, agency: '', orderEnd: '', lastOrder: '', orderRenew: null, nextStart: '', nextStartKind: '', media: '',
                   billingEnd: '', billingStart: '', billingIds: [], billingActive: false, billingMarks: [],
                   zohoStatus: '', zohoEnd: '', zohoRenew: '', accountNo: [] };
     }
@@ -71,6 +72,7 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd, gapDays) 
     if (date >= c.lastOrder) {
       c.lastOrder = date;
       c.agency = r[O('agency')] || c.agency;
+      c.media = r[O('media')] || c.media;
       var ar = String(r[O('auto_renew')]).toUpperCase();
       c.orderRenew = ar === 'TRUE' ? true : (ar === 'FALSE' ? false : c.orderRenew);
     }
@@ -108,6 +110,7 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd, gapDays) 
       if (r[Z('auto_renew')]) c.zohoRenew = r[Z('auto_renew')];
     }
     c.accountNo.push(r[Z('account_no')]);
+    if (!c.media && r[Z('media')]) c.media = r[Z('media')];
     if (!c.agency) c.agency = r[Z('agency')];
   });
 
@@ -162,7 +165,8 @@ function buildContracts(orders, billing, zoho, today, soonDays, toYmd, gapDays) 
     out.push([
       key, c.name, c.agency, bucket, end, days, renew, c.orderEnd, c.lastOrder,
       c.billingEnd, c.billingIds.join('、'), c.zohoStatus, c.zohoEnd, c.accountNo.join('、'),
-      sources.join('・'), flags.join('、'), stage, c.nextStart, stageWhy
+      sources.join('・'), flags.join('、'), stage, c.nextStart, stageWhy,
+      c.nextStart ? c.nextStartKind : '', c.media
     ]);
   });
   out.sort(function (a, b) { return String(a[4] || '9999').localeCompare(String(b[4] || '9999')); });
