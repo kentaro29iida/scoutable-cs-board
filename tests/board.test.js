@@ -124,3 +124,11 @@ test('ヨミと契約中の列：段階ごと、注意ありが先、開始準�
   assert.match(cons[3].cards[0].line, /満了 12\/20（残り 19日）・自動更新なし/);
   assert.ok(cons[3].cards[0].flag);
 });
+
+test('媒体の書き方をそろえる（対応表にないものはそのまま、重なりは1つに）', () => {
+  const al = { offerbox: 'OfferBox', doda_campus: 'dodaキャンパス', dodaキャンパス: 'dodaキャンパス' };
+  assert.strictEqual(g.normalizeMediaList('offerbox;doda_campus', al), 'OfferBox・dodaキャンパス');
+  assert.strictEqual(g.normalizeMediaList('OfferBox、 dodaキャンパス, OFFERBOX', al), 'OfferBox・dodaキャンパス');
+  assert.strictEqual(g.normalizeMediaList('架空媒体', al), '架空媒体');
+  assert.strictEqual(g.normalizeMediaList('', al), '');
+});

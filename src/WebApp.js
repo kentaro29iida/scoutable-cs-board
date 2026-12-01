@@ -653,14 +653,20 @@ function getPipelineData(clientVersion) {
       if (r[T('state')] !== TODO_STATE.DONE && r[T('company')]) busy[nameKey(r[T('company')])] = true;
     });
     var soonDays = Number(settings['満了が近いとみなす日数'] || 30);
-    var yomi = buildYomiColumns(rowsAsObjects_(SHEETS.YOMI, YOMI_HEADER, tz));
+    // 媒体の書き方をそろえる（設定_媒体）
+    var aliases = {};
+    if (hasTab_(SHEETS.MEDIA)) {
+      readTable_(SHEETS.MEDIA).forEach(function (r) { if (r[0] && r[1]) aliases[mediaKey_(r[0])] = String(r[1]).trim(); });
+    }
+    var withMedia = function (rows) { rows.forEach(function (r) { r.media = normalizeMediaList(r.media, aliases); }); return rows; };
+    var yomi = buildYomiColumns(withMedia(rowsAsObjects_(SHEETS.YOMI, YOMI_HEADER, tz)));
     // ヨミのカードから受注シートの行を開けるように
     yomi.forEach(function (c) {
       c.cards.forEach(function (k) { k.link = k.orderRow ? ordersSheetLink_(settings, k.orderRow) : ''; });
     });
     return {
       yomi: yomi,
-      contracts: buildContractColumns(rowsAsObjects_(SHEETS.CONTRACTS, CONTRACT_HEADER, tz), busy, soonDays)
+      contracts: buildContractColumns(withMedia(rowsAsObjects_(SHEETS.CONTRACTS, CONTRACT_HEADER, tz)), busy, soonDays)
     };
   });
   return Object.assign(payload, { same: false, version: version, today: today });

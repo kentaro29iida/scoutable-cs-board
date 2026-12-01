@@ -692,7 +692,7 @@ function renderPipe() {
   var agencies = {}, medias = {};
   all.forEach(function (k) {
     if (k.agency) agencies[k.agency] = 1;
-    String(k.media || '').split(/[・、,]/).forEach(function (m) { m = m.trim(); if (m) medias[m] = 1; });
+    String(k.media || '').split('・').forEach(function (m) { m = m.trim(); if (m) medias[m] = 1; });
   });
   fillSelect('fAgency', Object.keys(agencies).sort(), PF.agency);
   fillSelect('fMedia', Object.keys(medias).sort(), PF.media);
