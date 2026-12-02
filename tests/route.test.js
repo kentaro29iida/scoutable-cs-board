@@ -457,3 +457,15 @@ test('送り主の表示名の会社名を使う。代理店の表示名なら�
   const r = g.routeThreads([a], msgs, c2)[0];
   assert.strictEqual(r.company, 'ハヤテ・パートナーズ');
 });
+
+test('不達の知らせで抜粋の終わりにアドレスが切れていても、人が決めたドメインの先頭と合えば会社にする', () => {
+  const c2 = Object.assign({}, ctx, { knownDomains: { 'kakuu-shoji.example': '架空工業株式会社' } });
+  const a = T({ subject: '【スカウタブル】メール不達:宛先不明', groups: 'cs-team@ourco.jp' });
+  const msgs = [
+    M({ threadId: a.threadId, date: '2026-12-01 09:00', fromEmail: 'notice@ourco.jp', fromKind: '社内',
+        excerpt: 'メール不達について確認をお願いします。 失敗した宛先:a.yamada@kakuu-shoji…' }),
+  ];
+  const r = g.routeThreads([a], msgs, c2)[0];
+  assert.strictEqual(r.company, '架空工業株式会社');
+  assert.match(r.companyBy, /抜粋で途中まで/);
+});

@@ -242,6 +242,18 @@ function routeThreads(threads, msgs, ctx) {
         f.companyBy = 'ドメイン（' + ld + '）';
       }
     }
+    if (!f.company && !f.customerDomains.length) {
+      // 抜粋の終わりで切れたアドレス（「a@kakuu-shoji…」）は、人が決めたドメイン・覚えたドメインの先頭と合えば使う
+      var cut = cutDomainPrefixes_([t.subject].concat(list.map(function (m) { return m.excerpt; })).join(' '));
+      var all = Object.keys(ctx.knownDomains || {}).concat(Object.keys(learned));
+      for (var ci = 0; ci < cut.length && !f.company; ci++) {
+        var full = all.filter(function (d) { return d.indexOf(cut[ci]) === 0; });
+        if (full.length === 1) {
+          f.company = (ctx.knownDomains || {})[full[0]] ? { name: ctx.knownDomains[full[0]] } : learned[full[0]];
+          f.companyBy = 'ドメイン（' + full[0] + '・抜粋で途中まで）';
+        }
+      }
+    }
     if (!f.company) {
       // ドメインの名前が会社名の英字・カタカナの読みと同じ（例：kakuu-shoji.example と カクウショウジ）
       for (var di = 0; di < candDomains.length && !f.company; di++) {
@@ -409,6 +421,13 @@ function mentionedDomains_(text) {
     if (!seen[d]) { seen[d] = true; out.push(d); }
     return all;
   });
+  return out;
+}
+
+/** 抜粋の終わり（「…」の前）で切れたアドレスのドメインの部分。6文字以上のものだけ。 */
+function cutDomainPrefixes_(text) {
+  var out = [];
+  String(text || '').replace(/[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]{6,})…/g, function (all, d) { out.push(d.toLowerCase()); return all; });
   return out;
 }
 
