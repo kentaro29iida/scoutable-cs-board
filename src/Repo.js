@@ -108,7 +108,8 @@ var TAB_HASH_PREFIX_ = 'TH|';
 function touchBoard_(sheetName) {
   forgetRunRows(sheetName);
   try {
-    var t = String(Date.now()), p = {};
+    // 同じミリ秒に2回書いても印が同じにならないよう、乱数を足す（同じ印だと、古い画面のデータを使い回してしまう）
+    var t = Date.now() + '-' + Math.random().toString(36).slice(2, 8), p = {};
     p[BOARD_VERSION_KEY_] = t;
     p[TAB_VERSION_PREFIX_ + (sheetName || '*')] = t;
     PropertiesService.getScriptProperties().setProperties(p);
