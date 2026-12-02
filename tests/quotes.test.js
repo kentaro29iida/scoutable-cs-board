@@ -95,3 +95,16 @@ test('見積・検討中：契約中・トライアル中・見積もりのあ�
   assert.strictEqual(by['株式会社ウミ'][6], '山川花子');
   assert.deepStrictEqual(res.counts, { requested: 0, sent: 2, current: 1, ordered: 1, lost: 1, expired: 1, yomi: 1 });
 });
+
+test('見積もりツールの通知（社内だけ・見積書の添付）は、件名・添付の名前の会社名で提出として拾う。自社名は会社にしない', () => {
+  const msgs = [
+    M({ threadId: 'n1', date: '2026-12-02 13:54', fromName: '', subject: '【新規見積もり】アオゾラ株式会社様', attachmentNames: 'お見積書_アオゾラ株式会社御中_2026年12月2日.pdf', snippet: '新しいお見積もりがありました。' }),
+    M({ threadId: 'n2', date: '2026-12-02 14:00', subject: '見積の社内確認/株式会社OURCO 海野', snippet: '確認お願いします' }),
+    M({ threadId: 'n3', date: '2026-12-02 15:00', subject: '社内メモ', attachmentNames: '見積書_ひな形.xlsx' }),
+  ];
+  const r = Object.fromEntries(J(g.quoteThreadsFromMails(msgs, Object.assign({}, ctx, { notCompanyWords: ['OURCO'] }))).map((x) => [x.threadId, x]));
+  assert.strictEqual(r.n1.company, 'アオゾラ株式会社');
+  assert.strictEqual(r.n1.quoteDate, '2026-12-02');
+  assert.ok(!r.n2, '社内だけで見積書の添付がないものは拾わない');
+  assert.ok(!r.n3, '会社が読めない社内のものは拾わない');
+});

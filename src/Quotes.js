@@ -41,7 +41,8 @@ var QUOTE_HEADER = [
  *   attachmentNames, snippet, excluded, rfc}
  * @param {Object} ctx {words: 見積もりの言葉, requestWords: 見積もり依頼の言葉, sentWords: 見積もり提出の言葉,
  *   companies: buildCompanyDictionary の結果, knownDomains: ドメイン → 会社名, agencyByDomain: ドメイン → {id, name},
- *   ignoreDomains: 会社のドメインにしないもの（フリーメール・フォームのサービス）, routeCompany: スレッドID → 振り分けで決まった会社名}
+ *   ignoreDomains: 会社のドメインにしないもの（フリーメール・フォームのサービス）, routeCompany: スレッドID → 振り分けで決まった会社名,
+ *   notCompanyWords: 会社名にしない言葉（自社名など）}
  * @return {Array<Object>} スレッドごと {threadId, company, key, agency, domain, quoteDate（最初の提出）, lastQuoteDate（最後の提出）,
  *   requestDate（最後の依頼）,
  *   lastDate, subject, owner, rfc, requestRfc}。依頼も提出もないスレッドは出さない
@@ -66,8 +67,6 @@ function quoteThreadsFromMails(msgs, ctx) {
       if ((ctx.agencyByDomain || {})[d]) { if (!agency) agency = ctx.agencyByDomain[d]; }
       else if (!addressIn_('x@' + d, ctx.ignoreDomains || [])) customer.push(d);
     });
-    if (!agency && !customer.length) return; // 社内だけのやり取り
-
     var attached = function (m) { return !!firstHit_(m.attachmentNames || '', words); };
     var fromAgency = function (m) {
       return m.fromKind === SENDER_KIND.EXTERNAL && String(m.externalDomains || '').split(/[、,\s]+/).some(function (d) { return (ctx.agencyByDomain || {})[d]; });
@@ -82,6 +81,8 @@ function quoteThreadsFromMails(msgs, ctx) {
       return !!firstHit_(m.snippet || '', ctx.requestWords || []) || (!isReply(m.subject) && !!firstHit_(m.subject, ctx.requestWords || []));
     });
     if (!sent.length && !requests.length) return;
+    // 社内だけのやり取りは、こちらが見積書を添付したもの（見積もりツールの「【新規見積もり】○○様」の通知など）だけ拾う
+    if (!agency && !customer.length && !sent.some(function (m) { return ours(m) && attached(m); })) return;
 
     var company = null;
     var routed = (ctx.routeCompany || {})[id];
@@ -91,14 +92,22 @@ function quoteThreadsFromMails(msgs, ctx) {
       var found = findCompanyInText(text, ctx.companies || []);
       if (found) company = { name: found.name };
     }
+    if (!company) {
+      // 辞書にない新しい会社：件名・添付の名前の法人格つきの名前（「【新規見積もり】ミナト株式会社様」「お見積書_ミナト株式会社御中.pdf」）
+      var own = ctx.notCompanyWords || [];
+      var hint = companyHints(list.map(function (m) { return m.subject + ' ' + (m.attachmentNames || ''); }).join(' ')).filter(function (h) {
+        return !firstHit_(h.name, own);
+      })[0];
+      if (hint) company = { name: hint.name };
+    }
     for (var i = 0; !company && i < customer.length; i++) {
       var kd = (ctx.knownDomains || {})[customer[i]];
       if (kd) { company = { name: kd }; break; }
       var byName = companyByDomainName(customer[i], ctx.companies || []);
       if (byName) company = { name: byName.company.name };
     }
-    // 会社が読めず、こちらから見積もりを出してもいないもの（取引先からの営業メールなど）は、依頼として拾うのはお客様のドメインがあるときだけ
-    if (!company && !sent.length && !customer.length) return;
+    // 会社が読めないものは、お客様のドメインがあるときだけ拾う（画面ではドメインを出す）
+    if (!company && !customer.length) return;
     var firstSent = sent[0], lastSent = sent[sent.length - 1], lastReq = requests[requests.length - 1];
     var mine = sent.filter(ours)[0];
     out.push({
@@ -303,7 +312,7 @@ function buildQuoteTab() {
     var threads = quoteThreadsFromMails(msgs, {
       words: rules['見積もりの言葉'] || [], requestWords: rules['見積もり依頼の言葉'] || [], sentWords: rules['見積もり提出の言葉'] || [],
       companies: companyDictionary_(), knownDomains: knownDomains_(), agencyByDomain: agencyByDomain_(),
-      ignoreDomains: ignore, routeCompany: routeCompany
+      ignoreDomains: ignore, routeCompany: routeCompany, notCompanyWords: rules['会社名にしない言葉'] || []
     });
 
     var currentKeys = {};
