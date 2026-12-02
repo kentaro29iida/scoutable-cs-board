@@ -677,7 +677,8 @@ function pipelinePayload_(settings, tz) {
   var withMedia = function (rows) { rows.forEach(function (r) { r.media = normalizeMediaList(r.media, aliases); }); return rows; };
   var contractRows = withMedia(rowsAsObjects_(SHEETS.CONTRACTS, CONTRACT_HEADER, tz));
   return {
-    yomi: buildYomiColumns(withMedia(rowsAsObjects_(SHEETS.YOMI, YOMI_HEADER, tz))),
+    yomi: buildYomiColumns(withMedia(rowsAsObjects_(SHEETS.YOMI, YOMI_HEADER, tz)), rowsAsObjects_(SHEETS.QUOTES, QUOTE_HEADER, tz),
+      Number(settings['見積で失注とみなす日数'] || 90)),
     contracts: buildContractColumns(contractRows, busy, soonDays),
     past: buildPastColumns(contractRows),
     ordersUrl: ordersSheetLink_(settings, '')

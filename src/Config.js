@@ -31,7 +31,9 @@ var SHEETS = {
   CHAT_SPACES: '設定_チャット',
   CHAT_MSGS: 'データ_チャット',
   ORDERS_CHECK: 'データ_受注シートへの反映',
-  MEDIA: '設定_媒体'
+  MEDIA: '設定_媒体',
+  QUOTE_MAILS: 'データ_見積メール',
+  QUOTES: 'データ_見積'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */

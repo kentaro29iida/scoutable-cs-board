@@ -241,13 +241,29 @@ function sortCards_(cards) {
 }
 
 /**
- * ヨミの列とカード。
+ * ヨミの列とカード。いちばん左は見積・検討中（データ_見積）。
  * @param {Array<Object>} rows データ_ヨミの行（見出しの key の名前つき）
+ * @param {Array<Object>=} quotes データ_見積の行（見出しの key の名前つき）
+ * @param {number=} expireDays 見積で失注とみなす日数（列の説明に出す）
  * @return {Array<{name:string, cards:Array}>}
  */
-function buildYomiColumns(rows) {
+function buildYomiColumns(rows, quotes, expireDays) {
   var names = [YOMI_STAGE.APPLIED, YOMI_STAGE.ONBO_PLAN, YOMI_STAGE.ONBO_DONE, YOMI_STAGE.TRIAL, YOMI_STAGE.DECIDING];
   var cols = names.map(function (n) { return { name: n, cards: [] }; });
+  var qcol = { name: '見積・検討中', cards: [], hidden: 0,
+               note: '見積もりを出し、導入を検討中（契約中の会社は除く）。' + (expireDays || 90) + '日動きがなければ失注として外す' };
+  (quotes || []).forEach(function (q) {
+    var parts = ['見積 ' + md_(q.quote_date)];
+    if (q.last_date && q.last_date !== q.quote_date) parts.push('最後の動き ' + md_(q.last_date));
+    qcol.cards.push({
+      key: q.company_key, company: q.company || '（会社未特定）' + (q.domain ? q.domain : ''), agency: q.agency || '直販',
+      media: '', type: '見積', line: parts.join('・'), flag: '', reason: q.reason, date: q.quote_date,
+      owner: q.owner, source: q.source, subject: q.subject, threadId: q.thread_id, rfc: q.rfc_message_id,
+      zohoStage: q.zoho_stage, zohoClose: q.zoho_close, lastDate: q.last_date
+    });
+  });
+  // 新しい見積もりが上
+  qcol.cards.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || String(a.company).localeCompare(String(b.company)); });
   rows.forEach(function (r) {
     var col = cols[names.indexOf(r.stage)];
     if (!col) return;
@@ -264,7 +280,7 @@ function buildYomiColumns(rows) {
     });
   });
   cols.forEach(function (c) { sortCards_(c.cards); });
-  return cols;
+  return [qcol].concat(cols);
 }
 
 /**

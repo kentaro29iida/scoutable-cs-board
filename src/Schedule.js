@@ -92,7 +92,12 @@ function scheduledSheets() {
     // 受注シートへの反映漏れ（申込から日がたつだけで変わるので、毎回確かめる）
     todo += ' ／ ' + runStep_('受注シートへの反映', buildOrdersCheckTab).message;
     var sig = sourcesSignature_();
-    if (sig && props.getProperty('SHEETS_SIGNATURE') === sig) {
+    var unchanged = sig && props.getProperty('SHEETS_SIGNATURE') === sig;
+    if (unchanged) {
+      // 見積もりのメール（シートが変わっていなくても新しいメールは来る。90日の失注扱いは日がたつだけで変わる）。
+      // シートが変わった回は runAll の中で読む
+      todo += ' ／ ' + runStep_('見積もりのメールの読み取り', importQuoteMails).message;
+      todo += ' ／ ' + runStep_('見積・検討中のまとめ', buildQuoteTab).message;
       // シートは同じでも、決定報告が増えていれば照合し直す
       if (!decisionsElsewhere && todo.indexOf(DECISION_UNCHANGED_MSG_) < 0) todo += ' ／ ' + runStep_('決定報告の照合', buildDecisionMatchTab).message;
       return todo + ' ／ シートは前回から変更がないので見送り';

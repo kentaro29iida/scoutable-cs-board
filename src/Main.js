@@ -13,6 +13,8 @@ function runAll() {
     runStep_('Zoho商談の読み取り', importZohoDeals),
     runStep_('契約のまとめ', buildContractsTab),
     runStep_('ヨミの判定', buildYomiTab),
+    runStep_('見積もりのメールの読み取り', importQuoteMails),
+    runStep_('見積・検討中のまとめ', buildQuoteTab),
     runStep_('振り分け', buildRouteTab),
     runStep_('やることの更新', buildTodoTab),
     runStep_('決定報告の読み取り', importDecisionChat),
@@ -33,6 +35,7 @@ function onOpen() {
     .addItem('Zoho商談のCSVを読み取る', 'menuImportZohoDeals')
     .addItem('契約をまとめる（満了日・段階）', 'menuBuildContracts')
     .addItem('ヨミを判定する', 'menuBuildYomi')
+    .addItem('見積もりのメールを読み取る（ヨミの見積・検討中）', 'menuBuildQuotes')
     .addSeparator()
     .addItem('メールを取り込む', 'menuImportMail')
     .addItem('メールを最初から取り込み直す', 'menuReimportMail')
@@ -97,6 +100,12 @@ function menuImportZohoDeals() {
 
 function menuBuildYomi() {
   SpreadsheetApp.getUi().alert(runStep_('ヨミの判定', buildYomiTab).message);
+}
+
+function menuBuildQuotes() {
+  var a = runStep_('見積もりのメールの読み取り', importQuoteMails);
+  var b = runStep_('見積・検討中のまとめ', buildQuoteTab);
+  SpreadsheetApp.getUi().alert(a.message + '\n' + b.message);
 }
 
 function menuImportMail() {
