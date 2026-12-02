@@ -28,6 +28,12 @@ function knownDomains_() {
  * Zoho は「山川 花子」のように空白入りなので、空白を除いて設定_メンバーの氏名と合わせる。
  */
 function dealOwners_() {
+  // Zoho 商談（約1,000行）は週1回しか変わらないので、商談のタブが変わるまで覚えておく（メンバーの変更は10分で効く）
+  var props = PropertiesService.getScriptProperties().getProperties();
+  return webCache_('dealOwners|' + tabsVersion_(props, [SHEETS.ZOHO_DEALS]), 600, dealOwnersRead_);
+}
+
+function dealOwnersRead_() {
   if (!hasTab_(SHEETS.ZOHO_DEALS)) return {};
   var members = {};
   activeMembers_().forEach(function (m) { members[cleanText(m.name).replace(/\s+/g, '')] = m.name; });
@@ -163,9 +169,25 @@ function buildRouteTab() {
 
 /** CSボードのタブを、見えている文字のまま読む（日時を日付型にしない）。 */
 function displayRows_(sheetName, width) {
+  // 1回の実行のあいだは、読んだ中身を覚えて使い回す（振り分け → やること → 受注シートへの反映 で、データ_メールを何度も読まないため）。
+  // そのタブに書いたら touchBoard_ が捨てる
+  var memoKey = sheetName + '|' + width;
+  if (RUN_ROWS_[memoKey]) return RUN_ROWS_[memoKey].slice();
   var sh = board_().getSheetByName(sheetName);
   if (!sh || sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, width).getDisplayValues().filter(function (r) { return r[0]; });
+  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, width).getDisplayValues().filter(function (r) { return r[0]; });
+  RUN_ROWS_[memoKey] = rows;
+  return rows.slice();
+}
+
+/** displayRows_ が1回の実行のあいだ覚えておく中身（タブ名|列の数 → 行）。 */
+var RUN_ROWS_ = {};
+
+/** そのタブについて覚えた中身を捨てる（書いたあと。名前がなければ全部）。 */
+function forgetRunRows_(sheetName) {
+  Object.keys(RUN_ROWS_).forEach(function (k) {
+    if (!sheetName || k.indexOf(sheetName + '|') === 0) delete RUN_ROWS_[k];
+  });
 }
 
 // ---- 振り分けの確認（CS に結果を見てもらう） ----

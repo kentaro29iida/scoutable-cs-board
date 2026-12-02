@@ -97,7 +97,10 @@ function boardHolidays_(settings, tz) {
 /** データ_やることを、画面に出す形で読む。 */
 function readTodosForBoard_() {
   var T = function (k) { return headerIndex(TODO_HEADER, k); };
-  return displayRows_(SHEETS.TODOS, TODO_HEADER.length).map(function (r) {
+  // 画面で行き先を対応不要・申込受付に直した行は、次に作り直すまでタブに残るので、ここで除く
+  return displayRows_(SHEETS.TODOS, TODO_HEADER.length).filter(function (r) {
+    return r[T('route')] !== ROUTE.NONE && r[T('route')] !== ROUTE.APPLY;
+  }).map(function (r) {
     return { threadId: r[T('thread_id')], route: r[T('route')], state: r[T('state')], owner: r[T('owner')],
              company: r[T('company')], subject: r[T('subject')], since: normalizeDateTime(r[T('since')]),
              followOn: r[T('follow_on')], reason: r[T('reason')], lastDate: normalizeDateTime(r[T('last_date')]),
@@ -352,11 +355,13 @@ function getTodoDetail(threadId) {
   var TH = function (k) { return headerIndex(THREAD_HEADER, k); };
   var th = (rowsWhere_(SHEETS.THREADS, THREAD_HEADER.length, TH('thread_id'), threadId)[0] || {}).values;
   var rules = webRouteRules_();
-  var agencyDomains = agencyByDomain_();
+  // 開くたびに設定_代理店・入力_ドメインの会社を読まないよう、しばらく覚えておく
+  var agencyDomains = webCache_('agencyByDomain', 300, agencyByDomain_);
   var domains = String(th ? th[TH('external_domains')] : '').split(/[、,\s]+/).filter(function (d) {
     return d && !agencyDomains[d] && !addressIn_('x@' + d, rules['フリーメール'] || []);
   });
-  var known = knownDomains_();
+  var known = webCache_('knownDomains|' + tabsVersion_(PropertiesService.getScriptProperties().getProperties(), [SHEETS.DOMAIN_COMPANIES]),
+    21600, knownDomains_);
 
   var F = ROUTE_FIX_HEADER;
   var history = rowsWhere_(SHEETS.ROUTE_FIXES, F.length, 1, threadId)
@@ -384,6 +389,24 @@ function getTodoDetail(threadId) {
     canOperate: !!todo && canOperate(me.role, route),
     canFix: canFixRoute(me.role, route)
   };
+}
+
+/**
+ * 振り分けを直した1件を、データ_やることの行にも当てる（行き先・会社・担当）。行がなければ false（作り直しが要る）。
+ * 行き先を対応不要・申込受付にしたものは、画面のやることには出さない（readTodosForBoard_）。
+ * @param {boolean} ownerFixed 担当を直したか（直していなければ、やることの担当はそのまま）
+ */
+function patchTodoRoute_(threadId, fixed, ownerFixed) {
+  var T = function (k) { return headerIndex(TODO_HEADER, k); };
+  var hit = rowsWhere_(SHEETS.TODOS, TODO_HEADER.length, T('thread_id'), threadId)[0];
+  if (!hit) return false;
+  var v = hit.values.slice();
+  v[T('route')] = fixed.route;
+  v[T('company')] = fixed.company;
+  if (ownerFixed) v[T('owner')] = fixed.owner;
+  board_().getSheetByName(SHEETS.TODOS).getRange(hit.rowNo, 1, 1, TODO_HEADER.length).setNumberFormat('@').setValues(safeRows_([v]));
+  touchBoard_(SHEETS.TODOS);
+  return true;
 }
 
 /** 会社を直すときの候補（データ_契約・データ_ヨミ・データ_受注の会社名）。 */
@@ -449,6 +472,7 @@ function fixRouteFromWeb(threadId, changes) {
         [[at, learn, trim(changes.company) || cur[R('company')], who, threadId]]);
     }
   });
+  var todoPatched = false;
   if (learn) {
     // 同じドメインのほかのスレッドも変わるので、振り分けを作り直す
     buildRouteTab();
@@ -467,9 +491,12 @@ function fixRouteFromWeb(threadId, changes) {
       var fixed = applyRouteFix(x, routeFixes_()[threadId]);
       sh.getRange(now.rowNo, 1, 1, ROUTE_HEADER.length).setNumberFormat('@').setValues(safeRows_([routeRow_(fixed)]));
       touchBoard_(SHEETS.ROUTES);
+      // やることも、このスレッドの1行だけ直す（全体は作り直さない。状態は次の自動の更新で決め直す）
+      todoPatched = patchTodoRoute_(threadId, fixed, add.some(function (a) { return a[2] === ROUTE_FIX_FIELD.OWNER; }));
     });
   }
-  buildTodoTab();
+  // 同じドメインを覚えさせたとき（ほかのスレッドも変わる）と、やることがまだない行を直したときだけ、やることを作り直す
+  if (!todoPatched) buildTodoTab();
   var parts = add.map(function (a) { return a[2] + 'を「' + a[3] + '」'; });
   if (learn) parts.push(learn + ' からのメールを「' + (trim(changes.company) || cur[R('company')]) + '」として覚える');
   return { ok: true, message: parts.join('、') + 'にしました' };
@@ -683,6 +710,7 @@ function chatTodoDetail_(threadId, me) {
     todo[T('reason')] = '（やることにしていないチャットです）';
   }
   var noTodo = !todo[T('state')];
+  if (eff) { todo[T('state')] = eff.state; todo[T('reason')] = eff.reason; }
   var msgs = rows.map(function (h) { return h.values; }).map(function (v) {
     return { date: normalizeDateTime(v[C('created')]), fromName: v[C('sender')] || '（名前なし）', fromEmail: '', fromKind: 'チャット',
              subject: '', excerpt: v[C('text')], attachments: v[C('reactions')] ? 'リアクション ' + v[C('reactions')] : '' };

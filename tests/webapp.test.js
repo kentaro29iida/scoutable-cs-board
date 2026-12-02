@@ -113,3 +113,24 @@ test('データのタブを同じ中身で書き直そうとしたら、書か�
   g.replaceTextTab_('データ_ためし', header, [['1', 'y']]);
   assert.ok(mock.sheets['データ_ためし'].writes > writes);
 });
+
+test('離れた行は、間が狭いものどうしでまとめて読む', () => {
+  const g = load();
+  const b = JSON.parse(JSON.stringify(g.rowBlocks_([3, 10, 40, 300, 320, 900], 60)));
+  assert.deepStrictEqual(b.map((x) => [x.first, x.last]), [[3, 40], [300, 320], [900, 900]]);
+});
+
+test('「直す」（行き先）：やることは、そのスレッドの1行だけ直す。対応不要にしたら画面に出さない', () => {
+  const { g, mock } = setup();
+  const r1 = g.fixRouteFromWeb('b', { route: 'CS' });
+  assert.strictEqual(r1.ok, true, r1.message);
+  assert.strictEqual(mock.sheets['データ_やること'].writes, 1); // 1行の書き換えだけ（作り直しなら消してから書く）
+  const d1 = JSON.parse(JSON.stringify(g.getBoardData('')));
+  const b = d1.board.groups.flatMap((gr) => gr.items).filter((t) => t.threadId === 'b')[0];
+  assert.strictEqual(b.route, 'CS');
+  assert.strictEqual(d1.reviews.filter((x) => x.kind === 'メールの振り分け').length, 0);
+
+  assert.strictEqual(g.fixRouteFromWeb('b', { route: '対応不要' }).ok, true);
+  const d2 = JSON.parse(JSON.stringify(g.getBoardData('')));
+  assert.strictEqual(d2.board.groups.flatMap((gr) => gr.items).filter((t) => t.threadId === 'b').length, 0);
+});

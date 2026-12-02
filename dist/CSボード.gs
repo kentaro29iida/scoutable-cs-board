@@ -847,7 +847,10 @@ function importChatRequests() {
     var spaces = chatSpaces_();
     if (!spaces.length) return 'チャット：設定_チャットに読むルームがありません';
     var days = Number(settings['チャットを読む日数'] || 14);
-    var since = Utilities.formatDate(new Date(Date.now() - days * 86400000), 'UTC', "yyyy-MM-dd'T'HH:mm:ss'Z'");
+    // 読み始めは「日数前の日の0時」にそろえる（秒単位でずらすと、古い投稿が1件外れるたびに中身が変わったことになり、
+    // 10分おきにタブの書き直しとやることの作り直しが走るため。日が変わったときだけ1回ずれる）
+    var startDay = Utilities.formatDate(new Date(Date.now() - days * 86400000), tz, 'yyyy-MM-dd');
+    var since = Utilities.formatDate(Utilities.parseDate(startDay, tz, 'yyyy-MM-dd'), 'UTC', "yyyy-MM-dd'T'HH:mm:ss'Z'");
     var rows = [], errors = [];
     spaces.forEach(function (sp) {
       try {
@@ -3974,6 +3977,7 @@ var TAB_HASH_PREFIX_ = 'TH|';
  * @param {string=} sheetName
  */
 function touchBoard_(sheetName) {
+  forgetRunRows_(sheetName);
   try {
     var t = String(Date.now()), p = {};
     p[BOARD_VERSION_KEY_] = t;
@@ -4056,13 +4060,27 @@ function rowsWhere_(sheetName, width, colIndex, value) {
     .matchEntireCell(true).matchCase(true).findAll();
   if (!cells.length) return [];
   var nums = cells.map(function (c) { return c.getRow(); }).sort(function (a, b) { return a - b; });
-  var first = nums[0], last = nums[nums.length - 1];
-  // 近くに固まっていればまとめて1回で、離れていれば1行ずつ読む
-  if (last - first < 200) {
-    var block = sh.getRange(first, 1, last - first + 1, width).getDisplayValues();
-    return nums.map(function (n) { return { rowNo: n, values: block[n - first] }; });
-  }
-  return nums.map(function (n) { return { rowNo: n, values: sh.getRange(n, 1, 1, width).getDisplayValues()[0] }; });
+  // 近くの行どうしはまとめて1回で読む（長いスレッドのメールが日をまたいで離れていても、読む回数を少なくする）
+  var out = [];
+  rowBlocks_(nums, 60).forEach(function (b) {
+    var block = sh.getRange(b.first, 1, b.last - b.first + 1, width).getDisplayValues();
+    b.rows.forEach(function (n) { out.push({ rowNo: n, values: block[n - b.first] }); });
+  });
+  return out;
+}
+
+/**
+ * 行の番号（小さい順）を、間が maxGap 行より狭いものどうしのまとまりに分ける（まとめて読むため）。
+ * @return {Array<{first:number, last:number, rows:number[]}>}
+ */
+function rowBlocks_(nums, maxGap) {
+  var blocks = [];
+  nums.forEach(function (n) {
+    var b = blocks[blocks.length - 1];
+    if (b && n - b.last <= maxGap) { b.last = n; b.rows.push(n); }
+    else blocks.push({ first: n, last: n, rows: [n] });
+  });
+  return blocks;
 }
 
 /** タブの下から n 行だけを、見えている文字のまま読む（新しい記録が下に足されるタブ用）。 */
@@ -4834,6 +4852,12 @@ function knownDomains_() {
  * Zoho は「山川 花子」のように空白入りなので、空白を除いて設定_メンバーの氏名と合わせる。
  */
 function dealOwners_() {
+  // Zoho 商談（約1,000行）は週1回しか変わらないので、商談のタブが変わるまで覚えておく（メンバーの変更は10分で効く）
+  var props = PropertiesService.getScriptProperties().getProperties();
+  return webCache_('dealOwners|' + tabsVersion_(props, [SHEETS.ZOHO_DEALS]), 600, dealOwnersRead_);
+}
+
+function dealOwnersRead_() {
   if (!hasTab_(SHEETS.ZOHO_DEALS)) return {};
   var members = {};
   activeMembers_().forEach(function (m) { members[cleanText(m.name).replace(/\s+/g, '')] = m.name; });
@@ -4969,9 +4993,25 @@ function buildRouteTab() {
 
 /** CSボードのタブを、見えている文字のまま読む（日時を日付型にしない）。 */
 function displayRows_(sheetName, width) {
+  // 1回の実行のあいだは、読んだ中身を覚えて使い回す（振り分け → やること → 受注シートへの反映 で、データ_メールを何度も読まないため）。
+  // そのタブに書いたら touchBoard_ が捨てる
+  var memoKey = sheetName + '|' + width;
+  if (RUN_ROWS_[memoKey]) return RUN_ROWS_[memoKey].slice();
   var sh = board_().getSheetByName(sheetName);
   if (!sh || sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, width).getDisplayValues().filter(function (r) { return r[0]; });
+  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, width).getDisplayValues().filter(function (r) { return r[0]; });
+  RUN_ROWS_[memoKey] = rows;
+  return rows.slice();
+}
+
+/** displayRows_ が1回の実行のあいだ覚えておく中身（タブ名|列の数 → 行）。 */
+var RUN_ROWS_ = {};
+
+/** そのタブについて覚えた中身を捨てる（書いたあと。名前がなければ全部）。 */
+function forgetRunRows_(sheetName) {
+  Object.keys(RUN_ROWS_).forEach(function (k) {
+    if (!sheetName || k.indexOf(sheetName + '|') === 0) delete RUN_ROWS_[k];
+  });
 }
 
 // ---- 振り分けの確認（CS に結果を見てもらう） ----
@@ -5901,7 +5941,10 @@ function boardHolidays_(settings, tz) {
 /** データ_やることを、画面に出す形で読む。 */
 function readTodosForBoard_() {
   var T = function (k) { return headerIndex(TODO_HEADER, k); };
-  return displayRows_(SHEETS.TODOS, TODO_HEADER.length).map(function (r) {
+  // 画面で行き先を対応不要・申込受付に直した行は、次に作り直すまでタブに残るので、ここで除く
+  return displayRows_(SHEETS.TODOS, TODO_HEADER.length).filter(function (r) {
+    return r[T('route')] !== ROUTE.NONE && r[T('route')] !== ROUTE.APPLY;
+  }).map(function (r) {
     return { threadId: r[T('thread_id')], route: r[T('route')], state: r[T('state')], owner: r[T('owner')],
              company: r[T('company')], subject: r[T('subject')], since: normalizeDateTime(r[T('since')]),
              followOn: r[T('follow_on')], reason: r[T('reason')], lastDate: normalizeDateTime(r[T('last_date')]),
@@ -6156,11 +6199,13 @@ function getTodoDetail(threadId) {
   var TH = function (k) { return headerIndex(THREAD_HEADER, k); };
   var th = (rowsWhere_(SHEETS.THREADS, THREAD_HEADER.length, TH('thread_id'), threadId)[0] || {}).values;
   var rules = webRouteRules_();
-  var agencyDomains = agencyByDomain_();
+  // 開くたびに設定_代理店・入力_ドメインの会社を読まないよう、しばらく覚えておく
+  var agencyDomains = webCache_('agencyByDomain', 300, agencyByDomain_);
   var domains = String(th ? th[TH('external_domains')] : '').split(/[、,\s]+/).filter(function (d) {
     return d && !agencyDomains[d] && !addressIn_('x@' + d, rules['フリーメール'] || []);
   });
-  var known = knownDomains_();
+  var known = webCache_('knownDomains|' + tabsVersion_(PropertiesService.getScriptProperties().getProperties(), [SHEETS.DOMAIN_COMPANIES]),
+    21600, knownDomains_);
 
   var F = ROUTE_FIX_HEADER;
   var history = rowsWhere_(SHEETS.ROUTE_FIXES, F.length, 1, threadId)
@@ -6188,6 +6233,24 @@ function getTodoDetail(threadId) {
     canOperate: !!todo && canOperate(me.role, route),
     canFix: canFixRoute(me.role, route)
   };
+}
+
+/**
+ * 振り分けを直した1件を、データ_やることの行にも当てる（行き先・会社・担当）。行がなければ false（作り直しが要る）。
+ * 行き先を対応不要・申込受付にしたものは、画面のやることには出さない（readTodosForBoard_）。
+ * @param {boolean} ownerFixed 担当を直したか（直していなければ、やることの担当はそのまま）
+ */
+function patchTodoRoute_(threadId, fixed, ownerFixed) {
+  var T = function (k) { return headerIndex(TODO_HEADER, k); };
+  var hit = rowsWhere_(SHEETS.TODOS, TODO_HEADER.length, T('thread_id'), threadId)[0];
+  if (!hit) return false;
+  var v = hit.values.slice();
+  v[T('route')] = fixed.route;
+  v[T('company')] = fixed.company;
+  if (ownerFixed) v[T('owner')] = fixed.owner;
+  board_().getSheetByName(SHEETS.TODOS).getRange(hit.rowNo, 1, 1, TODO_HEADER.length).setNumberFormat('@').setValues(safeRows_([v]));
+  touchBoard_(SHEETS.TODOS);
+  return true;
 }
 
 /** 会社を直すときの候補（データ_契約・データ_ヨミ・データ_受注の会社名）。 */
@@ -6253,6 +6316,7 @@ function fixRouteFromWeb(threadId, changes) {
         [[at, learn, trim(changes.company) || cur[R('company')], who, threadId]]);
     }
   });
+  var todoPatched = false;
   if (learn) {
     // 同じドメインのほかのスレッドも変わるので、振り分けを作り直す
     buildRouteTab();
@@ -6271,9 +6335,12 @@ function fixRouteFromWeb(threadId, changes) {
       var fixed = applyRouteFix(x, routeFixes_()[threadId]);
       sh.getRange(now.rowNo, 1, 1, ROUTE_HEADER.length).setNumberFormat('@').setValues(safeRows_([routeRow_(fixed)]));
       touchBoard_(SHEETS.ROUTES);
+      // やることも、このスレッドの1行だけ直す（全体は作り直さない。状態は次の自動の更新で決め直す）
+      todoPatched = patchTodoRoute_(threadId, fixed, add.some(function (a) { return a[2] === ROUTE_FIX_FIELD.OWNER; }));
     });
   }
-  buildTodoTab();
+  // 同じドメインを覚えさせたとき（ほかのスレッドも変わる）と、やることがまだない行を直したときだけ、やることを作り直す
+  if (!todoPatched) buildTodoTab();
   var parts = add.map(function (a) { return a[2] + 'を「' + a[3] + '」'; });
   if (learn) parts.push(learn + ' からのメールを「' + (trim(changes.company) || cur[R('company')]) + '」として覚える');
   return { ok: true, message: parts.join('、') + 'にしました' };
@@ -6487,6 +6554,7 @@ function chatTodoDetail_(threadId, me) {
     todo[T('reason')] = '（やることにしていないチャットです）';
   }
   var noTodo = !todo[T('state')];
+  if (eff) { todo[T('state')] = eff.state; todo[T('reason')] = eff.reason; }
   var msgs = rows.map(function (h) { return h.values; }).map(function (v) {
     return { date: normalizeDateTime(v[C('created')]), fromName: v[C('sender')] || '（名前なし）', fromEmail: '', fromKind: 'チャット',
              subject: '', excerpt: v[C('text')], attachments: v[C('reactions')] ? 'リアクション ' + v[C('reactions')] : '' };

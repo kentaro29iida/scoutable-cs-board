@@ -106,6 +106,7 @@ var TAB_HASH_PREFIX_ = 'TH|';
  * @param {string=} sheetName
  */
 function touchBoard_(sheetName) {
+  forgetRunRows_(sheetName);
   try {
     var t = String(Date.now()), p = {};
     p[BOARD_VERSION_KEY_] = t;
@@ -188,13 +189,27 @@ function rowsWhere_(sheetName, width, colIndex, value) {
     .matchEntireCell(true).matchCase(true).findAll();
   if (!cells.length) return [];
   var nums = cells.map(function (c) { return c.getRow(); }).sort(function (a, b) { return a - b; });
-  var first = nums[0], last = nums[nums.length - 1];
-  // 近くに固まっていればまとめて1回で、離れていれば1行ずつ読む
-  if (last - first < 200) {
-    var block = sh.getRange(first, 1, last - first + 1, width).getDisplayValues();
-    return nums.map(function (n) { return { rowNo: n, values: block[n - first] }; });
-  }
-  return nums.map(function (n) { return { rowNo: n, values: sh.getRange(n, 1, 1, width).getDisplayValues()[0] }; });
+  // 近くの行どうしはまとめて1回で読む（長いスレッドのメールが日をまたいで離れていても、読む回数を少なくする）
+  var out = [];
+  rowBlocks_(nums, 60).forEach(function (b) {
+    var block = sh.getRange(b.first, 1, b.last - b.first + 1, width).getDisplayValues();
+    b.rows.forEach(function (n) { out.push({ rowNo: n, values: block[n - b.first] }); });
+  });
+  return out;
+}
+
+/**
+ * 行の番号（小さい順）を、間が maxGap 行より狭いものどうしのまとまりに分ける（まとめて読むため）。
+ * @return {Array<{first:number, last:number, rows:number[]}>}
+ */
+function rowBlocks_(nums, maxGap) {
+  var blocks = [];
+  nums.forEach(function (n) {
+    var b = blocks[blocks.length - 1];
+    if (b && n - b.last <= maxGap) { b.last = n; b.rows.push(n); }
+    else blocks.push({ first: n, last: n, rows: [n] });
+  });
+  return blocks;
 }
 
 /** タブの下から n 行だけを、見えている文字のまま読む（新しい記録が下に足されるタブ用）。 */

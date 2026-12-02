@@ -130,7 +130,10 @@ function importChatRequests() {
     var spaces = chatSpaces_();
     if (!spaces.length) return 'チャット：設定_チャットに読むルームがありません';
     var days = Number(settings['チャットを読む日数'] || 14);
-    var since = Utilities.formatDate(new Date(Date.now() - days * 86400000), 'UTC', "yyyy-MM-dd'T'HH:mm:ss'Z'");
+    // 読み始めは「日数前の日の0時」にそろえる（秒単位でずらすと、古い投稿が1件外れるたびに中身が変わったことになり、
+    // 10分おきにタブの書き直しとやることの作り直しが走るため。日が変わったときだけ1回ずれる）
+    var startDay = Utilities.formatDate(new Date(Date.now() - days * 86400000), tz, 'yyyy-MM-dd');
+    var since = Utilities.formatDate(Utilities.parseDate(startDay, tz, 'yyyy-MM-dd'), 'UTC', "yyyy-MM-dd'T'HH:mm:ss'Z'");
     var rows = [], errors = [];
     spaces.forEach(function (sp) {
       try {
