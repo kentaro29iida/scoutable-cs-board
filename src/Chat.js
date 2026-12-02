@@ -37,6 +37,7 @@ var DECISION_CHAT_SIG_KEY_ = 'DECISION_CHAT_SIGNATURE';
 var DECISION_UNCHANGED_MSG_ = '決定報告は前回から変わりなし';
 
 function importDecisionChat() {
+  requireBoardOwner('決定報告の読み取り');
   return withLock_(function () {
     var settings = getGeneralSettings();
     var tz = boardTimeZone_(settings);
@@ -122,6 +123,7 @@ function chatMsgRow_(m, sp, tz) {
  * 前回と同じ中身なら書き直さない。cs-board@ が入っていないルームは読めない（失敗として知らせる）。
  */
 function importChatRequests() {
+  requireBoardOwner('チャットの読み取り');
   return withLock_(function () {
     var settings = getGeneralSettings();
     var tz = boardTimeZone_(settings);

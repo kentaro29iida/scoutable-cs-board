@@ -177,6 +177,7 @@ function appendDataRows_(sheetName, header, rows) {
  * - スレッドは、これまでのスレッド（データ_スレッド）に新しいメッセージだけを足して書き直す。
  */
 function importMail() {
+  requireBoardOwner('メールの取り込み');
   return withLock_(function () {
     var started = Date.now();
     var settings = getGeneralSettings();
@@ -360,6 +361,7 @@ function updateThreads_(newRows) {
  * ルールを変えたあとに、過去の分にも当て直したいとき用。消すのは CSボード自身のタブだけ。
  */
 function reimportMail() {
+  requireBoardOwner('メールの取り込み直し');
   // 先に Gmail を読めるか確かめる。読めないまま今のタブを消すと、取り込んだメールがなくなってしまう
   Gmail.Users.Messages.list('me', { maxResults: 1 });
   withLock_(function () {

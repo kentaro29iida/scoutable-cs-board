@@ -7,6 +7,22 @@ function board_() {
   return SpreadsheetApp.getActiveSpreadsheet();
 }
 
+/**
+ * CSボードの持ち主（cs-board@）のアカウントで動いているかを確かめる。違えば止める。
+ * メールやチャットを読む処理は、動かした人のアカウントの Gmail・Chat を読むため、ほかの人が押すとその人のメールを取り込んでしまう。
+ * （見積もりのメールの過去分だけは、グループ宛てのメールに絞ったうえで、ほかの人のアカウントからも読める）
+ * 持ち主やアカウントが取れないとき（共有ドライブなど）は確かめない。
+ */
+function requireBoardOwner(what) {
+  var me = '', owner = '';
+  try { me = String(Session.getActiveUser().getEmail() || '').toLowerCase(); } catch (e) { /* 取れなければ確かめない */ }
+  try { owner = String(board_().getOwner().getEmail() || '').toLowerCase(); } catch (e) { /* 取れなければ確かめない */ }
+  if (me && owner && me !== owner) {
+    throw new Error(what + 'は、CSボードの持ち主（' + owner + '）のアカウントで行ってください。' +
+      'いまのアカウント（' + me + '）で行うと、その人のメールやチャットを読んでしまいます');
+  }
+}
+
 /** CSボードのタブを、見出し行を除いて2次元配列で返す。 */
 function readTable_(sheetName) {
   var sh = board_().getSheetByName(sheetName);

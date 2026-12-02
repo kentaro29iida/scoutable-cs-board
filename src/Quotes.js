@@ -232,6 +232,10 @@ function attachmentNames_(payload) {
 /**
  * 見積もりのメールを読む（件名・本文・添付の名前に見積もりの言葉があるもの）。読んだことのあるメールは読み直さない。
  * 本文は、引用と署名を除いた自分の書いた部分の抜粋だけを残す（依頼・提出の言葉を見るため）。
+ *
+ * メニューから押した人のアカウントの Gmail を読む（cs-board@ が受け取る前の過去分は、グループに入っている人のアカウントで押す）。
+ * 個人宛てのメールを入れないよう、CS・セールスのグループ宛てのメールだけを読む。
+ * どのアカウントで読んでも同じメールは Message-ID が同じなので、それで重複を除く。
  * 1回の上限の時間を過ぎたら、そこまでを残して次の回に続ける。
  */
 function importQuoteMails() {
@@ -241,29 +245,43 @@ function importQuoteMails() {
     var start = requireDateSetting_(settings, '見積もりメールを拾い始める日', tz);
     var words = routeRulesFrom(readTable_(SHEETS.ROUTE_RULES))['見積もりの言葉'] || [];
     if (!words.length) return '見積もり：設定_振り分けに「見積もりの言葉」がありません';
-    var q = '(' + words.map(function (w) { return w + ' OR filename:' + w; }).join(' OR ') + ') after:' +
+    var ctx = mailContext_(settings);
+    var groups = ctx.csGroups.concat(ctx.salesGroups);
+    if (!groups.length) return '見積もり：設定_全般に CS・セールスのグループアドレスがありません';
+    var q = '(' + words.map(function (w) { return w + ' OR filename:' + w; }).join(' OR ') + ') ' +
+      '{' + groups.map(function (g) { return 'to:' + g + ' cc:' + g + ' list:' + g; }).join(' ') + '} after:' +
       start.replace(/-/g, '/') + ' -in:chats';
 
-    var known = {};
+    var knownId = {}, knownRfc = {};
     if (hasTab_(SHEETS.QUOTE_MAILS)) {
-      readTable_(SHEETS.QUOTE_MAILS).forEach(function (r) { known[String(r[0])] = true; });
+      var Q = function (k) { return headerIndex(QUOTE_MAIL_HEADER, k); };
+      readTable_(SHEETS.QUOTE_MAILS).forEach(function (r) {
+        knownId[String(r[Q('message_id')])] = true;
+        var rfc = String(r[Q('rfc_message_id')] || '').trim();
+        if (rfc) knownRfc[rfc] = true;
+      });
     }
     var ids = [], token = null;
     do {
       var res = Gmail.Users.Messages.list('me', { q: q, maxResults: 500, pageToken: token });
-      (res.messages || []).forEach(function (m) { if (!known[m.id]) ids.push(m.id); });
+      (res.messages || []).forEach(function (m) { if (!knownId[m.id]) ids.push(m.id); });
       token = res.nextPageToken;
     } while (token);
-    if (!ids.length) return '見積もりのメール：新しいものはありません（' + Object.keys(known).length + '件を読み取り済み）';
+    var me = '';
+    try { me = Session.getActiveUser().getEmail(); } catch (e) { /* 取れなくても続ける */ }
+    var total = Object.keys(knownId).length;
+    if (!ids.length) return '見積もりのメール：新しいものはありません（' + total + '件を読み取り済み）' + (me ? '。読んだ Gmail：' + me : '');
 
-    var ctx = mailContext_(settings);
     var rules = exclusionRules_();
-    var began = Date.now(), rows = [], rest = 0;
+    var began = Date.now(), rows = [], rest = 0, same = 0, notGroup = 0;
     for (var i = 0; i < ids.length; i++) {
       if (Date.now() - began > MAIL_TIME_BUDGET_MS) { rest = ids.length - i; break; }
       var msg = getMessageWithRetry_(ids[i]);
       if (!msg) { rest = ids.length - i; break; } // 1分あたりの上限。次の回に続ける
       var headers = (msg.payload && msg.payload.headers) || [];
+      var rfcId = header_(headers, 'Message-ID').trim();
+      if (rfcId && knownRfc[rfcId]) { same++; continue; } // ほかのアカウントで読んだもの
+      if (!groupsOf_(headers, ctx).length) { notGroup++; continue; } // グループ宛てではない（個人宛て）
       var from = resolveSender(parseAddressList(header_(headers, 'From'))[0] || { email: '', name: '', domain: '' },
         header_(headers, 'X-Original-Sender'), header_(headers, 'Reply-To'), ctx);
       var rcpt = parseAddressList(header_(headers, 'To')).concat(parseAddressList(header_(headers, 'Cc')));
@@ -277,12 +295,14 @@ function importQuoteMails() {
         msg.id, msg.threadId, Utilities.formatDate(new Date(Number(msg.internalDate)), tz, 'yyyy-MM-dd HH:mm'),
         from.email, from.name, senderKind(from.email, ctx), Object.keys(external).join('、'), subject,
         attachmentNames_(msg.payload), excluded ? '' : makeExcerpt(bodyOf_(msg.payload).text, 300),
-        excluded, header_(headers, 'Message-ID')
+        excluded, rfcId
       ]);
+      if (rfcId) knownRfc[rfcId] = true;
     }
     appendDataRows_(SHEETS.QUOTE_MAILS, QUOTE_MAIL_HEADER, rows);
-    var msgText = '見積もりのメール ' + rows.length + '件を新しく読み取り（' + start + ' から。計 ' + (Object.keys(known).length + rows.length) + '件）' +
-      (rest ? '。残り ' + rest + '件は次の回に読む' : '');
+    var msgText = '見積もりのメール ' + rows.length + '件を新しく読み取り（' + start + ' から。計 ' + (total + rows.length) + '件' +
+      (same ? '。ほかのアカウントで読み取り済み ' + same + '件' : '') + (notGroup ? '。グループ宛てではないので読まない ' + notGroup + '件' : '') + '）' +
+      (me ? '。読んだ Gmail：' + me : '') + (rest ? '。残り ' + rest + '件は次の回に読む' : '');
     log_('見積もりのメールの読み取り', 'OK', rows.length, msgText);
     return msgText;
   });
