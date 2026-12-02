@@ -1,7 +1,8 @@
 /**
- * ヨミのいちばん左の2列。新しく導入を検討している会社の、見積もりの前後。
+ * ヨミの左の2列と右端の1列。新しく導入を検討している会社の、見積もりの前後。
  *   見積依頼・未提出：お客様・代理店から見積もりを頼まれたが、こちらからまだ見積もりを出していない
  *   見積・検討中：見積もりを出し、導入を検討している
+ *   失注・見送り：見積もりのあと失注した（Zoho で失注、お断りのメール、動きがないまま日数が過ぎた）。「失注を残す日数」のあいだ残す
  *
  * 材料（メールを正とし、Zoho は補い）
  *   メール：件名・本文・添付の名前に「見積もりの言葉」（設定_振り分け）があるメール。
@@ -13,13 +14,16 @@
  * 外すもの
  *   いま契約中の会社（追加・延長の見積もりはヨミに入れない。新しく導入を検討している会社だけ）
  *   トライアル中の会社（ヨミのほかの列に出ている）、見積もり（依頼）のあとに受注シートに受注が入った会社
+ * 失注・見送りにするもの
  *   Zoho で失注になった会社（最後のメールより後に失注）
+ *   お客様・代理店から、見積もり（依頼）のあとに「見送りの言葉」（設定_振り分け）があるメールが来た会社
  *   最後の動き（メール・Zoho の更新）から「見積で失注とみなす日数」（設定_全般）を過ぎた会社
  */
 
 var QUOTE_STATUS = {
   REQUESTED: '見積依頼・未提出',
-  SENT: '見積・検討中'
+  SENT: '見積・検討中',
+  LOST: '失注・見送り'
 };
 
 var QUOTE_MAIL_HEADER = [
@@ -32,7 +36,7 @@ var QUOTE_HEADER = [
   '照合キー (company_key)', '会社 (company)', '代理店 (agency)', '出どころ (source)', '見積の日 (quote_date)',
   '最後の動き (last_date)', '担当 (owner)', '件名 (subject)', 'スレッドID (thread_id)', 'Message-ID (rfc_message_id)',
   'Zohoのステージ (zoho_stage)', 'Zohoの完了予定日 (zoho_close)', '根拠 (reason)', 'ドメイン (domain)',
-  '状態 (status)', '依頼の日 (request_date)', '提出の目安 (due)', '遅れ (late)'
+  '状態 (status)', '依頼の日 (request_date)', '提出の目安 (due)', '遅れ (late)', '失注の日 (lost_date)', '失注の理由 (lost_reason)'
 ];
 
 /**
@@ -43,9 +47,10 @@ var QUOTE_HEADER = [
  *   companies: buildCompanyDictionary の結果, knownDomains: ドメイン → 会社名, agencyByDomain: ドメイン → {id, name},
  *   ignoreDomains: 会社のドメインにしないもの（フリーメール・フォームのサービス）, routeCompany: スレッドID → 振り分けで決まった会社名,
  *   notCompanyWords: 会社名にしない言葉（自社名など）, memberNames: メールアドレス → 設定_メンバーの氏名,
- *   mediaKeys: 媒体名の照合キー（ビズリーチなど、会社名にもある媒体名を会社にしない）, isAgency: 会社名が代理店か}
+ *   mediaKeys: 媒体名の照合キー（ビズリーチなど、会社名にもある媒体名を会社にしない）, isAgency: 会社名が代理店か,
+ *   refuseWords: 見送りの言葉}
  * @return {Array<Object>} スレッドごと {threadId, company, key, agency, domain, quoteDate（最初の提出）, lastQuoteDate（最後の提出）,
- *   requestDate（最後の依頼）,
+ *   requestDate（最後の依頼）, refuseDate・refuseText（最後のお断り）,
  *   lastDate, subject, owner, rfc, requestRfc}。依頼も提出もないスレッドは出さない
  */
 function quoteThreadsFromMails(msgs, ctx) {
@@ -80,6 +85,10 @@ function quoteThreadsFromMails(msgs, ctx) {
     var requests = list.filter(function (m) {
       if (m.fromKind !== SENDER_KIND.EXTERNAL || attached(m)) return false;
       return !!firstHit_(m.snippet || '', ctx.requestWords || []) || (!isReply(m.subject) && !!firstHit_(m.subject, ctx.requestWords || []));
+    });
+    // お断り：お客様・代理店からのメールの本文（自分の書いた部分）に見送りの言葉
+    var refusals = list.filter(function (m) {
+      return m.fromKind === SENDER_KIND.EXTERNAL && !!firstHit_(m.snippet || '', ctx.refuseWords || []);
     });
     if (!sent.length && !requests.length) return;
     // 社内だけのやり取りは、こちらが見積書を添付したもの（見積もりツールの「【新規見積もり】○○様」の通知など）だけ拾う
@@ -129,7 +138,9 @@ function quoteThreadsFromMails(msgs, ctx) {
       subject: (firstSent || lastReq).subject,
       // 担当は設定_メンバーの氏名（見積もりツールの通知は送信元の名前が空なので、アドレスから引く）
       owner: mine ? ((ctx.memberNames || {})[String(mine.fromEmail || '').toLowerCase()] || mine.fromName || '') : '',
-      rfc: (firstSent || lastReq).rfc || '', requestRfc: lastReq ? (lastReq.rfc || '') : ''
+      rfc: (firstSent || lastReq).rfc || '', requestRfc: lastReq ? (lastReq.rfc || '') : '',
+      refuseDate: refusals.length ? String(refusals[refusals.length - 1].date).slice(0, 10) : '',
+      refuseText: refusals.length ? firstHit_(refusals[refusals.length - 1].snippet, ctx.refuseWords || []) : ''
     });
   });
   // ドメインと会社の対応を覚え、会社が読めなかったスレッドを補う（お客様のドメインが1つだけのスレッドから）
@@ -149,7 +160,8 @@ function quoteThreadsFromMails(msgs, ctx) {
  * @param {Array<Array>} deals データ_Zoho商談の行
  * @param {Object} ctx {today, expireDays: 見積で失注とみなす日数, quoteStages: Zohoで見積とみなすステージ,
  *   lostStages: Zohoで失注とみなすステージ, currentKeys: いま契約中の会社, yomiKeys: ヨミ（トライアル）にいる会社,
- *   orderDates: 会社 → 受注シートの受注日の一覧, submitDays: 見積の提出の目安（営業日）, holidays, toYmd}
+ *   orderDates: 会社 → 受注シートの受注日の一覧, submitDays: 見積の提出の目安（営業日）, holidays, toYmd,
+ *   refusals: 会社 → {date, text}（ふだんのメールで届いたお断り）, keepLostDays: 失注を残す日数}
  * @return {{rows:Array<Array>, counts:Object}} rows は QUOTE_HEADER の並び
  */
 function buildQuotes(threads, deals, ctx) {
@@ -159,7 +171,7 @@ function buildQuotes(threads, deals, ctx) {
   var entry = function (key, company) {
     if (!by[key]) by[key] = { key: key, company: company, agency: '', sources: [], quoteDate: '', requestDate: '', lastDate: '',
                              lastQuote: '', owner: '', subject: '', threadId: '', rfc: '', zohoStage: '', zohoClose: '', zohoUpdated: '', domain: '',
-                             reqSubject: '', reqThread: '', reqRfc: '' };
+                             reqSubject: '', reqThread: '', reqRfc: '', refuseDate: '', refuseText: '' };
     return by[key];
   };
   threads.forEach(function (t) {
@@ -177,16 +189,17 @@ function buildQuotes(threads, deals, ctx) {
     if (t.lastDate > c.lastDate) c.lastDate = t.lastDate;
     if (t.agency) c.agency = t.agency;
     if (t.domain && !c.domain) c.domain = t.domain;
+    if (t.refuseDate > c.refuseDate) { c.refuseDate = t.refuseDate; c.refuseText = t.refuseText; }
   });
 
   // Zoho：会社ごとにいちばん新しい商談。失注は会社ごとの最後の日
-  var latest = {}, lostAt = {};
+  var latest = {}, lostAt = {}, lostStage = {};
   deals.forEach(function (r) {
     var key = String(r[D('company_key')] || '');
     if (!key) return;
     var up = toYmd(r[D('updated')]);
     if (!latest[key] || up > latest[key].up) latest[key] = { up: up, r: r };
-    if ((ctx.lostStages || []).indexOf(r[D('stage')]) >= 0 && up > (lostAt[key] || '')) lostAt[key] = up;
+    if ((ctx.lostStages || []).indexOf(r[D('stage')]) >= 0 && up > (lostAt[key] || '')) { lostAt[key] = up; lostStage[key] = r[D('stage')]; }
   });
   Object.keys(latest).forEach(function (key) {
     var r = latest[key].r;
@@ -197,7 +210,8 @@ function buildQuotes(threads, deals, ctx) {
     if (!c.owner) c.owner = cleanText(r[D('owner')]).replace(/\s+/g, '');
   });
 
-  var counts = { requested: 0, sent: 0, current: 0, ordered: 0, lost: 0, expired: 0, yomi: 0 };
+  var counts = { requested: 0, sent: 0, current: 0, ordered: 0, lost: 0, refused: 0, expired: 0, yomi: 0, lostOld: 0 };
+  var expireDays = ctx.expireDays || 90, keepLost = ctx.keepLostDays || 90;
   var rows = [];
   Object.keys(by).forEach(function (k) {
     var c = by[k];
@@ -210,8 +224,28 @@ function buildQuotes(threads, deals, ctx) {
     if (key && (ctx.currentKeys || {})[key]) { counts.current++; return; }
     if (key && (ctx.yomiKeys || {})[key]) { counts.yomi++; return; }
     if (key && ((ctx.orderDates || {})[key] || []).some(function (d) { return d && d >= since; })) { counts.ordered++; return; }
-    if (key && lostAt[key] && lostAt[key] >= (c.lastDate || since)) { counts.lost++; return; }
-    if (last && daysBetween(last, ctx.today) > (ctx.expireDays || 90)) { counts.expired++; return; }
+
+    // 失注：Zoho の失注・お断りのメール・動きがないまま日数が過ぎた（いちばん早く当てはまったもの）
+    var mailRefuse = (ctx.refusals || {})[key];
+    var refuseDate = c.refuseDate, refuseText = c.refuseText;
+    if (key && mailRefuse && mailRefuse.date > refuseDate) { refuseDate = mailRefuse.date; refuseText = mailRefuse.text; }
+    var lostDate = '', lostReason = '', lostKind = '';
+    var latestAsk = [c.lastQuote, c.requestDate, c.quoteDate, c.zohoUpdated].sort().pop();
+    if (key && lostAt[key] && lostAt[key] >= (c.lastDate || since)) {
+      lostDate = lostAt[key]; lostReason = 'Zoho で「' + lostStage[key] + '」'; lostKind = 'lost';
+    } else if (refuseDate && refuseDate >= latestAsk) {
+      lostDate = refuseDate; lostReason = 'お断りのメール（「' + refuseText + '」）'; lostKind = 'refused';
+    } else if (last && daysBetween(last, ctx.today) > expireDays) {
+      lostDate = addDays_(last, expireDays); lostReason = expireDays + '日動きがない（最後の動き ' + last + '）'; lostKind = 'expired';
+    }
+    if (lostDate) {
+      if (daysBetween(lostDate, ctx.today) > keepLost) { counts.lostOld++; return; }
+      counts[lostKind]++;
+      rows.push([key, c.company, c.agency, c.sources.join('・'), sentDate, last, c.owner, c.subject || c.reqSubject,
+        c.threadId || c.reqThread, c.rfc || c.reqRfc, c.zohoStage, c.zohoClose, '失注：' + lostReason, c.domain,
+        QUOTE_STATUS.LOST, c.requestDate, '', '', lostDate, lostReason]);
+      return;
+    }
 
     var status = requested ? QUOTE_STATUS.REQUESTED : QUOTE_STATUS.SENT;
     var due = '', late = '';
@@ -229,10 +263,30 @@ function buildQuotes(threads, deals, ctx) {
         (c.zohoStage ? (c.quoteDate ? '。' : '') + 'Zoho の商談が「' + c.zohoStage + '」（更新 ' + c.zohoUpdated + '）' : '');
     rows.push([key, c.company, c.agency, c.sources.join('・'), requested ? '' : sentDate, last, c.owner,
       requested ? c.reqSubject : c.subject, requested ? c.reqThread : c.threadId, requested ? c.reqRfc : c.rfc,
-      c.zohoStage, c.zohoClose, reason, c.domain, status, c.requestDate, due, late]);
+      c.zohoStage, c.zohoClose, reason, c.domain, status, c.requestDate, due, late, '', '']);
   });
   rows.sort(function (a, b) { return String(b[15] || b[4]).localeCompare(String(a[15] || a[4])); });
   return { rows: rows, counts: counts };
+}
+
+/**
+ * ふだんのメール（データ_メール）から、お客様・代理店のお断りを会社ごとに集める（いちばん新しいもの）。
+ * 会社はデータ_振り分けで決まった会社。
+ * @return {Object<string,{date:string, text:string}>} 照合キー → お断り
+ */
+function refusalsFromMails(words, routeCompany) {
+  var out = {};
+  if (!words.length || !hasTab_(SHEETS.MAILS)) return out;
+  var M = function (k) { return headerIndex(MAIL_HEADER, k); };
+  displayRows_(SHEETS.MAILS, MAIL_HEADER.length).forEach(function (r) {
+    if (r[M('excluded')] || r[M('from_kind')] !== SENDER_KIND.EXTERNAL) return;
+    var hit = firstHit_(r[M('excerpt')], words);
+    var company = routeCompany[r[M('thread_id')]];
+    if (!hit || !company) return;
+    var key = nameKey(company), date = String(normalizeDateTime(r[M('date')])).slice(0, 10);
+    if (!out[key] || date > out[key].date) out[key] = { date: date, text: hit };
+  });
+  return out;
 }
 
 /** Gmail のメッセージの添付の名前（「、」区切り）。 */
@@ -364,8 +418,10 @@ function buildQuoteTab() {
       words: rules['見積もりの言葉'] || [], requestWords: rules['見積もり依頼の言葉'] || [], sentWords: rules['見積もり提出の言葉'] || [],
       companies: companyDictionary_(), knownDomains: knownDomains_(), agencyByDomain: agencyByDomain_(),
       ignoreDomains: ignore, routeCompany: routeCompany, notCompanyWords: rules['会社名にしない言葉'] || [],
-      memberNames: memberNames, mediaKeys: mediaKeys, isAgency: isAgency
+      memberNames: memberNames, mediaKeys: mediaKeys, isAgency: isAgency, refuseWords: rules['見送りの言葉'] || []
     });
+    // ふだんのメール（データ_メール）で届いたお断り。見積もりの言葉がない返信でも拾うため
+    var refusals = refusalsFromMails(rules['見送りの言葉'] || [], routeCompany);
 
     var currentKeys = {};
     if (hasTab_(SHEETS.CONTRACTS)) {
@@ -390,12 +446,15 @@ function buildQuoteTab() {
       today: today, expireDays: Number(settings['見積で失注とみなす日数'] || 90),
       quoteStages: list('Zohoで見積とみなすステージ'), lostStages: list('Zohoで失注とみなすステージ'),
       currentKeys: currentKeys, yomiKeys: yomiKeys, orderDates: orderDates, toYmd: toYmd,
-      submitDays: Number(settings['見積の提出の目安（営業日）'] || 2), holidays: holidays
+      submitDays: Number(settings['見積の提出の目安（営業日）'] || 2), holidays: holidays,
+      refusals: refusals, keepLostDays: Number(settings['失注を残す日数'] || 90)
     });
     replaceDataTab_(SHEETS.QUOTES, QUOTE_HEADER, res.rows);
     var c = res.counts;
-    var msg = '見積依頼・未提出 ' + c.requested + '社、見積・検討中 ' + c.sent + '社（外したもの：契約中 ' + c.current + '、トライアル中 ' + c.yomi +
-      '、受注済み ' + c.ordered + '、Zoho で失注 ' + c.lost + '、動きがなく失注扱い ' + c.expired + '）';
+    var msg = '見積依頼・未提出 ' + c.requested + '社、見積・検討中 ' + c.sent + '社、失注・見送り ' + (c.lost + c.refused + c.expired) +
+      '社（Zoho で失注 ' + c.lost + '、お断りのメール ' + c.refused + '、動きがなく失注扱い ' + c.expired + '）。' +
+      'ほかの列に移ったもの：契約中 ' + c.current + '、トライアル中 ' + c.yomi + '、受注済み ' + c.ordered +
+      (c.lostOld ? '。失注から日がたって消したもの ' + c.lostOld : '');
     log_('見積・検討中', 'OK', c.requested + c.sent, msg);
     return msg;
   });

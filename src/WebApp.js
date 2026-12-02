@@ -678,7 +678,7 @@ function pipelinePayload_(settings, tz) {
   var contractRows = withMedia(rowsAsObjects_(SHEETS.CONTRACTS, CONTRACT_HEADER, tz));
   return {
     yomi: buildYomiColumns(withMedia(rowsAsObjects_(SHEETS.YOMI, YOMI_HEADER, tz)), rowsAsObjects_(SHEETS.QUOTES, QUOTE_HEADER, tz),
-      Number(settings['見積で失注とみなす日数'] || 90)),
+      Number(settings['見積で失注とみなす日数'] || 90), Number(settings['失注を残す日数'] || 90)),
     contracts: buildContractColumns(contractRows, busy, soonDays),
     past: buildPastColumns(contractRows),
     ordersUrl: ordersSheetLink_(settings, '')

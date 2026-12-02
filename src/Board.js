@@ -241,20 +241,32 @@ function sortCards_(cards) {
 }
 
 /**
- * ヨミの列とカード。左の2列は見積依頼・未提出と見積・検討中（データ_見積）。
+ * ヨミの列とカード。左の2列は見積依頼・未提出と見積・検討中、右端は失注・見送り（データ_見積）。
  * @param {Array<Object>} rows データ_ヨミの行（見出しの key の名前つき）
  * @param {Array<Object>=} quotes データ_見積の行（見出しの key の名前つき）
  * @param {number=} expireDays 見積で失注とみなす日数（列の説明に出す）
+ * @param {number=} keepLostDays 失注を残す日数（列の説明に出す）
  * @return {Array<{name:string, cards:Array}>}
  */
-function buildYomiColumns(rows, quotes, expireDays) {
+function buildYomiColumns(rows, quotes, expireDays, keepLostDays) {
   var names = [YOMI_STAGE.APPLIED, YOMI_STAGE.ONBO_PLAN, YOMI_STAGE.ONBO_DONE, YOMI_STAGE.TRIAL, YOMI_STAGE.DECIDING];
   var cols = names.map(function (n) { return { name: n, cards: [] }; });
   var qreq = { name: QUOTE_STATUS.REQUESTED, cards: [], hidden: 0,
                note: 'お客様・代理店から見積もりを頼まれ、まだ出していない（契約中の会社は除く）' };
   var qcol = { name: QUOTE_STATUS.SENT, cards: [], hidden: 0,
                note: '見積もりを出し、導入を検討中（契約中の会社は除く）。' + (expireDays || 90) + '日動きがなければ失注として外す' };
+  var qlost = { name: QUOTE_STATUS.LOST, cards: [], hidden: 0,
+                note: '見積もりのあと、Zoho で失注・お断りのメール・' + (expireDays || 90) + '日動きなし。' + (keepLostDays || 90) + '日たつと消える' };
   (quotes || []).forEach(function (q) {
+    if (q.status === QUOTE_STATUS.LOST) {
+      qlost.cards.push({
+        key: q.company_key, company: q.company || '（会社未特定）' + (q.domain ? q.domain : ''), agency: q.agency || '直販',
+        media: '', type: '失注', line: '失注 ' + md_(q.lost_date) + (q.quote_date ? '・見積 ' + md_(q.quote_date) : ''), flag: '',
+        reason: q.reason, date: q.lost_date, owner: q.owner, source: q.source, subject: q.subject, threadId: q.thread_id,
+        rfc: q.rfc_message_id, zohoStage: q.zoho_stage, lostReason: q.lost_reason, lastDate: q.last_date
+      });
+      return;
+    }
     var requested = q.status === QUOTE_STATUS.REQUESTED;
     var parts = requested ? ['依頼 ' + md_(q.request_date), '提出の目安 ' + md_(q.due)] : ['見積 ' + md_(q.quote_date)];
     if (!requested && q.last_date && q.last_date !== q.quote_date) parts.push('最後の動き ' + md_(q.last_date));
@@ -285,7 +297,8 @@ function buildYomiColumns(rows, quotes, expireDays) {
     });
   });
   cols.forEach(function (c) { sortCards_(c.cards); });
-  return [qreq, qcol].concat(cols);
+  qlost.cards.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
+  return [qreq, qcol].concat(cols, [qlost]);
 }
 
 /**

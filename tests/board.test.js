@@ -104,7 +104,7 @@ test('ヨミと契約中の列：段階ごと、注意ありが先、開始準�
     { company_key: 'b', company: 'B社', stage: 'オンボ調整中', order_date: '2026-11-25', stuck: '止まっている', last_event: '2026-11-10' },
     { company_key: 'c', company: 'C社', stage: '稼働中（トライアル）', trial_start: '2026-11-25', trial_end: '2026-12-01' },
   ]));
-  assert.deepStrictEqual(yomi.map((c) => c.name), ['見積依頼・未提出', '見積・検討中', '申込受付', 'オンボ調整中', 'オンボ実施中', '稼働中（トライアル）', '本契約判断中']);
+  assert.deepStrictEqual(yomi.map((c) => c.name), ['見積依頼・未提出', '見積・検討中', '申込受付', 'オンボ調整中', 'オンボ実施中', '稼働中（トライアル）', '本契約判断中', '失注・見送り']);
   assert.deepStrictEqual(yomi[3].cards.map((k) => k.company), ['B社', 'A社']);
   assert.match(yomi[3].cards[0].flag, /止まっている（最後の動き 11\/10）/);
   assert.match(yomi[5].cards[0].line, /トライアル 11\/25〜12\/1/);
