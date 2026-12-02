@@ -1,51 +1,86 @@
-// ヨミの「見積・検討中」。架空の会社で、メールと Zoho からの拾い方と、外す条件を確かめる。
+// ヨミの「見積依頼・未提出」と「見積・検討中」。架空の会社で、メールと Zoho からの拾い方と、外す条件を確かめる。
 const test = require('node:test');
 const assert = require('node:assert');
 const g = require('./load')();
 const J = (x) => JSON.parse(JSON.stringify(x));
 
-const dict = g.buildCompanyDictionary(['株式会社ミナト', '株式会社カワベ', '株式会社ヒカリ', '株式会社ソラ'], {});
+const dict = g.buildCompanyDictionary(['株式会社ミナト', '株式会社カワベ', '株式会社ヒカリ', '株式会社ソラ', '株式会社ウミ'], {});
 const ctx = {
-  words: ['見積'], companies: dict, knownDomains: { 'kawabe.example': '株式会社カワベ' },
+  words: ['見積'], requestWords: ['見積もりをお願い', 'お見積りいただけます', '見積依頼'], sentWords: ['見積書を送付', 'お見積りをお送り'],
+  companies: dict, knownDomains: { 'kawabe.example': '株式会社カワベ' },
   agencyByDomain: { 'agent.example': { id: 'PS-1', name: '架空代理店' } }, ignoreDomains: ['gmail.com'], routeCompany: {}
 };
 const M = (o) => Object.assign({ fromName: '', fromKind: 'セールス', externalDomains: '', subject: '', attachmentNames: '', snippet: '', excluded: '', rfc: '' }, o);
 
-test('見積もりのメール：件名か添付の名前で拾い、会社は本文の社名・覚えたドメインで決める。社内だけ・会社も読めず送ってもいないものは拾わない', () => {
+test('見積もりのメール：提出（添付・提出の言葉・新しい件名）と依頼（お客様の本文・件名の依頼の言葉）を分ける', () => {
   const msgs = [
-    M({ threadId: 't1', date: '2026-10-05 10:00', fromName: '海野太郎', externalDomains: 'minato.example', subject: '【スカウタブル】お見積書を送付いたします/株式会社ミナト様' }),
-    M({ threadId: 't1', date: '2026-10-07 10:00', fromKind: '外部', externalDomains: 'minato.example', subject: 'Re: 【スカウタブル】お見積書を送付いたします/株式会社ミナト様' }),
-    M({ threadId: 't2', date: '2026-10-10 10:00', externalDomains: 'kawabe.example', subject: '資料の件', attachmentNames: '御見積書_2026.pdf' }),
-    M({ threadId: 't3', date: '2026-10-11 10:00', subject: '見積の社内確認' }),
-    M({ threadId: 't4', date: '2026-10-12 10:00', fromKind: '外部', externalDomains: 'vendor.example', subject: 'お見積りのご依頼' }),
-    M({ threadId: 't5', date: '2026-10-13 10:00', fromKind: '外部', externalDomains: 'agent.example', subject: '株式会社ヒカリ様 見積書' }),
+    // ミナト：こちらから見積もりを出した
+    M({ threadId: 't1', date: '2026-10-05 10:00', fromName: '海野太郎', externalDomains: 'minato.example', subject: '【スカウタブル】お見積書/株式会社ミナト様', attachmentNames: '御見積書.pdf' }),
+    M({ threadId: 't1', date: '2026-10-07 10:00', fromKind: '外部', externalDomains: 'minato.example', subject: 'Re: 【スカウタブル】お見積書/株式会社ミナト様', snippet: 'お見積りいただけてありがとうございます' }),
+    // カワベ：依頼され、こちらは「確認します」と返しただけ（未提出）
+    M({ threadId: 't2', date: '2026-11-27 10:00', fromKind: '外部', externalDomains: 'kawabe.example', subject: 'ご相談', snippet: 'OfferBox の見積もりをお願いできますでしょうか' }),
+    M({ threadId: 't2', date: '2026-11-27 11:00', externalDomains: 'kawabe.example', subject: 'Re: ご相談', snippet: '確認してご連絡します' }),
+    // ヒカリ：依頼のあと、見積書を送付
+    M({ threadId: 't3', date: '2026-11-20 10:00', fromKind: '外部', externalDomains: 'hikari.example', subject: '見積依頼/株式会社ヒカリ' }),
+    M({ threadId: 't3', date: '2026-11-21 10:00', externalDomains: 'hikari.example', subject: 'Re: 見積依頼/株式会社ヒカリ', snippet: '見積書を送付いたします' }),
+    // ソラ：代理店が見積書を作って送ってきた
+    M({ threadId: 't4', date: '2026-11-10 10:00', fromKind: '外部', externalDomains: 'agent.example', subject: '株式会社ソラ様の件', attachmentNames: '見積書_ソラ.pdf' }),
+    // 社内だけ
+    M({ threadId: 't5', date: '2026-11-11 10:00', subject: '見積の社内確認' }),
   ];
   const r = Object.fromEntries(J(g.quoteThreadsFromMails(msgs, ctx)).map((x) => [x.threadId, x]));
   assert.strictEqual(r.t1.company, '株式会社ミナト');
   assert.strictEqual(r.t1.quoteDate, '2026-10-05');
-  assert.strictEqual(r.t1.lastDate, '2026-10-07');
-  assert.strictEqual(r.t1.owner, '海野太郎');
-  assert.strictEqual(r.t2.company, '株式会社カワベ', '添付の名前で拾い、覚えたドメインで会社を決める');
-  assert.ok(!r.t3, '社内だけのやり取りは拾わない');
-  assert.ok(!r.t4, '会社が読めず、こちらから送っていないものは拾わない');
-  assert.strictEqual(r.t5.company, '株式会社ヒカリ');
-  assert.strictEqual(r.t5.agency, '架空代理店', '代理店からの見積もりも拾う');
+  assert.strictEqual(r.t1.requestDate, '', 'お礼の「お見積りいただけて」は依頼にしない（依頼の言葉は「いただけます」など頼む形にする）');
+  assert.strictEqual(r.t2.company, '株式会社カワベ');
+  assert.strictEqual(r.t2.requestDate, '2026-11-27');
+  assert.strictEqual(r.t2.quoteDate, '', '「Re:」の返信で見積書がないものは提出にしない');
+  assert.strictEqual(r.t3.requestDate, '2026-11-20');
+  assert.strictEqual(r.t3.lastQuoteDate, '2026-11-21');
+  assert.strictEqual(r.t4.agency, '架空代理店');
+  assert.strictEqual(r.t4.quoteDate, '2026-11-10');
+  assert.ok(!r.t5, '社内だけのやり取りは拾わない');
+});
+
+test('見積依頼・未提出：依頼のあとに提出がなければ未提出。目安の営業日を過ぎたら遅れ', () => {
+  const T = (o) => Object.assign({ agency: '', subject: '件名', owner: '', rfc: '', requestRfc: '', domain: '', quoteDate: '', lastQuoteDate: '', requestDate: '' }, o);
+  const threads = [
+    T({ threadId: 'k', company: '株式会社カワベ', key: g.nameKey('株式会社カワベ'), requestDate: '2026-11-26', lastDate: '2026-11-26' }),
+    T({ threadId: 'h', company: '株式会社ヒカリ', key: g.nameKey('株式会社ヒカリ'), requestDate: '2026-11-20', quoteDate: '2026-11-21', lastQuoteDate: '2026-11-21', lastDate: '2026-11-21' }),
+    // 前に見積もりを出したが、新しい依頼にはまだ
+    T({ threadId: 'm1', company: '株式会社ミナト', key: g.nameKey('株式会社ミナト'), quoteDate: '2026-10-05', lastQuoteDate: '2026-10-05', lastDate: '2026-10-05' }),
+    T({ threadId: 'm2', company: '株式会社ミナト', key: g.nameKey('株式会社ミナト'), requestDate: '2026-12-01', lastDate: '2026-12-01' }),
+  ];
+  const res = J(g.buildQuotes(threads, [], {
+    today: '2026-12-02', expireDays: 90, quoteStages: [], lostStages: [], currentKeys: {}, yomiKeys: {}, orderDates: {},
+    submitDays: 2, holidays: []
+  }));
+  const H = g.QUOTE_HEADER.map((h) => h.match(/\(([^)]+)\)/)[1]);
+  const by = Object.fromEntries(res.rows.map((r) => [r[1], Object.fromEntries(H.map((k, i) => [k, r[i]]))]));
+  assert.strictEqual(by['株式会社カワベ'].status, '見積依頼・未提出');
+  assert.strictEqual(by['株式会社カワベ'].due, '2026-11-30');
+  assert.match(by['株式会社カワベ'].late, /提出の目安 2026-11-30 を過ぎている/);
+  assert.strictEqual(by['株式会社ヒカリ'].status, '見積・検討中');
+  assert.strictEqual(by['株式会社ミナト'].status, '見積依頼・未提出');
+  assert.strictEqual(by['株式会社ミナト'].late, '');
+  assert.deepStrictEqual([res.counts.requested, res.counts.sent], [2, 1]);
 });
 
 test('見積・検討中：契約中・トライアル中・見積もりのあとの受注・Zoho の失注・90日動きなしを外す。Zoho は見積のステージだけ足す', () => {
-  const T = (o) => Object.assign({ agency: '', subject: '見積', owner: '', rfc: '', domain: '' }, o);
+  const T = (o) => Object.assign({ agency: '', subject: '見積', owner: '', rfc: '', requestRfc: '', domain: '', requestDate: '' }, o);
+  const q = (d) => ({ quoteDate: d, lastQuoteDate: d });
   const threads = [
-    T({ threadId: 'a', company: '株式会社ミナト', key: g.nameKey('株式会社ミナト'), quoteDate: '2026-11-20', lastDate: '2026-11-25' }),
-    T({ threadId: 'b', company: '株式会社カワベ', key: g.nameKey('株式会社カワベ'), quoteDate: '2026-11-01', lastDate: '2026-11-01' }),
-    T({ threadId: 'c', company: '株式会社ヒカリ', key: g.nameKey('株式会社ヒカリ'), quoteDate: '2026-10-01', lastDate: '2026-10-05' }),
-    T({ threadId: 'd', company: '株式会社ソラ', key: g.nameKey('株式会社ソラ'), quoteDate: '2026-11-10', lastDate: '2026-11-10' }),
-    T({ threadId: 'e', company: '株式会社モリ', key: 'もり', quoteDate: '2026-08-01', lastDate: '2026-08-20' }),
-    T({ threadId: 'f', company: '株式会社タニ', key: 'たに', quoteDate: '2026-11-15', lastDate: '2026-11-15' }),
+    T(Object.assign({ threadId: 'a', company: '株式会社ミナト', key: g.nameKey('株式会社ミナト'), lastDate: '2026-11-25' }, q('2026-11-20'))),
+    T(Object.assign({ threadId: 'b', company: '株式会社カワベ', key: g.nameKey('株式会社カワベ'), lastDate: '2026-11-01' }, q('2026-11-01'))),
+    T(Object.assign({ threadId: 'c', company: '株式会社ヒカリ', key: g.nameKey('株式会社ヒカリ'), lastDate: '2026-10-05' }, q('2026-10-01'))),
+    T(Object.assign({ threadId: 'd', company: '株式会社ソラ', key: g.nameKey('株式会社ソラ'), lastDate: '2026-11-10' }, q('2026-11-10'))),
+    T(Object.assign({ threadId: 'e', company: '株式会社モリ', key: 'もり', lastDate: '2026-08-20' }, q('2026-08-01'))),
+    T(Object.assign({ threadId: 'f', company: '株式会社タニ', key: 'たに', lastDate: '2026-11-15' }, q('2026-11-15'))),
   ];
   const D = (o) => g.ZOHO_DEAL_HEADER.map((h) => { const k = h.match(/\(([^)]+)\)/)[1]; return k in o ? o[k] : ''; });
   const deals = [
     D({ company: '株式会社ヒカリ', company_key: g.nameKey('株式会社ヒカリ'), stage: '失注', updated: '2026-10-20' }),
-    D({ company: '株式会社ウミ', company_key: 'うみ', stage: '見積もり(条件提示)', updated: '2026-11-27', close_date: '2026-12-10', owner: '山川 花子' }),
+    D({ company: '株式会社ウミ', company_key: g.nameKey('株式会社ウミ'), stage: '見積もり(条件提示)', updated: '2026-11-27', close_date: '2026-12-10', owner: '山川 花子' }),
     D({ company: '株式会社ヤマ', company_key: 'やま', stage: 'ヨミC', updated: '2026-11-27' }),
   ];
   const res = J(g.buildQuotes(threads, deals, {
@@ -58,5 +93,5 @@ test('見積・検討中：契約中・トライアル中・見積もりのあ�
   assert.strictEqual(by['株式会社ミナト'][3], 'メール');
   assert.strictEqual(by['株式会社ウミ'][3], 'Zoho');
   assert.strictEqual(by['株式会社ウミ'][6], '山川花子');
-  assert.deepStrictEqual(res.counts, { shown: 2, current: 1, ordered: 1, lost: 1, expired: 1, yomi: 1 });
+  assert.deepStrictEqual(res.counts, { requested: 0, sent: 2, current: 1, ordered: 1, lost: 1, expired: 1, yomi: 1 });
 });
