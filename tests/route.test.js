@@ -415,3 +415,31 @@ test('件名で対応不要でも、こちらのお知らせに先方が返信�
   assert.strictEqual(r[a.threadId].route, '対応不要');
   assert.notStrictEqual(r[b.threadId].route, '対応不要');
 });
+
+test('会社が読めないとき：相手が代理店（ドメイン・文中の名前・終わりの1文字の書き間違い）なら代理店の名前を会社にする', () => {
+  const ag2 = g.buildAgencyIndex([['PS-0001', 'サンプル代理店', 'サンプル'], ['PS-0002', 'ハヤテクリエイティブ', '']]);
+  const c2 = Object.assign({}, ctx, { agencyIndex: ag2 });
+  const a = T({ subject: '請求書の送付先について', externalDomains: 'agency.example' });
+  const b = T({ subject: '請求書の送付先について', externalDomains: 'other-agency.example' });
+  const msgs = [
+    M({ threadId: a.threadId, date: '2026-12-01 09:00', fromEmail: 'sales1@ourco.jp', fromKind: 'セールス', externalDomains: 'agency.example', excerpt: '請求書の送付先を変更します' }),
+    M({ threadId: b.threadId, date: '2026-12-01 09:00', fromEmail: 'sales1@ourco.jp', fromKind: 'セールス', externalDomains: 'other-agency.example', excerpt: 'ハヤテクリエイティ山田様 お世話になっております' }),
+  ];
+  const r = Object.fromEntries(g.routeThreads([a, b], msgs, c2).map((x) => [x.threadId, x]));
+  assert.strictEqual(r[a.threadId].company, 'サンプル代理店');
+  assert.strictEqual(r[b.threadId].company, 'ハヤテクリエイティブ', '「ハヤテクリエイティ」の書き間違いでも当てる');
+  assert.match(r[b.threadId].companyBy, /代理店/);
+});
+
+test('フォームの通知の会社名欄は、法人格がなくても会社にする。代理店の英字の名前は単語のときだけ当てる', () => {
+  const a = T({ subject: '【スカウタブル】問い合わせがありました #9', externalDomains: '' });
+  const msgs = [
+    M({ threadId: a.threadId, date: '2026-12-01 09:00', fromEmail: 'noreply@form.example', fromKind: '自動',
+        excerpt: 'You have a new response. company ミナト電力サービス Name 山田 太郎', companyHints: 'ミナト電力サービス' }),
+  ];
+  const r = g.routeThreads([a], msgs, ctx)[0];
+  assert.strictEqual(r.company, 'ミナト電力サービス');
+  const ag3 = g.buildAgencyIndex([['PS-0003', 'Yell', '']]);
+  assert.strictEqual(g.agencyInText('Yellow の件で', ag3), null);
+  assert.strictEqual(g.agencyInText('yell 様の件で', ag3).name, 'Yell');
+});

@@ -44,7 +44,7 @@ function chatNameKey_(s) {
  *   noMentionSpaces: メンションなしの依頼も拾うルーム（スペースID → true）,
  *   followDays, holidays: 完了の候補にするまでの営業日数と休業日,
  *   rules: routeRulesFrom の結果（チャットの依頼の言葉・チャットの依頼にしない言葉・チャットの完了の言葉・チャットの完了のリアクション）,
- *   companies: buildCompanyDictionary の結果 }
+ *   companies: buildCompanyDictionary の結果, agencyIndex: buildAgencyIndex の結果（会社がなければ代理店の名前を会社にする） }
  * @return {Array<Object>} スレッドごと {threadId('chat:…'), route, state, owner, ownerBy, company, subject, since, lastDate,
  *   reason, excerpt, link}
  */
@@ -162,6 +162,8 @@ function buildChatRequests(msgs, ctx) {
 
     var allText = list.map(function (m) { return m.text; }).join(' ');
     var company = findCompanyInText(allText, ctx.companies || []);
+    // 会社が書いていなければ、代理店の名前（「（代理店名）の山田さん」）
+    if (!company) company = agencyInText(allText, ctx.agencyIndex || {});
     var firstLine = cleanText(String(req.text || '').split(/\n/).filter(function (s) { return s.trim(); })[0] || '');
     out.push({
       threadId: CHAT_TODO_PREFIX + k, route: req.route || ROUTE.CS, state: state, owner: owner, ownerBy: ownerBy,

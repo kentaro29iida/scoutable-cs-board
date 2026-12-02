@@ -921,7 +921,7 @@ function chatNameKey_(s) {
  *   noMentionSpaces: メンションなしの依頼も拾うルーム（スペースID → true）,
  *   followDays, holidays: 完了の候補にするまでの営業日数と休業日,
  *   rules: routeRulesFrom の結果（チャットの依頼の言葉・チャットの依頼にしない言葉・チャットの完了の言葉・チャットの完了のリアクション）,
- *   companies: buildCompanyDictionary の結果 }
+ *   companies: buildCompanyDictionary の結果, agencyIndex: buildAgencyIndex の結果（会社がなければ代理店の名前を会社にする） }
  * @return {Array<Object>} スレッドごと {threadId('chat:…'), route, state, owner, ownerBy, company, subject, since, lastDate,
  *   reason, excerpt, link}
  */
@@ -1039,6 +1039,8 @@ function buildChatRequests(msgs, ctx) {
 
     var allText = list.map(function (m) { return m.text; }).join(' ');
     var company = findCompanyInText(allText, ctx.companies || []);
+    // 会社が書いていなければ、代理店の名前（「（代理店名）の山田さん」）
+    if (!company) company = agencyInText(allText, ctx.agencyIndex || {});
     var firstLine = cleanText(String(req.text || '').split(/\n/).filter(function (s) { return s.trim(); })[0] || '');
     out.push({
       threadId: CHAT_TODO_PREFIX + k, route: req.route || ROUTE.CS, state: state, owner: owner, ownerBy: ownerBy,
@@ -4230,6 +4232,11 @@ function routeThreads(threads, msgs, ctx) {
         if (byName) { f.company = byName.company; f.companyBy = 'ドメインの名前（' + candDomains[di] + '・' + byName.how + '）'; }
       }
     }
+    if (!f.company) {
+      // 相手が代理店（ドメイン、または文中の代理店名。終わりの1文字の書き間違いも）なら、代理店の名前を会社にする
+      var ag = f.agency || agencyInText([t.subject].concat(list.map(function (m) { return m.excerpt; })).join(' '), ctx.agencyIndex);
+      if (ag && ag.id !== 'DIRECT') { f.company = { name: ag.name }; f.companyBy = '代理店（' + ag.name + '）'; }
+    }
     var external = list.filter(function (m) { return m.fromKind === SENDER_KIND.EXTERNAL; });
     var lastExternal = external[external.length - 1];
     var kwText = t.subject + ' ' + (lastExternal ? lastExternal.excerpt : (list[list.length - 1] || {}).excerpt || '');
@@ -4493,9 +4500,10 @@ function companyFromHints(subject, list, ctx) {
     if (m.fromKind === SENDER_KIND.AUTO) groups.push({ from: 'auto', names: String(m.companyHints || '').split('、') });
   });
   groups.push({ from: 'subject', names: companyHints(subject).map(function (h) { return h.name; }) });
+  // こちらから送ったメール（宛名・引用されたお客様の署名）。辞書の会社と同じ名前なら法人格がなくても使う
   list.slice().reverse().forEach(function (m) {
     if (m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES) {
-      groups.push({ from: 'ours', names: String(m.companyHints || '').split('、').filter(hasForm) });
+      groups.push({ from: 'ours', names: String(m.companyHints || '').split('、') });
     }
   });
   var stopKeys = Object.keys(stop);
@@ -4521,12 +4529,40 @@ function companyFromHints(subject, list, ctx) {
       if (hit) return { company: hit, by: '署名など（' + n + '）' };
     }
   }
-  // 2. 辞書にない会社
+  // 2. 辞書にない会社。こちらから送ったメールの名前は法人格つきだけ。
+  //    フォームの通知（LP・お問い合わせ）のいちばん初めの名前は「会社名」欄なので、法人格がなくても使う（「ミナト電力サービス」など）
   for (i = 0; i < groups.length; i++) {
     for (j = 0; j < groups[i].names.length; j++) {
       n = groups[i].names[j];
       n = n ? trimPerson(n) : n;
-      if (n && usable(n) && looksLikeCompany(n)) return { company: { name: n }, by: '署名など・未登録の会社（' + n + '）' };
+      if (!n || !usable(n)) continue;
+      if (groups[i].from === 'ours' && !hasForm(n)) continue;
+      var formField = groups[i].from === 'auto' && j === 0 && !/[ぁ-ん]/.test(stripLegalForms(n)) && nameKey(n).length >= 3;
+      if (formField || looksLikeCompany(n)) return { company: { name: n }, by: '署名など・未登録の会社（' + n + '）' };
+    }
+  }
+  return null;
+}
+
+/**
+ * 文中の代理店の名前（設定_代理店の名前と別名）。終わりの1文字が違う書き間違いも、7文字以上なら当てる。
+ * 英字だけの名前は、ほかの英単語の一部に当たらないよう、単語として出てきたときだけ。
+ * @param {string} text
+ * @param {Object<string,{id,name}>} agencyIndex buildAgencyIndex の結果
+ * @return {?{id:string, name:string}}
+ */
+function agencyInText(text, agencyIndex) {
+  var raw = cleanText(text).toLowerCase();
+  var keyText = nameKey(text);
+  if (!keyText) return null;
+  var keys = Object.keys(agencyIndex || {}).filter(function (k) { return k.length >= 4; })
+    .sort(function (a, b) { return b.length - a.length; });
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (/^[a-z0-9&]+$/.test(k)) {
+      if (new RegExp('(^|[^a-z0-9])' + k.replace(/&/g, '\\&') + '([^a-z0-9]|$)').test(raw)) return agencyIndex[k];
+    } else if (keyText.indexOf(k) >= 0 || (k.length >= 7 && keyText.indexOf(k.slice(0, -1)) >= 0)) {
+      return agencyIndex[k];
     }
   }
   return null;
@@ -5412,7 +5448,7 @@ function buildTodoTab() {
     var chatMsgs = chatMsgsFromTab_();
     if (chatMsgs.length) {
       var requests = buildChatRequests(chatMsgs, {
-        members: ctx.members, today: ctx.today, rules: ctx.rules, companies: companyDictionary_(),
+        members: ctx.members, today: ctx.today, rules: ctx.rules, companies: companyDictionary_(), agencyIndex: getAgencyIndex(),
         since: normalizeDateCell(settings['チャットの依頼を拾い始める日'], tz), followDays: ctx.followDays, holidays: ctx.holidays,
         noMentionSpaces: chatSpaces_().reduce(function (o, sp) { if (sp.noMention) o[sp.space] = true; return o; }, {}) });
       var chat = buildChatTodos(requests, prev, manual);

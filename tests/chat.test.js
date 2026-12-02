@@ -108,3 +108,16 @@ test('メンションのない依頼：拾うルームの、セールス・管�
   assert.strictEqual(one({ space: 's1', sender: '架空 次郎', text: 'ご確認お願いいたします' }), 0, 'メンバーでない人のメンションなし');
   assert.strictEqual(one({ space: 's2', sender: '架空 次郎', text: '@山川 花子 折り返しをお願いします' }), 1, 'メンションがあれば、だれからでも依頼');
 });
+
+test('チャットの依頼：会社が書いていなければ、代理店の名前を会社にする', () => {
+  const g2 = require('./load')();
+  const reqs = g2.buildChatRequests([
+    { space: 'spaces/X', room: 'チーム', messageId: 'm1', threadId: 'th1', created: '2026-12-01 10:00', senderId: 'users/1', sender: '森田一郎',
+      text: '@海野太郎 ハヤテクリエイティブの山田さんの件、対応お願いします', mentions: '海野太郎', reactions: '' },
+  ], {
+    members: [{ name: '海野太郎', role: 'CS' }, { name: '森田一郎', role: 'セールス' }], today: '2026-12-01',
+    rules: { 'チャットの依頼の言葉': ['お願いします'] }, companies: [],
+    agencyIndex: g2.buildAgencyIndex([['PS-0002', 'ハヤテクリエイティブ', '']])
+  });
+  assert.strictEqual(reqs[0].company, 'ハヤテクリエイティブ');
+});
