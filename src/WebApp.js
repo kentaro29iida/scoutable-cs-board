@@ -331,23 +331,64 @@ function getTodoDetail(threadId) {
   var me = currentViewer_();
   if (!me.allowed) throw new Error('見る権限がありません');
   if (String(threadId).indexOf(CHAT_TODO_PREFIX) === 0) return chatTodoDetail_(threadId, me);
+  var props = PropertiesService.getScriptProperties().getProperties();
+  // 見る人によらない中身（振り分け・メール・直しの記録）は、もとのタブが変わるまで覚えておく。
+  // 定期実行のあとに、画面に出ているスレッドの分は先に作っておく（warmDetails_）ので、ふだんはシートを読まずに返せる
+  var key = 'dt|' + detailGeneration_(props) + '|' + threadId;
+  var core = cacheGetJson_(key);
+  if (!core) {
+    core = detailCore_(threadId, singleDetailSource_());
+    if (!core) return { ok: false, message: 'このスレッドは見つかりませんでした。画面を読み直してください' };
+    cachePutJson_(key, core, 21600);
+  }
+  return finishDetail_(core, me, props);
+}
+
+/** 詳細の中身の更新の印（振り分け・やること・メール・スレッド・直しの記録・覚えたドメインのどれかが変われば変わる）。 */
+function detailGeneration_(props) {
+  return tabsVersion(props, [SHEETS.ROUTES, SHEETS.TODOS, SHEETS.MAILS, SHEETS.THREADS, SHEETS.ROUTE_FIXES, SHEETS.DOMAIN_COMPANIES]);
+}
+
+/** 1件ずつ読むときの読み先（そのスレッドの行だけを探して読む）。 */
+function singleDetailSource_() {
   var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
-  var r = (rowsWhere_(SHEETS.ROUTES, ROUTE_HEADER.length, R('thread_id'), threadId)[0] || {}).values;
+  var T = function (k) { return headerIndex(TODO_HEADER, k); };
+  var M = function (k) { return headerIndex(MAIL_HEADER, k); };
+  var TH = function (k) { return headerIndex(THREAD_HEADER, k); };
+  var one = function (sheet, width, col, id) { return hasTab_(sheet) ? (rowsWhere_(sheet, width, col, id)[0] || {}).values || null : null; };
+  return {
+    route: function (id) { return one(SHEETS.ROUTES, ROUTE_HEADER.length, R('thread_id'), id); },
+    archivedRoute: function (id) { return one(ARCHIVE_SHEETS.ROUTES, ROUTE_HEADER.length, R('thread_id'), id); },
+    todo: function (id) { return one(SHEETS.TODOS, TODO_HEADER.length, T('thread_id'), id); },
+    mails: function (id, archived) {
+      var sheet = archived ? ARCHIVE_SHEETS.MAILS : SHEETS.MAILS;
+      return hasTab_(sheet) ? rowsWhere_(sheet, MAIL_HEADER.length, M('thread_id'), id).map(function (x) { return x.values; }) : [];
+    },
+    thread: function (id, archived) { return one(archived ? ARCHIVE_SHEETS.THREADS : SHEETS.THREADS, THREAD_HEADER.length, TH('thread_id'), id); },
+    fixes: function (id) { return hasTab_(SHEETS.ROUTE_FIXES) ? rowsWhere_(SHEETS.ROUTE_FIXES, ROUTE_FIX_HEADER.length, 1, id).map(function (x) { return x.values; }) : []; },
+    rules: webRouteRules_(),
+    agencyDomains: webCache_('agencyByDomain', 300, agencyByDomain_),
+    known: webCache_('knownDomains|' + tabsVersion(PropertiesService.getScriptProperties().getProperties(), [SHEETS.DOMAIN_COMPANIES]),
+      21600, knownDomains_)
+  };
+}
+
+/**
+ * 見る人によらない詳細の中身（覚えておく分）。スレッドが見つからなければ null。
+ * @param {string} threadId
+ * @param {Object} src 読み先（singleDetailSource_ か、まとめて読んだもの）
+ */
+function detailCore_(threadId, src) {
+  var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
+  var r = src.route(threadId);
   // 古くなって保管のタブへ移したスレッドは、保管のタブから読む（見るだけ。直すのは、続きのメールが来て戻ってから）
   var archived = false;
-  if (!r && hasTab_(ARCHIVE_SHEETS.ROUTES)) {
-    r = (rowsWhere_(ARCHIVE_SHEETS.ROUTES, ROUTE_HEADER.length, R('thread_id'), threadId)[0] || {}).values;
-    archived = !!r;
-  }
-  if (!r) return { ok: false, message: 'このスレッドは見つかりませんでした。画面を読み直してください' };
+  if (!r && src.archivedRoute) { r = src.archivedRoute(threadId); archived = !!r; }
+  if (!r) return null;
   var T = function (k) { return headerIndex(TODO_HEADER, k); };
-  var todo = (rowsWhere_(SHEETS.TODOS, TODO_HEADER.length, T('thread_id'), threadId)[0] || {}).values;
-  // 状態は、やることのタブに、作り直したあとに画面で押した分を重ねたもの（一覧と同じ）
-  var eff = todo ? todoStateNow_(threadId, todo) : null;
-
+  var t = src.todo(threadId);
   var M = function (k) { return headerIndex(MAIL_HEADER, k); };
-  var mails = rowsWhere_(archived ? ARCHIVE_SHEETS.MAILS : SHEETS.MAILS, MAIL_HEADER.length, M('thread_id'), threadId)
-    .map(function (x) { return x.values; })
+  var mails = src.mails(threadId, archived)
     .filter(function (x) { return !x[M('excluded')]; })
     .map(function (x) {
       return { date: normalizeDateTime(x[M('date')]), fromName: x[M('from_name')], fromEmail: x[M('from_email')],
@@ -355,46 +396,127 @@ function getTodoDetail(threadId) {
                attachments: x[M('attachments')], rfcId: x[M('rfc_message_id')] };
     })
     .sort(function (a, b) { return b.date.localeCompare(a.date); });
-  var withId = mails.filter(function (m) { return m.rfcId; })[0];
-
   // 会社を覚えさせられるドメイン：先方のドメインから、フリーメールと代理店を除いたもの
   var TH = function (k) { return headerIndex(THREAD_HEADER, k); };
-  var th = (rowsWhere_(archived ? ARCHIVE_SHEETS.THREADS : SHEETS.THREADS, THREAD_HEADER.length, TH('thread_id'), threadId)[0] || {}).values;
-  var rules = webRouteRules_();
-  // 開くたびに設定_代理店・入力_ドメインの会社を読まないよう、しばらく覚えておく
-  var agencyDomains = webCache_('agencyByDomain', 300, agencyByDomain_);
+  var th = src.thread(threadId, archived);
   var domains = String(th ? th[TH('external_domains')] : '').split(/[、,\s]+/).filter(function (d) {
-    return d && !agencyDomains[d] && !addressIn_('x@' + d, rules['フリーメール'] || []);
+    return d && !src.agencyDomains[d] && !addressIn_('x@' + d, src.rules['フリーメール'] || []);
   });
-  var known = webCache_('knownDomains|' + tabsVersion(PropertiesService.getScriptProperties().getProperties(), [SHEETS.DOMAIN_COMPANIES]),
-    21600, knownDomains_);
+  return {
+    threadId: threadId, archived: archived,
+    subject: r[R('subject')], route: r[R('route')], routeReason: r[R('reason')],
+    company: r[R('company')], companyBy: r[R('company_by')], agency: r[R('agency')],
+    owner: t ? t[T('owner')] : r[R('owner')], fixed: r[R('fixed')], ownerBy: r[R('owner_by')],
+    todo: t ? { threadId: threadId, state: t[T('state')], owner: t[T('owner')], since: normalizeDateTime(t[T('since')]),
+                followOn: t[T('follow_on')], reason: t[T('reason')], lastDate: normalizeDateTime(t[T('last_date')]) } : null,
+    domains: domains.map(function (d) { return { domain: d, company: src.known[d] || '' }; }),
+    mails: mails,
+    fixHistory: src.fixes(threadId).map(function (x) { return { at: normalizeDateTime(x[0]), field: x[2], value: x[3], by: x[4] }; })
+  };
+}
 
-  var F = ROUTE_FIX_HEADER;
-  var history = rowsWhere_(SHEETS.ROUTE_FIXES, F.length, 1, threadId)
-    .map(function (h) { var x = h.values; return { at: normalizeDateTime(x[0]), field: x[2], value: x[3], by: x[4] }; });
-  rowsWhere_(SHEETS.MANUAL_STATES, MANUAL_HEADER.length, 1, threadId).forEach(function (h) {
-    var x = h.values; history.push({ at: normalizeDateTime(x[0]), field: '状態', value: x[2], by: x[3] });
+/** 入力_状態を、スレッドごとの新しい順の記録（20件まで）にする。 */
+function manualHistory_() {
+  var out = {};
+  if (!hasTab_(SHEETS.MANUAL_STATES)) return out;
+  displayRows_(SHEETS.MANUAL_STATES, MANUAL_HEADER.length).forEach(function (x) {
+    (out[x[1]] = out[x[1]] || []).push({ at: normalizeDateTime(x[0]), state: x[2], by: x[3] });
   });
-  history.sort(function (a, b) { return b.at.localeCompare(a.at); });
+  Object.keys(out).forEach(function (k) { out[k] = out[k].sort(function (a, b) { return b.at.localeCompare(a.at); }).slice(0, 20); });
+  return out;
+}
 
-  var route = r[R('route')];
+/** 詳細の中身に、見る人ごとのもの（押せるか・Gmail のリンク）と、画面で押した状態を足して返す。 */
+function finishDetail_(core, me, props) {
+  var part = boardPart_(props);
+  var id = core.threadId;
+  var manual = part('manual', [SHEETS.MANUAL_STATES], function () { return hasTab_(SHEETS.MANUAL_STATES) ? latestManualStates_() : {}; });
+  var hist = part('manualHist', [SHEETS.MANUAL_STATES], manualHistory_)[id] || [];
+  var eff = null;
+  if (core.todo) {
+    var settings = webSettings_();
+    var tz = boardTimeZone_(settings);
+    var m = {};
+    if (manual[id]) m[id] = manual[id];
+    eff = applyManualStates([core.todo], m, { followDays: Number(settings['追いかけまでの営業日数'] || 2),
+      holidays: boardHolidays_(settings, tz), today: Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd') })[0];
+  }
+  var history = core.fixHistory.concat(hist.map(function (h) { return { at: h.at, field: '状態', value: h.state, by: h.by }; }))
+    .sort(function (a, b) { return b.at.localeCompare(a.at); });
+  var withId = core.mails.filter(function (x) { return x.rfcId; })[0];
   return {
     ok: true,
-    threadId: threadId,
-    subject: r[R('subject')],
-    route: route, routeReason: r[R('reason')] + (archived ? '（古いスレッドなので保管のタブから表示しています）' : ''),
-    company: r[R('company')], companyBy: r[R('company_by')], agency: r[R('agency')],
-    owner: todo ? todo[T('owner')] : r[R('owner')],
-    fixed: r[R('fixed')], ownerBy: r[R('owner_by')],
+    threadId: id,
+    subject: core.subject,
+    route: core.route, routeReason: core.routeReason + (core.archived ? '（古いスレッドなので保管のタブから表示しています）' : ''),
+    company: core.company, companyBy: core.companyBy, agency: core.agency,
+    owner: core.owner, fixed: core.fixed, ownerBy: core.ownerBy,
     state: eff ? eff.state : '', stateReason: eff ? eff.reason : '（やることにしていない行き先です）',
-    followOn: eff ? eff.followOn : '',
-    domains: domains.map(function (d) { return { domain: d, company: known[d] || '' }; }),
+    followOn: eff ? eff.followOn || '' : '',
+    domains: core.domains,
     gmail: withId ? gmailLink_(withId.rfcId, me.email) : '',
-    mails: mails.map(function (m) { delete m.rfcId; return m; }),
+    mails: core.mails.map(function (x) { var o = Object.assign({}, x); delete o.rfcId; return o; }),
     history: history.slice(0, 20),
-    canOperate: !!todo && canOperate(me.role, route),
-    canFix: !archived && canFixRoute(me.role, route)
+    canOperate: !!core.todo && canOperate(me.role, core.route),
+    canFix: !core.archived && canFixRoute(me.role, core.route)
   };
+}
+
+/**
+ * 画面に出ているスレッド（一覧・帯・要確認・自動の記録）の詳細の中身を、先に作って覚えておく（定期実行のあと）。
+ * タブはまとめて1回だけ読む（同じ実行で振り分け・やることを作り直していれば、その読んだ中身を使い回す）。
+ * 中身の印が前回と同じなら何もしない。
+ */
+function warmDetails_(payload, props) {
+  var gen = detailGeneration_(props);
+  var sp = PropertiesService.getScriptProperties();
+  if (sp.getProperty('DETAIL_WARM') === gen) return;
+  var want = {};
+  var add = function (id) { if (id && String(id).indexOf(CHAT_TODO_PREFIX) !== 0) want[id] = true; };
+  (payload.board.groups || []).forEach(function (g) { g.items.forEach(function (t) { add(t.threadId); }); });
+  (payload.board.waiting || []).forEach(function (t) { add(t.threadId); });
+  (payload.reviews || []).forEach(function (x) { add(x.threadId); });
+  (payload.autoLog || []).forEach(function (x) { add(x.threadId); });
+  var ids = Object.keys(want);
+  if (!ids.length) { sp.setProperty('DETAIL_WARM', gen); return; }
+
+  var byId = function (sheet, width, col) {
+    var out = {};
+    if (hasTab_(sheet)) displayRows_(sheet, width).forEach(function (r) { if (want[r[col]]) out[r[col]] = r; });
+    return out;
+  };
+  var groupBy = function (sheet, width, col) {
+    var out = {};
+    if (hasTab_(sheet)) displayRows_(sheet, width).forEach(function (r) { if (want[r[col]]) (out[r[col]] = out[r[col]] || []).push(r); });
+    return out;
+  };
+  var routes = byId(SHEETS.ROUTES, ROUTE_HEADER.length, headerIndex(ROUTE_HEADER, 'thread_id'));
+  var todos = byId(SHEETS.TODOS, TODO_HEADER.length, headerIndex(TODO_HEADER, 'thread_id'));
+  var threads = byId(SHEETS.THREADS, THREAD_HEADER.length, headerIndex(THREAD_HEADER, 'thread_id'));
+  var mails = groupBy(SHEETS.MAILS, MAIL_HEADER.length, headerIndex(MAIL_HEADER, 'thread_id'));
+  var fixes = groupBy(SHEETS.ROUTE_FIXES, ROUTE_FIX_HEADER.length, 1);
+  var src = {
+    route: function (id) { return routes[id] || null; },
+    archivedRoute: null,
+    todo: function (id) { return todos[id] || null; },
+    mails: function (id) { return mails[id] || []; },
+    thread: function (id) { return threads[id] || null; },
+    fixes: function (id) { return fixes[id] || []; },
+    rules: routeRulesFrom(readTable_(SHEETS.ROUTE_RULES)),
+    agencyDomains: agencyByDomain_(),
+    known: knownDomains_()
+  };
+  var batch = {};
+  ids.forEach(function (id) {
+    var core = detailCore_(id, src);
+    if (!core) return;
+    var json = JSON.stringify(core);
+    var k = 'dt|' + gen + '|' + id;
+    if (json.length <= CACHE_CHUNK_) batch[k] = json;
+    else cachePutJson_(k, core, 21600);
+  });
+  try { if (Object.keys(batch).length) CacheService.getScriptCache().putAll(batch, 21600); } catch (e) { /* 覚えられなくても、開いたときに作る */ }
+  sp.setProperty('DETAIL_WARM', gen);
 }
 
 /**
@@ -815,7 +937,9 @@ function warmWebCaches_() {
     var today = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
     var props = PropertiesService.getScriptProperties().getProperties();
     var version = (props[BOARD_VERSION_KEY_] || '0') + '|' + today;
-    webCache_('board|' + version, 21600, function () { return boardPayload_(settings, tz, now, today, props); });
+    var payload = webCache_('board|' + version, 21600, function () { return boardPayload_(settings, tz, now, today, props); });
+    // 画面に出ているスレッドの詳細も先に作っておく（開いたときに待たせないため）
+    try { warmDetails_(payload, props); } catch (e) { /* 先回りできなくても、開いたときに作る */ }
     var pv = pipelineVersion_(props, today);
     webCache_('pipe|' + pv, 21600, function () { return pipelinePayload_(settings, tz); });
   } catch (e) { /* 先回りできなくても、画面を開いたときに作る */ }

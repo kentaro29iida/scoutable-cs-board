@@ -104,10 +104,11 @@ test('ヨミと契約中の列：段階ごと、注意ありが先、開始準�
     { company_key: 'b', company: 'B社', stage: 'オンボ調整中', order_date: '2026-11-25', stuck: '止まっている', last_event: '2026-11-10' },
     { company_key: 'c', company: 'C社', stage: '稼働中（トライアル）', trial_start: '2026-11-25', trial_end: '2026-12-01' },
   ]));
-  assert.deepStrictEqual(yomi.map((c) => c.name), ['見積依頼・未提出', '見積・検討中', '申込受付', 'オンボ調整中', 'オンボ実施中', '稼働中（トライアル）', '本契約判断中', '失注・見送り']);
-  assert.deepStrictEqual(yomi[3].cards.map((k) => k.company), ['B社', 'A社']);
-  assert.match(yomi[3].cards[0].flag, /止まっている（最後の動き 11\/10）/);
-  assert.match(yomi[5].cards[0].line, /トライアル 11\/25〜12\/1/);
+  // 5列にまとめる。まとめた列のカードには段階の印
+  assert.deepStrictEqual(yomi.map((c) => c.name), ['見積（依頼・検討中）', '申込・オンボ', 'トライアル中', '本契約判断中', '失注・見送り']);
+  assert.deepStrictEqual(yomi[1].cards.map((k) => [k.company, k.type]), [['B社', 'オンボ調整'], ['A社', 'オンボ調整']]);
+  assert.match(yomi[1].cards[0].flag, /止まっている（最後の動き 11\/10）/);
+  assert.match(yomi[2].cards[0].line, /トライアル 11\/25〜12\/1/);
 
   const cons = J(g.buildContractColumns([
     { company_key: 'p', company: 'P社', stage: '開始準備', next_kind: '本契約', next_start: '2026-12-10' },
@@ -117,17 +118,18 @@ test('ヨミと契約中の列：段階ごと、注意ありが先、開始準�
     { company_key: 't', company: 'T社', stage: '満了まで30日以内', end: '2026-12-20', days_left: 19, auto_renew: 'なし', flags: '満了日が古いまま：請求 2026-11-30' },
     { company_key: 'u', company: 'U社', stage: '過去クライアント', bucket: '満了日が読めない', stage_reason: '満了日が受注シートにも請求シートにもない' },
   ], { r: true }, 30));
+  // 急ぐものから：満了まで → 開始準備（本契約・延長）→ 稼働中
   assert.deepStrictEqual(cons.map((c) => [c.name, c.cards.map((k) => k.company), c.hidden]), [
-    ['開始準備・本契約', ['P社'], 0], ['稼働中', ['R社'], 1], ['開始準備・延長', ['Q社'], 0],
-    ['満了まで30日以内', ['T社'], 0],
+    ['満了まで30日以内', ['T社'], 0], ['開始準備・本契約', ['P社'], 0], ['開始準備・延長', ['Q社'], 0],
+    ['稼働中', ['R社'], 1],
   ]);
-  assert.match(cons[3].cards[0].line, /満了 12\/20（残り 19日）/);
-  assert.strictEqual(cons[3].cards[0].type, '満了');
-  assert.ok(cons[3].cards[0].flag);
+  assert.match(cons[0].cards[0].line, /満了 12\/20（残り 19日）/);
+  assert.strictEqual(cons[0].cards[0].type, '満了');
+  assert.ok(cons[0].cards[0].flag);
   // 自動更新の会社は「自更」の印と、次の更新日
-  assert.strictEqual(cons[1].cards[0].auto, true);
-  assert.match(cons[1].cards[0].line, /次の更新 12\/31（申し出 11\/30まで）/);
-  assert.strictEqual(cons[3].cards[0].auto, false);
+  assert.strictEqual(cons[3].cards[0].auto, true);
+  assert.match(cons[3].cards[0].line, /次の更新 12\/31（申し出 11\/30まで）/);
+  assert.strictEqual(cons[0].cards[0].auto, false);
 });
 
 test('媒体の書き方をそろえる（対応表にないものはそのまま、重なりは1つに）', () => {
@@ -162,4 +164,26 @@ test('要確認：完了にしたものを除き、記入漏れの候補と同�
   const r = J(g.pickReviews(src, resolved));
   assert.deepStrictEqual(r.reviews.map((x) => x.key), ['thread:t2', 'd1', 'o2']); // t2 は完了のあとに新しいメール
   assert.strictEqual(r.hidden, 2);
+});
+
+test('契約中：どの列も日付の近い順。注意のあるカードも順番を変えない', () => {
+  const cons = J(g.buildContractColumns([
+    { company_key: 'a', company: 'A社', stage: '満了まで30日以内', end: '2026-12-31', days_left: 29, flags: '満了日が古いまま' },
+    { company_key: 'b', company: 'B社', stage: '満了まで30日以内', end: '2026-12-05', days_left: 3 },
+    { company_key: 'c', company: 'C社', stage: '開始準備', next_kind: '本契約', next_start: '2027-04-13', flags: '満了日が古いまま' },
+    { company_key: 'd', company: 'D社', stage: '開始準備', next_kind: '本契約', next_start: '2026-12-03' },
+  ], {}, 30));
+  assert.deepStrictEqual(cons[0].cards.map((k) => k.company), ['B社', 'A社']);
+  assert.deepStrictEqual(cons[1].cards.map((k) => k.company), ['D社', 'C社']);
+});
+
+test('ヨミ：見積の列は、まだ出していない依頼（既存の印つき）が上、その下に見積（新しい順）', () => {
+  const yomi = J(g.buildYomiColumns([], [
+    { company_key: 'm', company: 'ミナト', status: '見積・検討中', quote_date: '2026-11-20' },
+    { company_key: 'k', company: 'カワベ', status: '見積・検討中', quote_date: '2026-11-25' },
+    { company_key: 'u', company: 'ウミ', status: '見積依頼・未提出', request_date: '2026-11-28', due: '2026-12-02', existing: '既存' },
+    { company_key: 's', company: 'ソラ', status: '失注・見送り', lost_date: '2026-11-19', lost_reason: '反応なし' },
+  ]));
+  assert.deepStrictEqual(yomi[0].cards.map((k) => [k.company, k.type, !!k.existing]), [['ウミ', '依頼', true], ['カワベ', '見積', false], ['ミナト', '見積', false]]);
+  assert.deepStrictEqual(yomi[4].cards.map((k) => k.company), ['ソラ']);
 });

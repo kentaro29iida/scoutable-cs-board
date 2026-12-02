@@ -148,6 +148,8 @@ h1{margin:0;font-size:20px}
 .kc:hover{border-color:#B9B6AE}
 .kc .kt{display:inline-block;font-size:10px;padding:0 5px;border-radius:4px;margin-right:5px;color:#fff;vertical-align:1px}
 .kt-トライ{background:#2F63C4}.kt-本契約{background:#1D6B2C}.kt-延長{background:#0E7A68}.kt-依頼{background:#B3261E}.kt-失注{background:#8A8D93}.kt-見積{background:#7A6A1F}.kt-満了{background:#B26A00}.kt-解約{background:#B3261E}.kt-稼働{background:#5B5E66}.kt-過去{background:#8A8D93}
+.kt-申込{background:#5A4FB0}.kt-オンボ調整{background:#8A3D99}.kt-オンボ{background:#0E7A68}.kt-判断中{background:#1D6B2C}
+.kc .ex{display:inline-block;font-size:10px;padding:0 5px;border-radius:4px;margin-right:5px;border:1px solid #B3261E;color:#B3261E;vertical-align:1px}
 /* 自動更新の会社の印 */
 .jk{display:inline-block;font-size:10px;line-height:15px;padding:0 4px;border-radius:4px;border:1px solid #6B3FA0;color:#6B3FA0;
   background:#F3EEF9;font-weight:700;margin:0 5px 0 0;vertical-align:1px;white-space:nowrap}
@@ -417,7 +419,7 @@ function resolveWaiting(t) {
 // やることを完了にする：すぐ画面から外し、サーバーには後ろで記録する。できなかったら戻して知らせる
 function completeTodo(t, call) {
   var id = t.threadId, name = short(t.company) || '（会社未特定）';
-  HIDE_TODO[id] = true; render();
+  HIDE_TODO[id] = true; forgetDetail(id); render();
   call(google.script.run.withSuccessHandler(function (r) {
     if (!r.ok) { delete HIDE_TODO[id]; toast(r.message); load(true); return; }
     toast(name + '：完了にしました', function () {
@@ -449,18 +451,59 @@ function clickable(node, threadId) {
   node.tabIndex = 0; node.setAttribute('role', 'button');
   node.onclick = function () { openDetail(threadId); };
   node.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(threadId); } };
+  // マウスを乗せたら（スマホは触れたら）、押す前に詳細を読み始める
+  var timer = null;
+  node.addEventListener('mouseenter', function () { timer = setTimeout(function () { fetchDetail(threadId); }, 150); });
+  node.addEventListener('mouseleave', function () { clearTimeout(timer); });
+  node.addEventListener('touchstart', function () { fetchDetail(threadId); }, { passive: true });
+}
+// 詳細の先読み：スレッドID → {ver, data, waiting}。画面のデータの印（VERSION）が変わったら使わない
+var DETAIL_CACHE = {};
+function fetchDetail(threadId, cb) {
+  var c = DETAIL_CACHE[threadId];
+  if (c && c.ver === VERSION) {
+    if (c.data) { if (cb) cb(c.data); return; }
+    if (cb) c.waiting.push(cb);
+    return;
+  }
+  c = DETAIL_CACHE[threadId] = { ver: VERSION, data: null, waiting: cb ? [cb] : [] };
+  var done = function (d) {
+    if (d && d.ok) c.data = d; else if (DETAIL_CACHE[threadId] === c) delete DETAIL_CACHE[threadId];
+    c.waiting.splice(0).forEach(function (f) { f(d); });
+  };
+  google.script.run.withSuccessHandler(done)
+    .withFailureHandler(function (e) { done({ ok: false, message: '読み込めませんでした：' + e.message }); }).getTodoDetail(threadId);
+}
+function forgetDetail(threadId) { delete DETAIL_CACHE[threadId]; }
+// 一覧に出ている行（やること・帯・要確認）を探す（詳細を開いたとき、読み込みを待たずに分かっていることを先に出すため）
+function boardItem(threadId) {
+  if (!DATA) return null;
+  var hit = null;
+  DATA.board.groups.forEach(function (g) { g.items.forEach(function (t) { if (t.threadId === threadId) hit = t; }); });
+  if (!hit) DATA.board.waiting.forEach(function (t) { if (t.threadId === threadId) hit = t; });
+  if (!hit) DATA.reviews.forEach(function (x) { if (x.threadId === threadId && !hit) hit = { company: x.company, subject: x.title, reason: x.detail, route: '要確認' }; });
+  return hit;
 }
 function openDetail(threadId) {
   OPEN = threadId; DETAIL = null; render();
   var dr = document.getElementById('drawer'); dr.textContent = ''; dr.classList.add('open');
-  dr.append(el('button', 'x', '閉じる ×'), el('div', 'empty', '読み込み中…'));
-  dr.firstChild.onclick = closeDetail;
-  google.script.run.withSuccessHandler(function (d) {
+  var x = el('button', 'x', '閉じる ×'); x.onclick = closeDetail; dr.append(x);
+  // 分かっていることを先に出す（会社・件名・状態・理由・最新の抜粋）。メールと履歴は読み込み中
+  var t = boardItem(threadId);
+  if (t) {
+    var h = el('h2', null, t.company || '（会社未特定）'); h.id = 'dTitle';
+    dr.append(h, el('div', 'mut', t.subject || ''));
+    if (t.state) { dr.append(el('h3', null, '状態'), el('div', null, t.state + (t.followOn ? '（' + md(t.followOn) + ' まで）' : ''))); }
+    if (t.reason) dr.append(el('div', 'hist', t.reason));
+    if (t.excerpt) { dr.append(el('h3', null, '最新の抜粋'), el('div', 'hist', t.excerpt)); }
+  }
+  dr.append(el('div', 'empty', 'メールと履歴を読み込み中…'));
+  fetchDetail(threadId, function (d) {
     if (OPEN !== threadId) return;
     if (!d.ok) { toast(d.message); closeDetail(); return; }
     DETAIL = d; renderDetail();
     if (d.canFix && !COMPANIES) loadCompanies();
-  }).withFailureHandler(function (e) { toast('読み込めませんでした：' + e.message); closeDetail(); }).getTodoDetail(threadId);
+  });
 }
 function closeDetail() {
   OPEN = null; OPEN_REV = null; DETAIL = null; document.getElementById('drawer').classList.remove('open'); render();
@@ -684,12 +727,12 @@ function saveFix(btn) {
   google.script.run.withSuccessHandler(function (r) {
     busy = false;
     var undo = (r.ok && ch.route) ? function () {
-      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(true); if (OPEN === id) openDetail(id); })
+      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(true); forgetDetail(id); if (OPEN === id) openDetail(id); })
         .fixRouteFromWeb(id, { route: prevRoute });
     } : null;
     toast((d.company ? short(d.company) + '：' : '') + r.message, undo);
-    load(true); if (OPEN === id) openDetail(id);
-  }).withFailureHandler(function (e) { busy = false; toast('直せませんでした：' + e.message); if (OPEN === id) openDetail(id); })
+    load(true); forgetDetail(id); if (OPEN === id) openDetail(id);
+  }).withFailureHandler(function (e) { busy = false; toast('直せませんでした：' + e.message); forgetDetail(id); if (OPEN === id) openDetail(id); })
     .fixRouteFromWeb(id, ch);
 }
 // 1分ごとの読み直しでは、前回の印を送る。データが変わっていなければ、最終読み込みの時刻だけが返る。
@@ -764,6 +807,7 @@ function renderPipe() {
     cards.slice(0, max).forEach(function (k) {
       var card = el('div', 'kc' + (k.flag ? ' flag' : ''));
       var t1 = el('div'); t1.append(el('span', 'kt kt-' + k.type, k.type));
+      if (k.existing) { var ex = el('span', 'ex', '既存'); ex.title = '今のお客様からの見積もりの依頼（出し忘れ防止）'; t1.append(ex); }
       if (k.auto) t1.append(jk());
       t1.append(el('span', 'co', short(k.company) || k.company));
       card.append(t1);
@@ -828,7 +872,9 @@ function openCard(k) {
     why(w, '戻すには', '—', '失注ではなかったら、お客様とのやり取り（メール）か Zoho の商談を進めると、次の読み直しで見積・検討中に戻る');
   }
   if (k.type === '依頼') {
-    why(w, '依頼', k.requestDate || '—', '提出の目安 ' + (k.due || '—') + '。見積もりを出したら、見積書を添付して返信すると次の読み直しで「見積・検討中」に移る');
+    why(w, '依頼', k.requestDate || '—', '提出の目安 ' + (k.due || '—') + (k.existing
+      ? '。今のお客様からの依頼。見積もりを出したら、見積書を添付して返信すると次の読み直しで消える'
+      : '。見積もりを出したら、見積書を添付して返信すると次の読み直しで「見積」に変わる'));
     if (k.subject) why(w, '件名', k.subject, '');
   }
   if (k.type === '見積') {
@@ -882,20 +928,23 @@ function load(force, done) {
     if (done) done();
     // データが変わっていなければ、上部の「最終読み込み」だけを書き換える（一覧は作り直さない）
     if (d.same && DATA) { DATA.freshness = d.freshness; DATA.generatedAt = d.generatedAt; renderFresh(); if (done) render(); return; }
+    var first = !DATA;
     DATA = d;
     render();
+    // 最初の表示のあと、ヨミ・契約中・過去クライアントのデータを裏で先に読んでおく（初めて開くときに待たせない）
+    if (first && !PIPE) setTimeout(function () { if (!PIPE) loadPipe(true); }, 1500);
   }).withFailureHandler(function (e) { if (done) { done(); render(); } toast('読み込めませんでした：' + e.message); }).getBoardData(force ? '' : VERSION);
 }
 function setState(t, state) {
-  busy = true; render();
+  busy = true; forgetDetail(t.threadId); render();
   google.script.run.withSuccessHandler(function (r) {
     busy = false;
     if (!r.ok) { toast(r.message); load(true); return; }
     toast((short(t.company) || '（会社未特定）') + '：' + r.message, function () {
-      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(true); if (OPEN === t.threadId) openDetail(t.threadId); })
+      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(true); forgetDetail(t.threadId); if (OPEN === t.threadId) openDetail(t.threadId); })
         .setTodoStateFromWeb(t.threadId, r.before, state);
     });
-    load(true); if (OPEN === t.threadId) openDetail(t.threadId);
+    load(true); forgetDetail(t.threadId); if (OPEN === t.threadId) openDetail(t.threadId);
   }).withFailureHandler(function (e) { busy = false; toast('変えられませんでした：' + e.message); load(true); })
     .setTodoStateFromWeb(t.threadId, state, t.state);
 }

@@ -262,6 +262,13 @@ function md_(d) {
   return m ? Number(m[1]) + '/' + Number(m[2]) : '';
 }
 
+/** カードを日付の早い順に並べる（注意のあるカードも順番は変えない）。契約中の列で使う。 */
+function sortByDate_(cards) {
+  return cards.sort(function (a, b) {
+    return String(a.date || '9999').localeCompare(String(b.date || '9999')) || String(a.company).localeCompare(String(b.company));
+  });
+}
+
 /** カードを「注意あり → 日付の早い順」に並べる。 */
 function sortCards_(cards) {
   return cards.sort(function (a, b) {
@@ -271,7 +278,8 @@ function sortCards_(cards) {
 }
 
 /**
- * ヨミの列とカード。左の2列は見積依頼・未提出と見積・検討中、右端は失注・見送り（データ_見積）。
+ * ヨミの列とカード。横に広がりすぎないよう5列にまとめる。まとめた列のカードには段階の印（依頼・見積・申込・オンボ調整・オンボ）を付ける。
+ *   見積（依頼・検討中） → 申込・オンボ → トライアル中 → 本契約判断中 → 失注・見送り
  * @param {Array<Object>} rows データ_ヨミの行（見出しの key の名前つき）
  * @param {Array<Object>=} quotes データ_見積の行（見出しの key の名前つき）
  * @param {number=} expireDays 見積で失注とみなす日数（列の説明に出す）
@@ -279,14 +287,15 @@ function sortCards_(cards) {
  * @return {Array<{name:string, cards:Array}>}
  */
 function buildYomiColumns(rows, quotes, expireDays, keepLostDays) {
-  var names = [YOMI_STAGE.APPLIED, YOMI_STAGE.ONBO_PLAN, YOMI_STAGE.ONBO_DONE, YOMI_STAGE.TRIAL, YOMI_STAGE.DECIDING];
-  var cols = names.map(function (n) { return { name: n, cards: [] }; });
-  var qreq = { name: QUOTE_STATUS.REQUESTED, cards: [], hidden: 0,
-               note: 'お客様・代理店から見積もりを頼まれ、まだ出していない（契約中の会社は除く）' };
-  var qcol = { name: QUOTE_STATUS.SENT, cards: [], hidden: 0,
-               note: '見積もりを出し、導入を検討中（契約中の会社は除く）。' + (expireDays || 90) + '日動きがなければ失注として外す' };
+  var qcol = { name: '見積（依頼・検討中）', cards: [], hidden: 0,
+               note: '「依頼」はお客様・代理店から頼まれ、まだ出していない見積もり（「既存」は今のお客様）。「見積」は出して検討中' +
+                 '（契約中の会社は除く。' + (expireDays || 90) + '日動きがなければ失注として外す）' };
+  var apply = { name: '申込・オンボ', cards: [], hidden: 0, note: '申込受付 → オンボの日程調整 → オンボ済み（トライアル開始前）' };
+  var trial = { name: 'トライアル中', cards: [], hidden: 0 };
+  var deciding = { name: YOMI_STAGE.DECIDING, cards: [], hidden: 0 };
   var qlost = { name: QUOTE_STATUS.LOST, cards: [], hidden: 0,
-                note: '見積もりのあと、Zoho で失注・お断りのメール・' + (expireDays || 90) + '日動きなし。' + (keepLostDays || 90) + '日たつと消える' };
+                note: '見積もりのあと、Zoho で失注・お断りのメール・反応なし・' + (expireDays || 90) + '日動きなし。' + (keepLostDays || 90) + '日たつと消える' };
+  var reqCards = [], sentCards = [];
   (quotes || []).forEach(function (q) {
     if (q.status === QUOTE_STATUS.LOST) {
       qlost.cards.push({
@@ -300,19 +309,25 @@ function buildYomiColumns(rows, quotes, expireDays, keepLostDays) {
     var requested = q.status === QUOTE_STATUS.REQUESTED;
     var parts = requested ? ['依頼 ' + md_(q.request_date), '提出の目安 ' + md_(q.due)] : ['見積 ' + md_(q.quote_date)];
     if (!requested && q.last_date && q.last_date !== q.quote_date) parts.push('最後の動き ' + md_(q.last_date));
-    (requested ? qreq : qcol).cards.push({
+    (requested ? reqCards : sentCards).push({
       key: q.company_key, company: q.company || '（会社未特定）' + (q.domain ? q.domain : ''), agency: q.agency || '直販',
       media: '', type: requested ? '依頼' : '見積', line: parts.join('・'), flag: q.late || '', reason: q.reason,
       date: requested ? q.request_date : q.quote_date, owner: q.owner, source: q.source, subject: q.subject,
       threadId: q.thread_id, rfc: q.rfc_message_id, zohoStage: q.zoho_stage, zohoClose: q.zoho_close, lastDate: q.last_date,
-      requestDate: q.request_date, due: q.due
+      requestDate: q.request_date, due: q.due, existing: q.existing === '既存'
     });
   });
-  // 依頼は遅れているもの・古い依頼が上。見積もりは新しいものが上
-  qreq.cards.sort(function (a, b) { return (a.flag ? 0 : 1) - (b.flag ? 0 : 1) || String(a.date).localeCompare(String(b.date)); });
-  qcol.cards.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || String(a.company).localeCompare(String(b.company)); });
+  // 依頼（まだ出していない）が上：遅れているもの・古い依頼から。その下に見積（新しいものが上）
+  reqCards.sort(function (a, b) { return (a.flag ? 0 : 1) - (b.flag ? 0 : 1) || String(a.date).localeCompare(String(b.date)); });
+  sentCards.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || String(a.company).localeCompare(String(b.company)); });
+  qcol.cards = reqCards.concat(sentCards);
+
+  var applyOrder = [YOMI_STAGE.APPLIED, YOMI_STAGE.ONBO_PLAN, YOMI_STAGE.ONBO_DONE];
+  var badge = {};
+  badge[YOMI_STAGE.APPLIED] = '申込'; badge[YOMI_STAGE.ONBO_PLAN] = 'オンボ調整'; badge[YOMI_STAGE.ONBO_DONE] = 'オンボ';
+  badge[YOMI_STAGE.TRIAL] = 'トライ'; badge[YOMI_STAGE.DECIDING] = '判断中';
   rows.forEach(function (r) {
-    var col = cols[names.indexOf(r.stage)];
+    var col = applyOrder.indexOf(r.stage) >= 0 ? apply : r.stage === YOMI_STAGE.TRIAL ? trial : r.stage === YOMI_STAGE.DECIDING ? deciding : null;
     if (!col) return;
     var parts = [];
     if (r.order_date) parts.push('受注 ' + md_(r.order_date));
@@ -321,18 +336,23 @@ function buildYomiColumns(rows, quotes, expireDays, keepLostDays) {
     if (r.last_contact) parts.push('前回連絡 ' + md_(r.last_contact));
     var flag = r.stuck ? '止まっている（最後の動き ' + (md_(r.last_event) || '不明') + '）' : '';
     col.cards.push({
-      key: r.company_key, company: r.company, agency: r.agency || '直販', media: r.media, type: 'トライ',
+      key: r.company_key, company: r.company, agency: r.agency || '直販', media: r.media, type: badge[r.stage], stage: r.stage,
       line: parts.join('・') || '日付の記入なし', flag: flag, reason: r.reason,
       date: r.trial_end || r.onbo || r.trial_start || r.order_date || '', orderRow: r.order_row
     });
   });
-  cols.forEach(function (c) { sortCards_(c.cards); });
+  sortCards_(apply.cards);
+  // 申込・オンボは、段階の順（申込 → オンボ調整 → オンボ）にまとめる
+  apply.cards.sort(function (a, b) { return applyOrder.indexOf(a.stage) - applyOrder.indexOf(b.stage); });
+  sortCards_(trial.cards);
+  sortCards_(deciding.cards);
   qlost.cards.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
-  return [qreq, qcol].concat(cols, [qlost]);
+  return [qcol, apply, trial, deciding, qlost];
 }
 
 /**
- * 契約中の列とカード。新しいお客様の開始準備（本契約）→ 稼働中 → 既存のお客様の開始準備（延長）→ 満了まで、の順。
+ * 契約中の列とカード。急ぐものから：満了まで → 新しいお客様の開始準備（本契約）→ 既存のお客様の開始準備（延長）→ 稼働中。
+ * どの列も日付の近い順（注意のあるカードも順番は変えず、⚠ で示す）。
  * 過去クライアントは入れない（別の画面。buildPastColumns）。
  * 稼働中は、いまやることが残っている会社だけ（ほかは件数だけ）。
  * @param {Array<Object>} rows データ_契約の行（見出しの key の名前つき）
@@ -342,37 +362,38 @@ function buildYomiColumns(rows, quotes, expireDays, keepLostDays) {
  */
 function buildContractColumns(rows, busyKeys, soonDays) {
   var expiring = CONTRACT_STAGE.EXPIRING.replace('{n}', soonDays);
+  // 列の並び：0 満了まで、1 開始準備・本契約、2 開始準備・延長、3 稼働中
   var cols = [
+    { name: expiring, cards: [], hidden: 0, note: '期間契約は延長するかの確認。自更は解約で終わるものだけ' },
     { name: '開始準備・本契約', cards: [], hidden: 0, note: '新しいお客様。サーバー・アカウント・オンボの準備' },
-    { name: '稼働中', cards: [], hidden: 0, note: 'やることが残っている会社だけ' },
     { name: '開始準備・延長', cards: [], hidden: 0, note: '既存のお客様の次の期間' },
-    { name: expiring, cards: [], hidden: 0, note: '期間契約は延長するかの確認。自更は解約で終わるものだけ' }
+    { name: '稼働中', cards: [], hidden: 0, note: 'やることが残っている会社だけ' }
   ];
   rows.forEach(function (r) {
     var i, type, line, date;
     var auto = r.contract_type === CONTRACT_TYPE.AUTO;
     if (r.stage === CONTRACT_STAGE.PREPARING) {
-      i = r.next_kind === '延長' ? 2 : 0;
+      i = r.next_kind === '延長' ? 2 : 1;
       type = r.next_kind === '延長' ? '延長' : '本契約';
       line = '開始 ' + md_(r.next_start); date = r.next_start;
     } else if (r.stage === expiring) {
-      i = 3;
+      i = 0;
       type = r.cancel_stop ? '解約' : '満了';
       line = (r.cancel_stop ? '解約で終了 ' : '満了 ') + md_(r.end) + '（残り ' + r.days_left + '日）'; date = r.end;
     } else if (r.stage === CONTRACT_STAGE.CHECK) {
       return; // 過去クライアントは別の画面（buildPastColumns）
     } else {
-      i = 1; type = '稼働';
+      i = 3; type = '稼働';
       line = r.cancel_stop ? '解約で終了 ' + md_(r.end)
         : auto && r.next_renewal ? '次の更新 ' + md_(r.next_renewal) + '（申し出 ' + md_(r.notice_by) + 'まで）'
         : auto ? '期間の定めなし（毎月更新）'
         : r.end ? '満了 ' + md_(r.end) : '満了日なし';
       date = auto && r.next_renewal ? r.next_renewal : r.end;
-      if (!busyKeys[r.company_key]) { cols[1].hidden++; return; }
+      if (!busyKeys[r.company_key]) { cols[3].hidden++; return; }
     }
     cols[i].cards.push(contractCard_(r, type, line, date));
   });
-  cols.forEach(function (c) { sortCards_(c.cards); });
+  cols.forEach(function (c) { sortByDate_(c.cards); });
   return cols;
 }
 

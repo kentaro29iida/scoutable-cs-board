@@ -100,7 +100,7 @@ test('見積・検討中：契約中・トライアル中・見積もりのあ�
   assert.match(by['株式会社ヒカリ'].lost_reason, /Zoho で「失注」/);
   assert.strictEqual(by['株式会社モリ'].status, '失注・見送り');
   assert.strictEqual(by['株式会社モリ'].lost_date, '2026-11-18', '最後の動き 8/20 から90日');
-  assert.deepStrictEqual(res.counts, { requested: 0, sent: 2, current: 1, ordered: 1, lost: 1, refused: 0, expired: 1, yomi: 1, lostOld: 0 });
+  assert.deepStrictEqual(res.counts, { requested: 0, sent: 2, current: 1, ordered: 1, lost: 1, refused: 0, expired: 1, noReply: 0, yomi: 1, lostOld: 0, currentRequested: 0 });
 });
 
 test('見積もりツールの通知（社内だけ・見積書の添付）は、件名・添付の名前の会社名で提出として拾う。自社名は会社にしない', () => {
@@ -168,4 +168,39 @@ test('お断りのメール：見積もりのあとにお客様から見送り�
   assert.ok(!by['株式会社ソラ'], '失注から90日を過ぎたら消す');
   assert.strictEqual(res.counts.refused, 2);
   assert.strictEqual(res.counts.lostOld, 1);
+});
+
+test('見積書を作った知らせだけの会社は、やり取りが決まった日数なければ「反応なし」で見送り。既存のお客様のまだ出していない依頼は「既存」で出す', () => {
+  const T = (o) => Object.assign({ agency: '', owner: '', rfc: '', requestRfc: '', domain: '', requestDate: '' }, o);
+  const threads = [
+    // 知らせだけ・やり取りなし → 反応なし
+    T({ threadId: 'n1', company: '株式会社ミナト', key: g.nameKey('株式会社ミナト'), subject: '【新規見積もり】株式会社ミナト様', quoteDate: '2026-10-20', lastQuoteDate: '2026-10-20', lastDate: '2026-10-20' }),
+    // 知らせのあと、ふだんのメールでやり取りがある → 検討中のまま
+    T({ threadId: 'n2', company: '株式会社カワベ', key: g.nameKey('株式会社カワベ'), subject: '【新規見積もり】株式会社カワベ様', quoteDate: '2026-10-20', lastQuoteDate: '2026-10-20', lastDate: '2026-10-20' }),
+    // 知らせだけでも、まだ日数がたっていない → 検討中
+    T({ threadId: 'n3', company: '株式会社ソラ', key: g.nameKey('株式会社ソラ'), subject: '【新規見積もり】株式会社ソラ様', quoteDate: '2026-11-25', lastQuoteDate: '2026-11-25', lastDate: '2026-11-25' }),
+    // 先方とのやり取りで出した見積は、知らせの決まりは当てない（90日）
+    T({ threadId: 'm1', company: '株式会社ヒカリ', key: g.nameKey('株式会社ヒカリ'), subject: '御見積書をお送りします', quoteDate: '2026-10-20', lastQuoteDate: '2026-10-20', lastDate: '2026-10-20' }),
+    // 既存のお客様からの依頼（まだ出していない）と、既存のお客様に出した見積
+    T({ threadId: 'e1', company: '株式会社ウミ', key: g.nameKey('株式会社ウミ'), subject: '来年度のお見積りのご依頼', requestDate: '2026-11-28', lastDate: '2026-11-28' }),
+    T({ threadId: 'e2', company: '株式会社モリ', key: 'もり', subject: '御見積書', quoteDate: '2026-11-20', lastQuoteDate: '2026-11-20', lastDate: '2026-11-20' }),
+  ];
+  const res = J(g.buildQuotes(threads, [], {
+    today: '2026-12-02', expireDays: 90, noticeWords: ['【新規見積もり】'], noticeDays: 30,
+    activity: { [g.nameKey('株式会社カワベ')]: '2026-11-30 10:00' },
+    currentKeys: { [g.nameKey('株式会社ウミ')]: true, もり: true },
+  }));
+  const H = g.QUOTE_HEADER.map((h) => h.match(/\(([^)]+)\)/)[1]);
+  const by = Object.fromEntries(res.rows.map((r) => [r[1], Object.fromEntries(H.map((k, i) => [k, r[i]]))]));
+  assert.strictEqual(by['株式会社ミナト'].status, '失注・見送り');
+  assert.match(by['株式会社ミナト'].lost_reason, /^反応なし/);
+  assert.strictEqual(by['株式会社ミナト'].lost_date, '2026-11-19');
+  assert.strictEqual(by['株式会社カワベ'].status, '見積・検討中');
+  assert.strictEqual(by['株式会社ソラ'].status, '見積・検討中');
+  assert.strictEqual(by['株式会社ヒカリ'].status, '見積・検討中');
+  assert.strictEqual(by['株式会社ウミ'].status, '見積依頼・未提出');
+  assert.strictEqual(by['株式会社ウミ'].existing, '既存');
+  assert.strictEqual(by['株式会社モリ'], undefined);
+  assert.strictEqual(res.counts.noReply, 1);
+  assert.strictEqual(res.counts.currentRequested, 1);
 });

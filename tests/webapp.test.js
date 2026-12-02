@@ -42,6 +42,10 @@ function setup() {
       row(g.AUTO_LOG_HEADER, { no: '1', at: today + ' 09:01', thread_id: 'a', company: 'ミナト株式会社', subject: '手順のご案内',
         before: '未着手', after: '先方待ち', reason: 'こちらが返信' })],
     データ_契約: [g.CONTRACT_HEADER],
+    設定_代理店: [['管理番号', '名前', '別名', 'メールのドメイン']],
+    データ_メール: [g.MAIL_HEADER,
+      row(g.MAIL_HEADER, { message_id: 'mb1', thread_id: 'b', date: today + ' 10:00', from_email: 'x@kawabe.example', from_kind: '外部',
+        subject: 'ご相談', excerpt: '教えてください', rfc_message_id: '<b1@kawabe.example>' })],
   };
   const mock = gasMock(tabs, 'cs1@ourco.example');
   Object.assign(g, mock.globals);
@@ -133,4 +137,39 @@ test('「直す」（行き先）：やることは、そのスレッドの1行�
   assert.strictEqual(g.fixRouteFromWeb('b', { route: '対応不要' }).ok, true);
   const d2 = JSON.parse(JSON.stringify(g.getBoardData('')));
   assert.strictEqual(d2.board.groups.flatMap((gr) => gr.items).filter((t) => t.threadId === 'b').length, 0);
+});
+
+test('詳細：2回目からは、シートを読まずに覚えた中身を返す。押した状態は重ねて出す。定期実行のあとは1回目から読まない', () => {
+  const { g } = setup();
+  let reads = 0;
+  const rw = g.rowsWhere_;
+  g.rowsWhere_ = function () { reads++; return rw.apply(null, arguments); };
+  const d1 = JSON.parse(JSON.stringify(g.getTodoDetail('b')));
+  assert.strictEqual(d1.ok, true);
+  assert.strictEqual(d1.mails.length, 1);
+  assert.match(d1.gmail, /rfc822msgid/);
+  assert.ok(reads > 0);
+  reads = 0;
+  const d2 = JSON.parse(JSON.stringify(g.getTodoDetail('b')));
+  assert.strictEqual(reads, 0);
+  assert.strictEqual(d2.state, '未着手');
+  // 完了を押したら、覚えた中身のまま状態だけ変わる
+  assert.strictEqual(g.setTodoStateFromWeb('b', '完了', '未着手').ok, true);
+  reads = 0;
+  const d3 = JSON.parse(JSON.stringify(g.getTodoDetail('b')));
+  assert.strictEqual(d3.state, '完了');
+  assert.ok(d3.history.some((h) => h.value === '完了'));
+  assert.strictEqual(reads, 0);
+
+  // 定期実行のあと（画面のデータを先に作るとき）に、出ているスレッドの詳細も作っておく
+  const t = setup();
+  let reads2 = 0;
+  const rw2 = t.g.rowsWhere_;
+  t.g.rowsWhere_ = function () { reads2++; return rw2.apply(null, arguments); };
+  t.g.warmWebCaches_();
+  reads2 = 0;
+  const w = JSON.parse(JSON.stringify(t.g.getTodoDetail('b')));
+  assert.strictEqual(w.ok, true);
+  assert.strictEqual(w.mails.length, 1);
+  assert.strictEqual(reads2, 0);
 });
