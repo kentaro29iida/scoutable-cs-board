@@ -443,3 +443,17 @@ test('フォームの通知の会社名欄は、法人格がなくても会社�
   assert.strictEqual(g.agencyInText('Yellow の件で', ag3), null);
   assert.strictEqual(g.agencyInText('yell 様の件で', ag3).name, 'Yell');
 });
+
+test('送り主の表示名の会社名を使う。代理店の表示名なら代理店の名前にする（書き出しの「サポート様」などは会社にしない）', () => {
+  const ag2 = g.buildAgencyIndex([['PS-0001', 'サンプル代理店', 'サンプル'], ['PS-0004', 'ハヤテ・パートナーズ', '']]);
+  const c2 = Object.assign({}, ctx, {
+    agencyIndex: ag2, rules: Object.assign({}, rules, { '会社名にしない言葉': (rules['会社名にしない言葉'] || []).concat(['サポート']) })
+  });
+  const a = T({ subject: 'RE: 【スカウタブル】エラー発生', externalDomains: 'hayate-p.example', groups: 'cs-team@ourco.jp' });
+  const msgs = [
+    M({ threadId: a.threadId, date: '2026-12-01 09:00', fromEmail: 'yamada@hayate-p.example', fromName: 'ハヤテパートナーズ株式会社　山田', fromKind: '外部',
+        externalDomains: 'hayate-p.example', excerpt: 'お世話になっております。 サポート様 下記が届いておりますが', companyHints: 'サポート' }),
+  ];
+  const r = g.routeThreads([a], msgs, c2)[0];
+  assert.strictEqual(r.company, 'ハヤテ・パートナーズ');
+});

@@ -250,8 +250,10 @@ function routeThreads(threads, msgs, ctx) {
       }
     }
     if (!f.company) {
-      // 相手が代理店（ドメイン、または文中の代理店名。終わりの1文字の書き間違いも）なら、代理店の名前を会社にする
-      var ag = f.agency || agencyInText([t.subject].concat(list.map(function (m) { return m.excerpt; })).join(' '), ctx.agencyIndex);
+      // 相手が代理店（文中・送り主の表示名の代理店名、終わりの1文字の書き間違いも。なければドメイン）なら、代理店の名前を会社にする。
+      // 同じドメインを使うグループ会社があるので、文中の名前を先に見る
+      var agText = [t.subject].concat(list.map(function (m) { return (m.fromName || '') + ' ' + m.excerpt; })).join(' ');
+      var ag = agencyInText(agText, ctx.agencyIndex) || f.agency;
       if (ag && ag.id !== 'DIRECT') { f.company = { name: ag.name }; f.companyBy = '代理店（' + ag.name + '）'; }
     }
     var external = list.filter(function (m) { return m.fromKind === SENDER_KIND.EXTERNAL; });
@@ -508,9 +510,11 @@ function companyFromHints(subject, list, ctx) {
   (ctx.companies || []).forEach(function (d) { byKey[d.key] = d; });
   var hasForm = function (n) { return nameKey(n) !== cleanText(n).replace(/[\s・.,、。'"「」『』]/g, '').toLowerCase(); };
   var groups = [];
-  // 先方の新しいメールから
+  // 先方の新しいメールから。送り主の表示名（「ミナト商事株式会社 山田」）を本文の手がかりより先に
   list.slice().reverse().forEach(function (m) {
-    if (m.fromKind === SENDER_KIND.EXTERNAL) groups.push({ from: 'ext', names: String(m.companyHints || '').split('、') });
+    if (m.fromKind !== SENDER_KIND.EXTERNAL) return;
+    var fromName = companyHints(m.fromName || '').map(function (h) { return h.name; });
+    groups.push({ from: 'ext', names: fromName.concat(String(m.companyHints || '').split('、')) });
   });
   // フォームの通知（LP・お問い合わせ。送信元は noreply など自動）の「会社名」欄
   list.slice().reverse().forEach(function (m) {
