@@ -252,17 +252,19 @@ function render() {
   var b1 = el('b', null, String(c.overdue)); b1.style.color = '#9F1D12';
   counts.append(b1, ' 期限切れ　', el('b', null, String(c.today)), ' 今日　', el('b', null, String(c.later)), ' 明日以降');
 
-  document.getElementById('waitTitle').textContent = '先方待ち・社内待ち ' + d.board.waiting.length + '件';
+  // 上の一覧と同じ「CS／セールス／自分」の絞り込みを効かせる
+  var waiting = d.board.waiting.filter(roleOk);
+  document.getElementById('waitTitle').textContent = '先方待ち・社内待ち ' + waiting.length + '件';
   var wp = document.getElementById('waitPanel'); wp.textContent = '';
   // 種別（社内待ち・先方待ち）ごとに、追いかけの日が近い順
   var lastState = null;
-  d.board.waiting.slice().sort(function (a, b) {
+  waiting.slice().sort(function (a, b) {
     return (a.state === '社内待ち' ? 0 : 1) - (b.state === '社内待ち' ? 0 : 1) || String(a.followOn || '9').localeCompare(String(b.followOn || '9'));
   }).forEach(function (t) {
     if (t.state !== lastState) {
       lastState = t.state;
       var gh = el('div', 'grp', t.state);
-      gh.append(el('span', 'n', d.board.waiting.filter(function (x) { return x.state === t.state; }).length + '件'));
+      gh.append(el('span', 'n', waiting.filter(function (x) { return x.state === t.state; }).length + '件'));
       wp.append(gh);
     }
     var r = el('div', 'row click');
@@ -276,7 +278,7 @@ function render() {
       el('span', 'mut cell', (t.owner || '担当未定')), el('span', 'ch', '›'));
     clickable(r, t.threadId); wp.append(r);
   });
-  if (!d.board.waiting.length) wp.append(el('div', 'empty', '先方待ち・社内待ちはありません'));
+  if (!waiting.length) wp.append(el('div', 'empty', '先方待ち・社内待ちはありません'));
 
   document.getElementById('revTitle').textContent = '要確認 ' + d.reviews.length + '件';
   var rp = document.getElementById('revPanel'); rp.textContent = '';

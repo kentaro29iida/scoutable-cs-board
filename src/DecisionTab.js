@@ -43,7 +43,12 @@ function buildDecisionMatchTab() {
                autoRenew: String(r[O('auto_renew')]).toUpperCase() === 'TRUE' };
     });
     var win = Number(settings['決定報告と受注シートを結び付ける日数'] || 3);
-    var res = matchDecisions(decisions, orders, { before: win, after: win });
+    var holidays0 = String(settings['休業日（土日以外）'] || '').split(/[、,\s]+/)
+      .map(function (d) { return normalizeDateCell(d, tz); }).filter(function (d) { return d; });
+    var res = matchDecisions(decisions, orders, { before: win, after: win }, {
+      today: Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'), holidays: holidays0,
+      applyDays: Number(settings['申込から受注シートに載るまでの営業日数'] || 2)
+    });
 
     var rows = res.rows.map(function (r) {
       return [r.posted, r.sender, r.kind, r.company, r.operator, r.agency, r.media, r.amount, r.start, r.end,
@@ -131,7 +136,7 @@ function buildOrdersCheckTab() {
     }));
     res = res.concat(checkOrdersBilling(orders, contracts, {
       today: today, gapDays: Number(settings['満了日のずれを挙げる日数'] || 7),
-      waitDays: Number(settings['請求シートに載るのを待つ日数'] || 7)
+      waitDays: settingNumberOr_(settings['請求シートに載るのを待つ日数'], 7)
     }));
     replaceTextTab_(SHEETS.ORDERS_CHECK, ORDERS_CHECK_HEADER, res.map(function (x) {
       return [x.type, x.company, x.date, x.detail, x.threadId, x.orderRow, x.key];
@@ -142,4 +147,10 @@ function buildOrdersCheckTab() {
     log_('受注シートへの反映', res.length ? '確認' : 'OK', res.length, msg);
     return msg;
   });
+}
+
+/** 設定の数（空なら既定。0 も使える）。 */
+function settingNumberOr_(v, dflt) {
+  var n = Number(v);
+  return v === '' || v === null || v === undefined || isNaN(n) ? dflt : n;
 }

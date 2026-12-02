@@ -136,9 +136,13 @@ function boardPayload_(tz, now, today) {
   // 受注シート（orders）への反映漏れ（解約・申込）
   if (hasTab_(SHEETS.ORDERS_CHECK)) {
     var OC = function (k) { return headerIndex(ORDERS_CHECK_HEADER, k); };
+    // 決定報告の「記入漏れの候補」と同じ会社の「申込が受注シートにない」は、同じこと（受注シートに書く）なので1件にする
+    var missingCo = {};
+    reviews.forEach(function (x) { if (/^記入漏れの候補/.test(x.title) && x.company) missingCo[nameKey(x.company)] = true; });
     displayRows_(SHEETS.ORDERS_CHECK, ORDERS_CHECK_HEADER.length).forEach(function (r) {
       var key = r[OC('key')];
       if (resolved[key]) { hidden++; return; }
+      if (/^申込が受注シートにない/.test(r[OC('type')]) && missingCo[nameKey(r[OC('company')])]) return;
       var orderRow = r[OC('order_row')];
       reviews.push({ kind: '受注シートへの反映', key: key, threadId: r[OC('thread_id')], company: r[OC('company')],
                      title: r[OC('type')], detail: r[OC('detail')], date: r[OC('date')], orderRow: orderRow,

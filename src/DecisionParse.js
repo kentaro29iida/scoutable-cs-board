@@ -190,9 +190,10 @@ function markCancellations(decisions, posts, cancelWords, days) {
  * @param {Array<Object>} decisions markReposts・markCancellations を通したもの
  * @param {Array<Object>} orders データ_受注の行 {row, date, kind, company, key, start, end, autoRenew(true/false)}
  * @param {{before:number, after:number}} win 投稿日から何日前〜何日後の受注シートの行を同じ受注とみなすか
+ * @param {{today:string, applyDays:number, holidays:string[]}=} wait 記入を待つ日数（投稿から applyDays 営業日までは記入漏れにしない）
  * @return {{rows:Array<Object>, sheetOnly:Array<Object>, extraRows:Array<Object>}}
  */
-function matchDecisions(decisions, orders, win) {
+function matchDecisions(decisions, orders, win, wait) {
   var live = decisions.filter(function (d) { return d.kind && d.kind !== '取り込まない' && !d.superseded && !d.cancelled; });
   var keysOf = function (d) { return [nameKey(d.company), nameKey(d.operator)].filter(function (k) { return k; }); };
   var pairs = [];
@@ -223,7 +224,22 @@ function matchDecisions(decisions, orders, win) {
     if (d.superseded) { r.result = '再報告で置き換わった（' + d.superseded + '）'; return r; }
     if (d.cancelled) { r.result = '取り消し（' + d.cancelled + ' の投稿）'; return r; }
     var o = byDecision[live.indexOf(d)];
-    if (!o) { r.result = '記入漏れの候補（決定報告にあり、受注シートにない）'; return r; }
+    if (!o) {
+      // 同じ会社・同じ期間の別の報告（訂正の投稿・「ついか」の報告など）が受注シートの行と合っていれば、同じ受注
+      var twin = d.start && d.end && live.filter(function (x, j) {
+        return x !== d && byDecision[j] && x.start === d.start && x.end === d.end &&
+          keysOf(x).some(function (k) { return keysOf(d).indexOf(k) >= 0; });
+      })[0];
+      if (twin) {
+        r.orderRow = byDecision[live.indexOf(twin)].row;
+        r.result = '同じ受注の別の報告と合っている（' + twin.posted + ' の報告）';
+        return r;
+      }
+      var due = wait && wait.today ? addBusinessDays(String(d.posted).slice(0, 10), wait.applyDays || 2, wait.holidays || []) : '';
+      if (due && wait.today < due) { r.result = '受注シートへの記入待ち（' + due + ' まで）'; return r; }
+      r.result = '記入漏れの候補（決定報告にあり、受注シートにない）';
+      return r;
+    }
     r.orderRow = o.row;
     if (d.start && o.start && d.start !== o.start) r.notes.push('開始日：決定報告 ' + d.start + '／受注シート ' + o.start);
     if (d.end && o.end && d.end !== o.end) r.notes.push('終了日：決定報告 ' + d.end + '／受注シート ' + o.end);

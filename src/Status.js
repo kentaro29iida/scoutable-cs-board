@@ -153,6 +153,12 @@ function ruleState(list, ctx) {
            reason: from + '（' + last.date + '）' + (lastMap ? '。前に ' + (owner || 'こちら') + ' が返信している' : '') };
 }
 
+/** 別のスレッドで、その日時より後のいちばん早いやり取り（なければ null）。 */
+function laterTalk_(talks, threadId, since) {
+  return (talks || []).filter(function (x) { return x.threadId !== threadId && String(x.date) > String(since); })
+    .sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); })[0] || null;
+}
+
 /**
  * 人が決めた状態（画面の操作・元に戻す）を当てる。人が決めたあとに新しいメールが来ていなければ、人の状態を使う。
  * 人が「先方待ち」にしたものも、決めた日から追いかけの日数が過ぎたら「追いかけ」に戻す（ctx があるとき）。
@@ -203,6 +209,19 @@ function buildTodos(routed, msgsByThread, prev, manual, ctx) {
       }
     });
   });
+  // 会社と行き先ごとに、お客様とのやり取り（先方から・こちらからお客様あて）があったメール
+  var talkByCompanyRoute = {};
+  routed.forEach(function (r) {
+    var key = nameKey(r.company || '');
+    if (!key || skip.indexOf(r.route) >= 0) return;
+    (msgsByThread[r.threadId] || []).forEach(function (m) {
+      var ours = m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES || m.fromKind === SENDER_KIND.INTERNAL;
+      if (m.fromKind === SENDER_KIND.EXTERNAL || (ours && String(m.externalDomains || '').trim())) {
+        (talkByCompanyRoute[key + '|' + r.route] = talkByCompanyRoute[key + '|' + r.route] || [])
+          .push({ threadId: r.threadId, date: m.date, subject: m.subject || r.subject, fromUs: ours });
+      }
+    });
+  });
   routed.forEach(function (r) {
     if (skip.indexOf(r.route) >= 0) return;
     var list = msgsByThread[r.threadId] || [];
@@ -213,6 +232,16 @@ function buildTodos(routed, msgsByThread, prev, manual, ctx) {
           .sort(function (a, b) { return a.date.localeCompare(b.date); })[0] || null;
       }
     }));
+    // 先方待ち・追いかけでも、同じ会社と同じ行き先（CS 同士・セールス同士）の別のスレッドで、あとからやり取りがあれば完了
+    // （見積書の送り直し、別のスレッドでの先方の返事など。話はそちらで続いている）
+    if (key && (rule.state === TODO_STATE.WAIT_CLIENT || rule.state === TODO_STATE.FOLLOW)) {
+      var later = laterTalk_(talkByCompanyRoute[key + '|' + r.route], r.threadId, rule.since);
+      if (later) {
+        rule = { state: TODO_STATE.DONE, owner: rule.owner, since: later.date, followOn: '',
+                 reason: 'あとから同じ会社と別のスレッドでやり取りがあった（' + later.date + (later.fromUs ? ' こちらから' : ' 先方から') +
+                   '「' + String(later.subject).slice(0, 40) + '」）' };
+      }
+    }
     var eff = effectiveState(rule, manual[r.threadId], r.lastDate, ctx);
     // 担当を人が直していれば、それを使う
     var ownerFixed = /担当/.test(r.fixed || '');

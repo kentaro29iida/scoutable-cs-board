@@ -469,3 +469,15 @@ test('不達の知らせで抜粋の終わりにアドレスが切れていて�
   assert.strictEqual(r.company, '架空工業株式会社');
   assert.match(r.companyBy, /抜粋で途中まで/);
 });
+
+test('CS とセールスの話題が混ざっていても、こちらがもう返信していれば、最後に返信した側に置く', () => {
+  const a = T({ subject: '継続とログインの件', starterKind: '外部', groups: 'cs-team@ourco.jp,sales-team@ourco.jp', externalDomains: 'kaku.example' });
+  const msgs = [
+    M({ threadId: a.threadId, date: '2026-12-01 09:00', fromEmail: 'x@kaku.example', fromKind: '外部', excerpt: '架空工業です。見積と、ログインできない件もお願いします' }),
+    M({ threadId: a.threadId, date: '2026-12-01 10:00', fromEmail: 'cs1@ourco.jp', fromKind: 'CS', excerpt: 'ログインの件はこちらで確認します' }),
+    M({ threadId: a.threadId, date: '2026-12-01 11:00', fromEmail: 'x@kaku.example', fromKind: '外部', excerpt: 'ありがとうございます。見積の件も引き続きお願いします' }),
+  ];
+  const r = route([a], msgs);
+  assert.strictEqual(r[a.threadId].route, 'CS');
+  assert.match(r[a.threadId].reason, /混ざっている。最後に返信した CS へ/);
+});

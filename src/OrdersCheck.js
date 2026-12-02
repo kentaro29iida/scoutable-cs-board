@@ -200,6 +200,8 @@ function checkChatChanges(msgs, orders, contracts, ctx) {
  * @param {Object} ctx {today, gapDays: 満了日のずれを挙げる日数, waitDays: 始まる前の受注を請求シートに載るまで待つ日数}
  */
 function checkOrdersBilling(orders, contracts, ctx) {
+  // 0 も使える（0 = 開始日になるまで待つ）
+  var waitDays = ctx.waitDays === 0 || ctx.waitDays ? ctx.waitDays : 7;
   var latestByKey = {};
   orders.forEach(function (o) {
     if (!o.key || !o.end) return;
@@ -212,7 +214,7 @@ function checkOrdersBilling(orders, contracts, ctx) {
     var c = contracts[key];
     var where = '受注シート ' + (o.start || '') + '〜' + o.end + '（' + o.row + '行目）';
     if (!c || !c.billingIds) {
-      if (o.start && o.start > addDays_(ctx.today, ctx.waitDays || 7)) return; // まだ先の受注は、請求シートに載るのを待つ
+      if (o.start && o.start > addDays_(ctx.today, waitDays)) return; // まだ先の受注は、請求シートに載るのを待つ
       out.push({ type: ORDERS_CHECK_TYPE.NO_BILLING, key: 'orders:nobill|' + key + '|' + o.end, company: o.company, date: o.start || '',
                  detail: where + '。請求シートにこの会社がない', threadId: '', orderRow: o.row });
       return;
@@ -225,7 +227,7 @@ function checkOrdersBilling(orders, contracts, ctx) {
                    '（請求が続く、または継続の受注が受注シートにない）', threadId: '', orderRow: o.row });
     } else if (diff < -(ctx.gapDays || 7)) {
       // 次の期間（継続）がまだ始まっていなければ、請求シートに載るのを待つ
-      if (o.start && o.start > addDays_(ctx.today, ctx.waitDays || 7)) return;
+      if (o.start && o.start > addDays_(ctx.today, waitDays)) return;
       out.push({ type: ORDERS_CHECK_TYPE.BILL_EARLIER, key: 'orders:billearly|' + key + '|' + o.end + '|' + c.billingEnd, company: o.company,
                  date: c.billingEnd, detail: where + '／請求シート ' + c.billingIds + ' の満了日 ' + c.billingEnd + '（請求の更新漏れ）', threadId: '', orderRow: o.row });
     }

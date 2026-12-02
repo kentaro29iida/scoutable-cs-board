@@ -130,3 +130,20 @@ test('照合：自動更新の食い違い（決定報告に書いてあると�
   assert.strictEqual(by['株式会社カワベ'].result, '一致');
   assert.strictEqual(by['株式会社ヒカリ'].result, '一致');
 });
+
+test('記入漏れの候補：同じ会社・同じ期間の別の報告が受注シートと合っていれば出さない。投稿から2営業日は記入を待つ', () => {
+  const decisions = [
+    D({ posted: '2026-11-02 11:00', company: '株式会社ミナト', start: '2026-11-03', end: '2027-02-02' }),
+    D({ posted: '2026-11-05 15:00', company: '株式会社ミナト', kind: '延長か新規かを判定', start: '2026-11-03', end: '2027-02-02' }),
+    D({ posted: '2026-12-02 12:00', company: '株式会社ソラ' }),
+  ];
+  const orders = [O({ row: 20, date: '2026-11-05', company: '株式会社ミナト', start: '2026-11-03', end: '2027-02-02' })];
+  const wait = { today: '2026-12-03', applyDays: 2, holidays: [] };
+  const rows = J(g.matchDecisions(decisions, orders, { before: 3, after: 3 }, wait)).rows;
+  assert.match(rows[0].result, /^同じ受注の別の報告と合っている/);
+  assert.strictEqual(rows[0].orderRow, 20);
+  assert.strictEqual(rows[1].result, '一致');
+  assert.strictEqual(rows[2].result, '受注シートへの記入待ち（2026-12-04 まで）');
+  const later = J(g.matchDecisions(decisions, orders, { before: 3, after: 3 }, Object.assign({}, wait, { today: '2026-12-04' }))).rows;
+  assert.match(later[2].result, /^記入漏れの候補/);
+});

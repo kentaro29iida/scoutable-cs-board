@@ -156,3 +156,22 @@ test('フォームの通知：同じ会社に別のメールで連絡してい�
   assert.strictEqual(by.h.state, '完了の候補');
   assert.strictEqual(J(g.buildTodos(routed, msgs, {}, {}, ctx('2026-12-03'))).todos.filter((t) => t.threadId === 'h')[0].state, '未着手');
 });
+
+test('先方待ち・追いかけでも、同じ会社・同じ行き先の別のスレッドであとからやり取りがあれば完了。行き先が違えばそのまま', () => {
+  const ext = (o) => Object.assign(o, { externalDomains: 'minato.example' });
+  const routed = [
+    { threadId: 'p', route: 'セールス', subject: '見積書の確認', company: 'ミナト株式会社', lastDate: '2026-12-01 10:00' },
+    { threadId: 'q', route: 'セールス', subject: '再送 見積書の確認', company: 'ミナト株式会社', lastDate: '2026-12-02 10:00' },
+    { threadId: 'r', route: 'CS', subject: 'ログインの件', company: 'ミナト株式会社', lastDate: '2026-12-01 09:00' },
+  ];
+  const msgs = {
+    p: [ext(M('2026-12-01 10:00', 'sales1@ourco.jp', 'セールス', '見積書をお送りします。ご確認ください'))],
+    q: [ext(M('2026-12-02 10:00', 'sales1@ourco.jp', 'セールス', '再送いたします。ご確認ください'))],
+    r: [ext(M('2026-12-01 09:00', 'cs1@ourco.jp', 'CS', '手順をお送りします。ご確認ください'))],
+  };
+  const by = Object.fromEntries(J(g.buildTodos(routed, msgs, {}, {}, ctx('2026-12-03'))).todos.map((t) => [t.threadId, t]));
+  assert.strictEqual(by.p.state, '完了');
+  assert.match(by.p.reason, /別のスレッドでやり取りがあった（2026-12-02 10:00 こちらから/);
+  assert.strictEqual(by.q.state, '先方待ち');
+  assert.strictEqual(by.r.state, '追いかけ'); // CS のスレッドは、セールスのやり取りでは消さない
+});

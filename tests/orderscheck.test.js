@@ -106,3 +106,9 @@ test('解約の停止日を会社ごとにまとめる（いちばん新しい�
   assert.strictEqual(r[g.nameKey('株式会社ミナト')].stop, '2026-12-31');
   assert.strictEqual(r[g.nameKey('株式会社ミナト')].day, '2026-11-20');
 });
+
+test('請求シートに載るのを待つ日数 0：開始日になるまでは「請求シートにない」を出さない', () => {
+  const orders = [{ row: 1, key: 'a', company: 'A社', start: '2026-12-07', end: '2027-01-06' }];
+  assert.strictEqual(g.checkOrdersBilling(orders, {}, { today: '2026-12-02', gapDays: 7, waitDays: 0 }).length, 0);
+  assert.strictEqual(g.checkOrdersBilling(orders, {}, { today: '2026-12-07', gapDays: 7, waitDays: 0 }).length, 1);
+});

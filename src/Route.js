@@ -325,7 +325,15 @@ function routeThreads(threads, msgs, ctx) {
           baseWhy = (base === ROUTE.CS ? 'CS' : 'セールス') + 'が返信しているスレッド';
         }
       }
-      if (cs && sales) { route = ROUTE.CHECK; reason = 'CS の話題（「' + cs + '」）とセールスの話題（「' + sales + '」）が混ざっている'; }
+      if (cs && sales) {
+        // 混ざっていても、こちらの誰かがもう返信していれば、最後に返信した人の側（CS／セールス）で受け持つ
+        var mixedBy = list.filter(function (m) { return m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES; }).pop();
+        var mixed = 'CS の話題（「' + cs + '」）とセールスの話題（「' + sales + '」）が混ざっている';
+        if (mixedBy) {
+          route = mixedBy.fromKind === SENDER_KIND.CS ? ROUTE.CS : ROUTE.SALES;
+          reason = mixed + '。最後に返信した' + (route === ROUTE.CS ? ' CS ' : 'セールス') + 'へ';
+        } else { route = ROUTE.CHECK; reason = mixed; }
+      }
       else if (cs) { route = ROUTE.CS; reason = '「' + cs + '」' + (base && base !== ROUTE.CS ? '（' + baseWhy + '。言葉で CS へ）' : ''); }
       else if (sales) { route = ROUTE.SALES; reason = '「' + sales + '」' + (base && base !== ROUTE.SALES ? '（' + baseWhy + '。言葉でセールスへ）' : ''); }
       else if (base) { route = base; reason = baseWhy; }
