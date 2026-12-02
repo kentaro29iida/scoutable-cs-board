@@ -3357,7 +3357,7 @@ var QUOTE_HEADER = [
  * @param {Object} ctx {words: 見積もりの言葉, requestWords: 見積もり依頼の言葉, sentWords: 見積もり提出の言葉,
  *   companies: buildCompanyDictionary の結果, knownDomains: ドメイン → 会社名, agencyByDomain: ドメイン → {id, name},
  *   ignoreDomains: 会社のドメインにしないもの（フリーメール・フォームのサービス）, routeCompany: スレッドID → 振り分けで決まった会社名,
- *   notCompanyWords: 会社名にしない言葉（自社名など）}
+ *   notCompanyWords: 会社名にしない言葉（自社名など）, memberNames: メールアドレス → 設定_メンバーの氏名}
  * @return {Array<Object>} スレッドごと {threadId, company, key, agency, domain, quoteDate（最初の提出）, lastQuoteDate（最後の提出）,
  *   requestDate（最後の依頼）,
  *   lastDate, subject, owner, rfc, requestRfc}。依頼も提出もないスレッドは出さない
@@ -3432,7 +3432,9 @@ function quoteThreadsFromMails(msgs, ctx) {
       lastQuoteDate: lastSent ? String(lastSent.date).slice(0, 10) : '',
       requestDate: lastReq ? String(lastReq.date).slice(0, 10) : '',
       lastDate: String(list[list.length - 1].date).slice(0, 10),
-      subject: (firstSent || lastReq).subject, owner: mine ? (mine.fromName || '') : '',
+      subject: (firstSent || lastReq).subject,
+      // 担当は設定_メンバーの氏名（見積もりツールの通知は送信元の名前が空なので、アドレスから引く）
+      owner: mine ? ((ctx.memberNames || {})[String(mine.fromEmail || '').toLowerCase()] || mine.fromName || '') : '',
       rfc: (firstSent || lastReq).rfc || '', requestRfc: lastReq ? (lastReq.rfc || '') : ''
     });
   });
@@ -3613,7 +3615,8 @@ function buildQuoteTab() {
 
     var Q = function (k) { return headerIndex(QUOTE_MAIL_HEADER, k); };
     var msgs = (hasTab_(SHEETS.QUOTE_MAILS) ? displayRows_(SHEETS.QUOTE_MAILS, QUOTE_MAIL_HEADER.length) : []).map(function (r) {
-      return { threadId: r[Q('thread_id')], date: normalizeDateTime(r[Q('date')]), fromName: r[Q('from_name')], fromKind: r[Q('from_kind')],
+      return { threadId: r[Q('thread_id')], date: normalizeDateTime(r[Q('date')]), fromName: r[Q('from_name')], fromEmail: r[Q('from_email')],
+               fromKind: r[Q('from_kind')],
                externalDomains: r[Q('external_domains')], subject: r[Q('subject')], attachmentNames: r[Q('attachment_names')],
                snippet: r[Q('snippet')], excluded: r[Q('excluded')], rfc: r[Q('rfc_message_id')] };
     });
@@ -3622,12 +3625,15 @@ function buildQuoteTab() {
       var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
       displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length).forEach(function (r) { if (r[R('company')]) routeCompany[r[R('thread_id')]] = r[R('company')]; });
     }
+    var memberNames = {};
+    activeMembers_().forEach(function (m) { if (m.email) memberNames[m.email] = m.name; });
     var ignore = [].concat(rules['フリーメール'] || [], rules['CSへ（送信元）'] || [], rules['セールスへ（送信元）'] || [], rules['対応不要（送信元）'] || [])
       .map(function (a) { return String(a).indexOf('@') >= 0 ? String(a).split('@')[1] : a; });
     var threads = quoteThreadsFromMails(msgs, {
       words: rules['見積もりの言葉'] || [], requestWords: rules['見積もり依頼の言葉'] || [], sentWords: rules['見積もり提出の言葉'] || [],
       companies: companyDictionary_(), knownDomains: knownDomains_(), agencyByDomain: agencyByDomain_(),
-      ignoreDomains: ignore, routeCompany: routeCompany, notCompanyWords: rules['会社名にしない言葉'] || []
+      ignoreDomains: ignore, routeCompany: routeCompany, notCompanyWords: rules['会社名にしない言葉'] || [],
+      memberNames: memberNames
     });
 
     var currentKeys = {};
