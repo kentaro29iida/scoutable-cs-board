@@ -30,7 +30,7 @@ function knownDomains_() {
 function dealOwners_() {
   // Zoho 商談（約1,000行）は週1回しか変わらないので、商談のタブが変わるまで覚えておく（メンバーの変更は10分で効く）
   var props = PropertiesService.getScriptProperties().getProperties();
-  return webCache_('dealOwners|' + tabsVersion_(props, [SHEETS.ZOHO_DEALS]), 600, dealOwnersRead_);
+  return webCache_('dealOwners|' + tabsVersion(props, [SHEETS.ZOHO_DEALS]), 600, dealOwnersRead_);
 }
 
 function dealOwnersRead_() {
@@ -184,7 +184,7 @@ function displayRows_(sheetName, width) {
 var RUN_ROWS_ = {};
 
 /** そのタブについて覚えた中身を捨てる（書いたあと。名前がなければ全部）。 */
-function forgetRunRows_(sheetName) {
+function forgetRunRows(sheetName) {
   Object.keys(RUN_ROWS_).forEach(function (k) {
     if (!sheetName || k.indexOf(sheetName + '|') === 0) delete RUN_ROWS_[k];
   });

@@ -74,8 +74,10 @@ function scheduledDecisions() {
 function scheduledSheets() {
   runScheduled_('sheets', 'シートの読み直し', function () {
     var props = PropertiesService.getScriptProperties();
+    // 1日1回、終わって日がたったスレッドのメールを保管のタブへ移す（毎回読むデータ_メールを小さく保つ）
+    var archived = runStep_('古いメールの保管', archiveOldMailDaily).message;
     // 「追いかけ」は時間がたつだけで変わるので、やることの更新は毎回する
-    var todo = runStep_('やることの更新', buildTodoTab).message;
+    var todo = (archived ? archived + ' ／ ' : '') + runStep_('やることの更新', buildTodoTab).message;
     // 決定報告：平日の日中は scheduledDecisions が細かく読むので、ここでは時間外の分だけ読む
     var settings = getGeneralSettings();
     var decisionsElsewhere = decisionWindowOpen_(settings, new Date()) &&

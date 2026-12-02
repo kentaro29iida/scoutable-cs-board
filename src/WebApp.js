@@ -123,7 +123,7 @@ function boardTodos_(settings, tz, today, props) {
  */
 function boardPart_(props) {
   return function (name, sheets, fn, extra) {
-    return webCache_('bp|' + name + '|' + tabsVersion_(props, sheets) + (extra ? '|' + extra : ''), 21600, fn);
+    return webCache_('bp|' + name + '|' + tabsVersion(props, sheets) + (extra ? '|' + extra : ''), 21600, fn);
   };
 }
 
@@ -269,7 +269,7 @@ function setTodoStateFromWeb(threadId, state, expected) {
   }
   // 入力_状態に1行足すだけ（やることのタブは作り直さない。画面には重ねて出し、次の自動の更新でタブにも入る）
   var at = Utilities.formatDate(new Date(), boardTimeZone_(), 'yyyy-MM-dd HH:mm');
-  appendOneRow_(SHEETS.MANUAL_STATES, MANUAL_HEADER, [at, threadId, state, me.name || me.email, '画面から']);
+  appendOneRow(SHEETS.MANUAL_STATES, MANUAL_HEADER, [at, threadId, state, me.name || me.email, '画面から']);
   return { ok: true, message: '「' + state + '」にしました', before: cur };
 }
 
@@ -333,6 +333,12 @@ function getTodoDetail(threadId) {
   if (String(threadId).indexOf(CHAT_TODO_PREFIX) === 0) return chatTodoDetail_(threadId, me);
   var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
   var r = (rowsWhere_(SHEETS.ROUTES, ROUTE_HEADER.length, R('thread_id'), threadId)[0] || {}).values;
+  // 古くなって保管のタブへ移したスレッドは、保管のタブから読む（見るだけ。直すのは、続きのメールが来て戻ってから）
+  var archived = false;
+  if (!r && hasTab_(ARCHIVE_SHEETS.ROUTES)) {
+    r = (rowsWhere_(ARCHIVE_SHEETS.ROUTES, ROUTE_HEADER.length, R('thread_id'), threadId)[0] || {}).values;
+    archived = !!r;
+  }
   if (!r) return { ok: false, message: 'このスレッドは見つかりませんでした。画面を読み直してください' };
   var T = function (k) { return headerIndex(TODO_HEADER, k); };
   var todo = (rowsWhere_(SHEETS.TODOS, TODO_HEADER.length, T('thread_id'), threadId)[0] || {}).values;
@@ -340,7 +346,7 @@ function getTodoDetail(threadId) {
   var eff = todo ? todoStateNow_(threadId, todo) : null;
 
   var M = function (k) { return headerIndex(MAIL_HEADER, k); };
-  var mails = rowsWhere_(SHEETS.MAILS, MAIL_HEADER.length, M('thread_id'), threadId)
+  var mails = rowsWhere_(archived ? ARCHIVE_SHEETS.MAILS : SHEETS.MAILS, MAIL_HEADER.length, M('thread_id'), threadId)
     .map(function (x) { return x.values; })
     .filter(function (x) { return !x[M('excluded')]; })
     .map(function (x) {
@@ -353,14 +359,14 @@ function getTodoDetail(threadId) {
 
   // 会社を覚えさせられるドメイン：先方のドメインから、フリーメールと代理店を除いたもの
   var TH = function (k) { return headerIndex(THREAD_HEADER, k); };
-  var th = (rowsWhere_(SHEETS.THREADS, THREAD_HEADER.length, TH('thread_id'), threadId)[0] || {}).values;
+  var th = (rowsWhere_(archived ? ARCHIVE_SHEETS.THREADS : SHEETS.THREADS, THREAD_HEADER.length, TH('thread_id'), threadId)[0] || {}).values;
   var rules = webRouteRules_();
   // 開くたびに設定_代理店・入力_ドメインの会社を読まないよう、しばらく覚えておく
   var agencyDomains = webCache_('agencyByDomain', 300, agencyByDomain_);
   var domains = String(th ? th[TH('external_domains')] : '').split(/[、,\s]+/).filter(function (d) {
     return d && !agencyDomains[d] && !addressIn_('x@' + d, rules['フリーメール'] || []);
   });
-  var known = webCache_('knownDomains|' + tabsVersion_(PropertiesService.getScriptProperties().getProperties(), [SHEETS.DOMAIN_COMPANIES]),
+  var known = webCache_('knownDomains|' + tabsVersion(PropertiesService.getScriptProperties().getProperties(), [SHEETS.DOMAIN_COMPANIES]),
     21600, knownDomains_);
 
   var F = ROUTE_FIX_HEADER;
@@ -376,7 +382,7 @@ function getTodoDetail(threadId) {
     ok: true,
     threadId: threadId,
     subject: r[R('subject')],
-    route: route, routeReason: r[R('reason')],
+    route: route, routeReason: r[R('reason')] + (archived ? '（古いスレッドなので保管のタブから表示しています）' : ''),
     company: r[R('company')], companyBy: r[R('company_by')], agency: r[R('agency')],
     owner: todo ? todo[T('owner')] : r[R('owner')],
     fixed: r[R('fixed')], ownerBy: r[R('owner_by')],
@@ -387,7 +393,7 @@ function getTodoDetail(threadId) {
     mails: mails.map(function (m) { delete m.rfcId; return m; }),
     history: history.slice(0, 20),
     canOperate: !!todo && canOperate(me.role, route),
-    canFix: canFixRoute(me.role, route)
+    canFix: !archived && canFixRoute(me.role, route)
   };
 }
 
@@ -633,7 +639,7 @@ function resolveReviewFromWeb(key, action, note) {
   if (!key || String(key).length > 2000) throw new Error('キーが正しくありません');
   var at = Utilities.formatDate(new Date(), boardTimeZone_(), 'yyyy-MM-dd HH:mm:ss');
   // 1行足すだけ（ロックを待たない。1時間おきの読み直しが動いていても待たせない）
-  appendOneRow_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER,
+  appendOneRow(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER,
     [at, /^thread:/.test(key) ? 'メールの振り分け' : /^orders:/.test(key) ? '受注シートへの反映' : '決定報告と受注シート', key, action, me.name || me.email,
       String(note || '').slice(0, 200)]);
   return { ok: true, message: action === '確認済み' ? '完了にしました（要確認から外れます）' :
@@ -769,7 +775,7 @@ function getPipelineData(clientVersion) {
  * （「完了」を押したり、メールを取り込んだりしただけでは作り直さない）。
  */
 function pipelineVersion_(props, today) {
-  return tabsVersion_(props, [SHEETS.TODOS, SHEETS.CONTRACTS, SHEETS.YOMI, SHEETS.QUOTES]) + '|' + today;
+  return tabsVersion(props, [SHEETS.TODOS, SHEETS.CONTRACTS, SHEETS.YOMI, SHEETS.QUOTES]) + '|' + today;
 }
 
 /** ヨミと契約中の画面のデータの本体（全員で使い回す）。 */

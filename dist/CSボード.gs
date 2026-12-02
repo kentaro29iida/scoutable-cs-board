@@ -45,6 +45,7 @@ function onOpen() {
     .addItem('振り分けの確認シートを作る（CS 用）', 'menuCreateRouteCheck')
     .addItem('振り分けの確認を集計する', 'menuSummarizeRouteCheck')
     .addItem('やることの状態を更新する', 'menuBuildTodos')
+    .addItem('古いメールを保管のタブへ移す', 'menuArchiveOldMail')
     .addItem('自動の変更を元に戻す（番号を入力）', 'menuUndoAutoChange')
     .addItem('決定報告を読み取って照合する', 'menuImportDecisionChat')
     .addItem('チャットの依頼を読み取る', 'menuImportChatRequests')
@@ -149,6 +150,10 @@ function menuSummarizeRouteCheck() {
   SpreadsheetApp.getUi().alert(runStep_('振り分けの確認', summarizeRouteCheck).message);
 }
 
+function menuArchiveOldMail() {
+  SpreadsheetApp.getUi().alert(runStep_('古いメールの保管', archiveOldMail).message);
+}
+
 function menuBuildTodos() {
   SpreadsheetApp.getUi().alert(runStep_('やることの更新', buildTodoTab).message);
 }
@@ -175,6 +180,203 @@ function menuImportDecisionChat() {
   var b = a.ok ? runStep_('決定報告の照合', buildDecisionMatchTab) : null;
   var c = runStep_('受注シートへの反映', buildOrdersCheckTab);
   SpreadsheetApp.getUi().alert(a.message + (b ? '\n' + b.message : '') + '\n' + c.message);
+}
+
+// ===== Archive.js =====
+/**
+ * 古いメールを保管用のタブへ移す（データ_メールが1日約200件ずつ増え、振り分け・やることの更新が全件を読むため）。
+ *
+ * - 移すもの：最後のメールから「メールを保管に移す日数」（設定_全般）たち、やることが完了（または、やることにしない行き先）のスレッド。
+ *   未着手・対応中・先方待ち・追いかけなど、まだ片づいていないスレッドは移さない。
+ * - 移す先：データ_メール・データ_スレッド・データ_振り分けの行を、それぞれの「_保管」のタブへ。やることの行は除くだけ
+ *   （人が決めた状態は入力_状態に残る）。
+ * - 解約の停止日：移す前に、データ_解約の停止日に書き残す（契約のまとめは、こちらも見る）。
+ * - 保管したスレッドに新しいメールが来たら、取り込みのときに元のタブへ戻す（restoreArchivedThreads）。
+ * - 書くのは CSボード自身のタブだけ。Gmail の原本はそのまま。
+ */
+
+var ARCHIVE_SHEETS = {
+  MAILS: 'データ_メール_保管',
+  THREADS: 'データ_スレッド_保管',
+  ROUTES: 'データ_振り分け_保管',
+  CANCELS: 'データ_解約の停止日'
+};
+var CANCEL_SAVED_HEADER = ['会社の照合キー (key)', '会社 (company)', '申請の日 (day)', '停止日 (stop)', 'スレッドID (thread_id)'];
+var ARCHIVE_DAY_KEY_ = 'ARCHIVE_DAY';
+
+/**
+ * 保管に移すスレッドを選ぶ。
+ * @param {Array<{threadId:string, lastDate:string}>} threads データ_スレッドの行
+ * @param {Object<string,string>} todoStates スレッドID → やることの状態（やることにしていないスレッドはない）
+ * @param {string} cutoff 'yyyy-MM-dd'。最後のメールがこの日より前のものが候補
+ * @return {Object<string,boolean>} 移すスレッドID
+ */
+function pickArchiveThreads(threads, todoStates, cutoff) {
+  var out = {};
+  threads.forEach(function (t) {
+    if (!t.threadId || !t.lastDate || String(t.lastDate).slice(0, 10) >= cutoff) return;
+    var st = todoStates[t.threadId];
+    if (st && st !== TODO_STATE.DONE) return; // まだ片づいていない
+    out[t.threadId] = true;
+  });
+  return out;
+}
+
+/**
+ * 書き残した解約の停止日と、いまのメールから読んだ停止日を合わせる（会社ごとに、申請の日が新しいほう）。
+ * @param {Object<string,Object>} saved 照合キー → {stop, day, company, threadId}
+ * @param {Object<string,Object>} current cancelStops の結果
+ */
+function mergeCancelStops(saved, current) {
+  var out = {};
+  [saved || {}, current || {}].forEach(function (src) {
+    Object.keys(src).forEach(function (k) {
+      if (!out[k] || String(src[k].day) >= String(out[k].day)) out[k] = src[k];
+    });
+  });
+  return out;
+}
+
+/** データ_解約の停止日を、照合キー → {stop, day, company, threadId} で読む。 */
+function savedCancelStops_() {
+  var out = {};
+  if (!hasTab_(ARCHIVE_SHEETS.CANCELS)) return out;
+  displayRows_(ARCHIVE_SHEETS.CANCELS, CANCEL_SAVED_HEADER.length).forEach(function (r) {
+    out[r[0]] = { company: r[1], day: r[2], stop: r[3], threadId: r[4] };
+  });
+  return out;
+}
+
+/**
+ * 契約のまとめに使う解約の停止日（保管に移す前に書き残した分と、いまのメールから読んだ分）。
+ * @param {string[]} cancelWords 設定_振り分けの「解約申請の件名」
+ */
+function allCancelStops(cancelWords) {
+  var current = {};
+  if (hasTab_(SHEETS.ROUTES) && hasTab_(SHEETS.MAILS)) {
+    var mail = threadsAndCsMails();
+    current = cancelStops(mail.threads, mail.csMails, cancelWords);
+  }
+  return mergeCancelStops(savedCancelStops_(), current);
+}
+
+/** 1日1回だけ動かす（シートの読み直しの定期実行から呼ぶ）。今日もう動いていれば何もしない。 */
+function archiveOldMailDaily() {
+  var settings = getGeneralSettings();
+  var tz = boardTimeZone_(settings);
+  var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty(ARCHIVE_DAY_KEY_) === today) return '';
+  var msg = archiveOldMail();
+  props.setProperty(ARCHIVE_DAY_KEY_, today);
+  return msg;
+}
+
+/** 古いメールを保管用のタブへ移す（メニュー・定期実行から）。 */
+function archiveOldMail() {
+  var settings = getGeneralSettings();
+  var days = Number(settings['メールを保管に移す日数'] || 0);
+  if (!days) return '古いメールの保管：設定_全般の「メールを保管に移す日数」が空なので、移していません';
+  var tz = boardTimeZone_(settings);
+  var cutoff = Utilities.formatDate(new Date(Date.now() - days * 86400000), tz, 'yyyy-MM-dd');
+  // 振り分け・やることの作り直し（シートのロック）と、メールの取り込み（メールのロック）の両方を止めてから動かす。
+  // 途中で読まれると、半分だけのタブを読まれてしまうため
+  return withLock_(function () {
+    return withLock_(function () { return archiveOldMailLocked_(cutoff, days); }, 'mail');
+  });
+}
+
+function archiveOldMailLocked_(cutoff, days) {
+  var TH = function (k) { return headerIndex(THREAD_HEADER, k); };
+  var threadRows = displayRows_(SHEETS.THREADS, THREAD_HEADER.length);
+  var T = function (k) { return headerIndex(TODO_HEADER, k); };
+  var todoRows = displayRows_(SHEETS.TODOS, TODO_HEADER.length);
+  var states = {};
+  todoRows.forEach(function (r) { states[r[T('thread_id')]] = r[T('state')]; });
+  var old = pickArchiveThreads(threadRows.map(function (r) {
+    return { threadId: r[TH('thread_id')], lastDate: normalizeDateTime(r[TH('last_date')]) };
+  }), states, cutoff);
+  var n = Object.keys(old).length;
+  if (!n) return '古いメールの保管：' + days + '日より前に終わったスレッドはありません';
+
+  // 1. 解約の停止日を書き残す（移したあとは、いまのメールから読めなくなるため）
+  var rules = routeRulesFrom(readTable_(SHEETS.ROUTE_RULES));
+  var mail = threadsAndCsMails();
+  var stops = mergeCancelStops(savedCancelStops_(), cancelStops(mail.threads, mail.csMails, rules['解約申請の件名'] || []));
+  replaceTextTab_(ARCHIVE_SHEETS.CANCELS, CANCEL_SAVED_HEADER, Object.keys(stops).sort().map(function (k) {
+    var s = stops[k]; return [k, s.company || '', s.day || '', s.stop || '', s.threadId || ''];
+  }));
+
+  // 2. 保管のタブに先に書く（途中で止まっても、元のタブから消えるだけにならないように）
+  var M = function (k) { return headerIndex(MAIL_HEADER, k); };
+  var mailRows = displayRows_(SHEETS.MAILS, MAIL_HEADER.length);
+  var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
+  var routeRows = displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length);
+  var isOld = function (col) { return function (r) { return !!old[r[col]]; }; };
+  var notOld = function (col) { return function (r) { return !old[r[col]]; }; };
+  var movedMails = mailRows.filter(isOld(M('thread_id')));
+  archiveRows_(ARCHIVE_SHEETS.MAILS, MAIL_HEADER, movedMails, M('message_id'), false);
+  archiveRows_(ARCHIVE_SHEETS.THREADS, THREAD_HEADER, threadRows.filter(isOld(TH('thread_id'))), TH('thread_id'), true);
+  archiveRows_(ARCHIVE_SHEETS.ROUTES, ROUTE_HEADER, routeRows.filter(isOld(R('thread_id'))), R('thread_id'), true);
+
+  // 3. 元のタブから除く（やることは除くだけ。人が決めた状態は入力_状態に残る）
+  replaceTextTab_(SHEETS.MAILS, MAIL_HEADER, mailRows.filter(notOld(M('thread_id'))));
+  replaceTextTab_(SHEETS.THREADS, THREAD_HEADER, threadRows.filter(notOld(TH('thread_id'))));
+  replaceTextTab_(SHEETS.ROUTES, ROUTE_HEADER, routeRows.filter(notOld(R('thread_id'))));
+  replaceTextTab_(SHEETS.TODOS, TODO_HEADER, todoRows.filter(notOld(T('thread_id'))));
+
+  var msg = '古いメールの保管：' + days + '日より前に終わったスレッド ' + n + '件（メール ' + movedMails.length + '件）を保管のタブへ移した。' +
+    '残り メール ' + (mailRows.length - movedMails.length) + '件・スレッド ' + (threadRows.length - n) + '件';
+  log_('古いメールの保管', 'OK', n, msg);
+  return msg;
+}
+
+/**
+ * 保管のタブに行を足す。同じキーの行がすでにあれば、upsert なら書き換え、そうでなければ足さない。
+ * （保管から戻したスレッドを、もう一度保管するときに重ならないように）
+ */
+function archiveRows_(sheetName, header, rows, keyCol, upsert) {
+  if (!rows.length) return;
+  var sh = board_().getSheetByName(sheetName);
+  var at = {};
+  if (sh && sh.getLastRow() > 1) {
+    sh.getRange(2, keyCol + 1, sh.getLastRow() - 1, 1).getDisplayValues().forEach(function (r, i) { if (r[0]) at[r[0]] = i + 2; });
+  }
+  var add = [];
+  rows.forEach(function (r) {
+    var rowNo = at[r[keyCol]];
+    if (!rowNo) { add.push(r); return; }
+    if (upsert) sh.getRange(rowNo, 1, 1, header.length).setNumberFormat('@').setValues(safeRows_([r]));
+  });
+  appendDataRows_(sheetName, header, add);
+}
+
+/**
+ * 新しく取り込んだメールのうち、保管したスレッドのものがあれば、そのスレッドを元のタブへ戻す
+ * （メールをデータ_メールへ写し、スレッドの行を返す。スレッドの続きを、最初からのやり取りとして振り分けるため）。
+ * 保管のタブの行は残す（次にまた保管するとき、重ならないように書き換える）。
+ * @param {string[]} threadIds 新しいメールのスレッドで、データ_スレッドにないもの
+ * @return {Array<Array<string>>} 戻すスレッドの行（データ_スレッドの形）
+ */
+function restoreArchivedThreads(threadIds) {
+  if (!threadIds.length || !hasTab_(ARCHIVE_SHEETS.THREADS)) return [];
+  var TH = function (k) { return headerIndex(THREAD_HEADER, k); };
+  var sh = board_().getSheetByName(ARCHIVE_SHEETS.THREADS);
+  if (sh.getLastRow() < 2) return [];
+  var want = {};
+  threadIds.forEach(function (id) { want[id] = true; });
+  var ids = sh.getRange(2, TH('thread_id') + 1, sh.getLastRow() - 1, 1).getDisplayValues();
+  var found = [];
+  ids.forEach(function (r, i) { if (want[r[0]]) found.push(i + 2); });
+  if (!found.length) return [];
+  var threads = found.map(function (rowNo) { return sh.getRange(rowNo, 1, 1, THREAD_HEADER.length).getDisplayValues()[0]; });
+  var M = function (k) { return headerIndex(MAIL_HEADER, k); };
+  threads.forEach(function (t) {
+    var mails = rowsWhere_(ARCHIVE_SHEETS.MAILS, MAIL_HEADER.length, M('thread_id'), t[TH('thread_id')])
+      .map(function (h) { return h.values; });
+    appendDataRows_(SHEETS.MAILS, MAIL_HEADER, mails);
+  });
+  return threads;
 }
 
 // ===== Billing.js =====
@@ -1486,11 +1688,8 @@ function buildContractsTab() {
     var read = function (name) { return hasTab_(name) ? readTable_(name) : []; };
     var zoho = read(SHEETS.ZOHO_ACCOUNTS);
     // 自動更新の会社の解約（休止・解約申請のあと CS が返信した停止日）
-    var cancels = {};
-    if (hasTab_(SHEETS.ROUTES) && hasTab_(SHEETS.MAILS)) {
-      var mail = threadsAndCsMails();
-      cancels = cancelStops(mail.threads, mail.csMails, routeRulesFrom(readTable_(SHEETS.ROUTE_RULES))['解約申請の件名'] || []);
-    }
+    // （古いメールを保管に移す前に書き残した停止日も合わせる）
+    var cancels = allCancelStops(routeRulesFrom(readTable_(SHEETS.ROUTE_RULES))['解約申請の件名'] || []);
     var out = buildContracts(read(SHEETS.ORDERS), read(SHEETS.BILLING), zoho, today, soon, toYmd, gapDays, {
       noticeMonths: Number(settings['自動更新の解約の申し出（か月前）'] || 1), cancels: cancels
     });
@@ -2109,13 +2308,13 @@ function replaceTextTab_(sheetName, header, rows) {
   var ss = board_();
   var sh = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
   // 前回と同じ中身なら書かない（新しいメールがない回のやることの更新など）
-  var digest = tabDigest_(header, rows);
-  if (sameAsLastWrite_(sh, sheetName, digest, rows.length)) return;
+  var digest = tabDigest(header, rows);
+  if (sameAsLastWrite(sh, sheetName, digest, rows.length)) return;
   sh.clearContents();
   sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
   if (rows.length) sh.getRange(2, 1, rows.length, header.length).setNumberFormat('@').setValues(safeRows_(rows));
   sh.setFrozenRows(1);
-  rememberWrite_(sheetName, digest);
+  rememberWrite(sheetName, digest);
   touchBoard_(sheetName);
 }
 
@@ -2310,9 +2509,16 @@ function updateThreads_(newRows) {
   var T = function (k) { return headerIndex(THREAD_HEADER, k); };
   var msgs = newRows.map(mailRowToMsg_);
   var sh = board_().getSheetByName(SHEETS.THREADS);
+  var priorRows = (sh && sh.getLastRow() > 1) ? sh.getRange(2, 1, sh.getLastRow() - 1, THREAD_HEADER.length).getDisplayValues() : [];
+  // 保管したスレッドの続きが来たら、保管から戻す（最初からのやり取りとして振り分けるため）
+  var known = {};
+  priorRows.forEach(function (r) { known[r[T('thread_id')]] = true; });
+  var unknown = {};
+  msgs.forEach(function (m) { if (!known[m.threadId]) unknown[m.threadId] = true; });
+  priorRows = priorRows.concat(restoreArchivedThreads(Object.keys(unknown)));
   var prior = [];
-  if (sh && sh.getLastRow() > 1) {
-    prior = sh.getRange(2, 1, sh.getLastRow() - 1, THREAD_HEADER.length).getDisplayValues().map(function (r) {
+  if (priorRows.length) {
+    prior = priorRows.map(function (r) {
       return {
         threadId: r[T('thread_id')], subject: r[T('subject')], firstDate: r[T('first_date')], lastDate: r[T('last_date')],
         count: r[T('count')], starterKind: r[T('starter_kind')], starter: r[T('starter')], lastKind: r[T('last_kind')],
@@ -3918,13 +4124,13 @@ function readExternalRange_(spreadsheetId, a1) {
 function replaceDataTab_(sheetName, header, rows) {
   var ss = board_();
   var sh = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
-  var digest = tabDigest_(header, rows);
-  if (sameAsLastWrite_(sh, sheetName, digest, rows.length)) return;
+  var digest = tabDigest(header, rows);
+  if (sameAsLastWrite(sh, sheetName, digest, rows.length)) return;
   sh.clearContents();
   sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
   if (rows.length) sh.getRange(2, 1, rows.length, header.length).setValues(safeRows_(rows));
   sh.setFrozenRows(1);
-  rememberWrite_(sheetName, digest);
+  rememberWrite(sheetName, digest);
   touchBoard_(sheetName);
   // 受注・請求・Zoho・契約・ヨミを書き直したら、覚えておいた会社名の辞書を捨てる（次に使うときに作り直す）
   try { CacheService.getScriptCache().remove(COMPANY_NAMES_KEY_); } catch (e) { /* 捨てられなくても6時間で切れる */ }
@@ -3977,7 +4183,7 @@ var TAB_HASH_PREFIX_ = 'TH|';
  * @param {string=} sheetName
  */
 function touchBoard_(sheetName) {
-  forgetRunRows_(sheetName);
+  forgetRunRows(sheetName);
   try {
     var t = String(Date.now()), p = {};
     p[BOARD_VERSION_KEY_] = t;
@@ -3991,14 +4197,14 @@ function touchBoard_(sheetName) {
  * @param {Object<string,string>} props スクリプトのプロパティ（getProperties() の結果。1回だけ読んで使い回す）
  * @param {string[]} sheetNames
  */
-function tabsVersion_(props, sheetNames) {
+function tabsVersion(props, sheetNames) {
   return ['*'].concat(sheetNames).map(function (n) { return props[TAB_VERSION_PREFIX_ + n] || '0'; }).join('.');
 }
 
 /**
  * データのタブに書く中身の指紋（前回と同じ中身なら書かずに済ませるため）。作れなければ ''。
  */
-function tabDigest_(header, rows) {
+function tabDigest(header, rows) {
   try {
     return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5,
       JSON.stringify([header, rows]), Utilities.Charset.UTF_8));
@@ -4011,7 +4217,7 @@ function tabDigest_(header, rows) {
  * 前回書いた中身と同じか（指紋が同じで、タブの行の数も同じ）。同じなら書き直さなくてよい。
  * 行の数がタブと違えば（人が消したなど）書き直す。
  */
-function sameAsLastWrite_(sh, sheetName, digest, rowCount) {
+function sameAsLastWrite(sh, sheetName, digest, rowCount) {
   if (!digest) return false;
   try {
     return PropertiesService.getScriptProperties().getProperty(TAB_HASH_PREFIX_ + sheetName) === digest &&
@@ -4022,7 +4228,7 @@ function sameAsLastWrite_(sh, sheetName, digest, rowCount) {
 }
 
 /** 書き終えたあとに、中身の指紋を残す（書くのに失敗したら残さない）。 */
-function rememberWrite_(sheetName, digest) {
+function rememberWrite(sheetName, digest) {
   if (!digest) return;
   try { PropertiesService.getScriptProperties().setProperty(TAB_HASH_PREFIX_ + sheetName, digest); } catch (e) { /* 残せなくても次は書き直すだけ */ }
 }
@@ -4032,7 +4238,7 @@ function rememberWrite_(sheetName, digest) {
  * 文字はすべて文字のまま書く（日時や数字のような ID が、日付や数に変わらないよう先頭に ' を付ける。表示には出ない）。
  * タブがなければ見出しつきで作る。
  */
-function appendOneRow_(sheetName, header, row) {
+function appendOneRow(sheetName, header, row) {
   var ss = board_();
   var sh = ss.getSheetByName(sheetName);
   if (!sh) {
@@ -4854,7 +5060,7 @@ function knownDomains_() {
 function dealOwners_() {
   // Zoho 商談（約1,000行）は週1回しか変わらないので、商談のタブが変わるまで覚えておく（メンバーの変更は10分で効く）
   var props = PropertiesService.getScriptProperties().getProperties();
-  return webCache_('dealOwners|' + tabsVersion_(props, [SHEETS.ZOHO_DEALS]), 600, dealOwnersRead_);
+  return webCache_('dealOwners|' + tabsVersion(props, [SHEETS.ZOHO_DEALS]), 600, dealOwnersRead_);
 }
 
 function dealOwnersRead_() {
@@ -5008,7 +5214,7 @@ function displayRows_(sheetName, width) {
 var RUN_ROWS_ = {};
 
 /** そのタブについて覚えた中身を捨てる（書いたあと。名前がなければ全部）。 */
-function forgetRunRows_(sheetName) {
+function forgetRunRows(sheetName) {
   Object.keys(RUN_ROWS_).forEach(function (k) {
     if (!sheetName || k.indexOf(sheetName + '|') === 0) delete RUN_ROWS_[k];
   });
@@ -5172,8 +5378,10 @@ function scheduledDecisions() {
 function scheduledSheets() {
   runScheduled_('sheets', 'シートの読み直し', function () {
     var props = PropertiesService.getScriptProperties();
+    // 1日1回、終わって日がたったスレッドのメールを保管のタブへ移す（毎回読むデータ_メールを小さく保つ）
+    var archived = runStep_('古いメールの保管', archiveOldMailDaily).message;
     // 「追いかけ」は時間がたつだけで変わるので、やることの更新は毎回する
-    var todo = runStep_('やることの更新', buildTodoTab).message;
+    var todo = (archived ? archived + ' ／ ' : '') + runStep_('やることの更新', buildTodoTab).message;
     // 決定報告：平日の日中は scheduledDecisions が細かく読むので、ここでは時間外の分だけ読む
     var settings = getGeneralSettings();
     var decisionsElsewhere = decisionWindowOpen_(settings, new Date()) &&
@@ -5835,7 +6043,7 @@ function undoAutoChange(no, by) {
   var who = by || '';
   if (!who) { try { who = Session.getActiveUser().getEmail(); } catch (e) { /* 取れなくても戻す */ } }
   who = who || '不明';
-  appendOneRow_(SHEETS.MANUAL_STATES, MANUAL_HEADER, [at, row[L('thread_id')], before, who, '自動の記録 ' + no + ' を元に戻す']);
+  appendOneRow(SHEETS.MANUAL_STATES, MANUAL_HEADER, [at, row[L('thread_id')], before, who, '自動の記録 ' + no + ' を元に戻す']);
   board_().getSheetByName(SHEETS.AUTO_LOG).getRange(hit.rowNo, L('undone') + 1).setNumberFormat('@').setValue(at + ' ' + who);
   touchBoard_(SHEETS.AUTO_LOG);
   return '番号 ' + no + '（' + row[L('company')] + '）を「' + row[L('after')] + '」から「' + before + '」に戻しました';
@@ -5967,7 +6175,7 @@ function boardTodos_(settings, tz, today, props) {
  */
 function boardPart_(props) {
   return function (name, sheets, fn, extra) {
-    return webCache_('bp|' + name + '|' + tabsVersion_(props, sheets) + (extra ? '|' + extra : ''), 21600, fn);
+    return webCache_('bp|' + name + '|' + tabsVersion(props, sheets) + (extra ? '|' + extra : ''), 21600, fn);
   };
 }
 
@@ -6113,7 +6321,7 @@ function setTodoStateFromWeb(threadId, state, expected) {
   }
   // 入力_状態に1行足すだけ（やることのタブは作り直さない。画面には重ねて出し、次の自動の更新でタブにも入る）
   var at = Utilities.formatDate(new Date(), boardTimeZone_(), 'yyyy-MM-dd HH:mm');
-  appendOneRow_(SHEETS.MANUAL_STATES, MANUAL_HEADER, [at, threadId, state, me.name || me.email, '画面から']);
+  appendOneRow(SHEETS.MANUAL_STATES, MANUAL_HEADER, [at, threadId, state, me.name || me.email, '画面から']);
   return { ok: true, message: '「' + state + '」にしました', before: cur };
 }
 
@@ -6177,6 +6385,12 @@ function getTodoDetail(threadId) {
   if (String(threadId).indexOf(CHAT_TODO_PREFIX) === 0) return chatTodoDetail_(threadId, me);
   var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
   var r = (rowsWhere_(SHEETS.ROUTES, ROUTE_HEADER.length, R('thread_id'), threadId)[0] || {}).values;
+  // 古くなって保管のタブへ移したスレッドは、保管のタブから読む（見るだけ。直すのは、続きのメールが来て戻ってから）
+  var archived = false;
+  if (!r && hasTab_(ARCHIVE_SHEETS.ROUTES)) {
+    r = (rowsWhere_(ARCHIVE_SHEETS.ROUTES, ROUTE_HEADER.length, R('thread_id'), threadId)[0] || {}).values;
+    archived = !!r;
+  }
   if (!r) return { ok: false, message: 'このスレッドは見つかりませんでした。画面を読み直してください' };
   var T = function (k) { return headerIndex(TODO_HEADER, k); };
   var todo = (rowsWhere_(SHEETS.TODOS, TODO_HEADER.length, T('thread_id'), threadId)[0] || {}).values;
@@ -6184,7 +6398,7 @@ function getTodoDetail(threadId) {
   var eff = todo ? todoStateNow_(threadId, todo) : null;
 
   var M = function (k) { return headerIndex(MAIL_HEADER, k); };
-  var mails = rowsWhere_(SHEETS.MAILS, MAIL_HEADER.length, M('thread_id'), threadId)
+  var mails = rowsWhere_(archived ? ARCHIVE_SHEETS.MAILS : SHEETS.MAILS, MAIL_HEADER.length, M('thread_id'), threadId)
     .map(function (x) { return x.values; })
     .filter(function (x) { return !x[M('excluded')]; })
     .map(function (x) {
@@ -6197,14 +6411,14 @@ function getTodoDetail(threadId) {
 
   // 会社を覚えさせられるドメイン：先方のドメインから、フリーメールと代理店を除いたもの
   var TH = function (k) { return headerIndex(THREAD_HEADER, k); };
-  var th = (rowsWhere_(SHEETS.THREADS, THREAD_HEADER.length, TH('thread_id'), threadId)[0] || {}).values;
+  var th = (rowsWhere_(archived ? ARCHIVE_SHEETS.THREADS : SHEETS.THREADS, THREAD_HEADER.length, TH('thread_id'), threadId)[0] || {}).values;
   var rules = webRouteRules_();
   // 開くたびに設定_代理店・入力_ドメインの会社を読まないよう、しばらく覚えておく
   var agencyDomains = webCache_('agencyByDomain', 300, agencyByDomain_);
   var domains = String(th ? th[TH('external_domains')] : '').split(/[、,\s]+/).filter(function (d) {
     return d && !agencyDomains[d] && !addressIn_('x@' + d, rules['フリーメール'] || []);
   });
-  var known = webCache_('knownDomains|' + tabsVersion_(PropertiesService.getScriptProperties().getProperties(), [SHEETS.DOMAIN_COMPANIES]),
+  var known = webCache_('knownDomains|' + tabsVersion(PropertiesService.getScriptProperties().getProperties(), [SHEETS.DOMAIN_COMPANIES]),
     21600, knownDomains_);
 
   var F = ROUTE_FIX_HEADER;
@@ -6220,7 +6434,7 @@ function getTodoDetail(threadId) {
     ok: true,
     threadId: threadId,
     subject: r[R('subject')],
-    route: route, routeReason: r[R('reason')],
+    route: route, routeReason: r[R('reason')] + (archived ? '（古いスレッドなので保管のタブから表示しています）' : ''),
     company: r[R('company')], companyBy: r[R('company_by')], agency: r[R('agency')],
     owner: todo ? todo[T('owner')] : r[R('owner')],
     fixed: r[R('fixed')], ownerBy: r[R('owner_by')],
@@ -6231,7 +6445,7 @@ function getTodoDetail(threadId) {
     mails: mails.map(function (m) { delete m.rfcId; return m; }),
     history: history.slice(0, 20),
     canOperate: !!todo && canOperate(me.role, route),
-    canFix: canFixRoute(me.role, route)
+    canFix: !archived && canFixRoute(me.role, route)
   };
 }
 
@@ -6477,7 +6691,7 @@ function resolveReviewFromWeb(key, action, note) {
   if (!key || String(key).length > 2000) throw new Error('キーが正しくありません');
   var at = Utilities.formatDate(new Date(), boardTimeZone_(), 'yyyy-MM-dd HH:mm:ss');
   // 1行足すだけ（ロックを待たない。1時間おきの読み直しが動いていても待たせない）
-  appendOneRow_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER,
+  appendOneRow(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER,
     [at, /^thread:/.test(key) ? 'メールの振り分け' : /^orders:/.test(key) ? '受注シートへの反映' : '決定報告と受注シート', key, action, me.name || me.email,
       String(note || '').slice(0, 200)]);
   return { ok: true, message: action === '確認済み' ? '完了にしました（要確認から外れます）' :
@@ -6613,7 +6827,7 @@ function getPipelineData(clientVersion) {
  * （「完了」を押したり、メールを取り込んだりしただけでは作り直さない）。
  */
 function pipelineVersion_(props, today) {
-  return tabsVersion_(props, [SHEETS.TODOS, SHEETS.CONTRACTS, SHEETS.YOMI, SHEETS.QUOTES]) + '|' + today;
+  return tabsVersion(props, [SHEETS.TODOS, SHEETS.CONTRACTS, SHEETS.YOMI, SHEETS.QUOTES]) + '|' + today;
 }
 
 /** ヨミと契約中の画面のデータの本体（全員で使い回す）。 */

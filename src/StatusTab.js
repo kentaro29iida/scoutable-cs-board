@@ -129,7 +129,7 @@ function undoAutoChange(no, by) {
   var who = by || '';
   if (!who) { try { who = Session.getActiveUser().getEmail(); } catch (e) { /* 取れなくても戻す */ } }
   who = who || '不明';
-  appendOneRow_(SHEETS.MANUAL_STATES, MANUAL_HEADER, [at, row[L('thread_id')], before, who, '自動の記録 ' + no + ' を元に戻す']);
+  appendOneRow(SHEETS.MANUAL_STATES, MANUAL_HEADER, [at, row[L('thread_id')], before, who, '自動の記録 ' + no + ' を元に戻す']);
   board_().getSheetByName(SHEETS.AUTO_LOG).getRange(hit.rowNo, L('undone') + 1).setNumberFormat('@').setValue(at + ' ' + who);
   touchBoard_(SHEETS.AUTO_LOG);
   return '番号 ' + no + '（' + row[L('company')] + '）を「' + row[L('after')] + '」から「' + before + '」に戻しました';

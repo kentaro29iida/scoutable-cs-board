@@ -152,13 +152,13 @@ function replaceTextTab_(sheetName, header, rows) {
   var ss = board_();
   var sh = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
   // 前回と同じ中身なら書かない（新しいメールがない回のやることの更新など）
-  var digest = tabDigest_(header, rows);
-  if (sameAsLastWrite_(sh, sheetName, digest, rows.length)) return;
+  var digest = tabDigest(header, rows);
+  if (sameAsLastWrite(sh, sheetName, digest, rows.length)) return;
   sh.clearContents();
   sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
   if (rows.length) sh.getRange(2, 1, rows.length, header.length).setNumberFormat('@').setValues(safeRows_(rows));
   sh.setFrozenRows(1);
-  rememberWrite_(sheetName, digest);
+  rememberWrite(sheetName, digest);
   touchBoard_(sheetName);
 }
 
@@ -353,9 +353,16 @@ function updateThreads_(newRows) {
   var T = function (k) { return headerIndex(THREAD_HEADER, k); };
   var msgs = newRows.map(mailRowToMsg_);
   var sh = board_().getSheetByName(SHEETS.THREADS);
+  var priorRows = (sh && sh.getLastRow() > 1) ? sh.getRange(2, 1, sh.getLastRow() - 1, THREAD_HEADER.length).getDisplayValues() : [];
+  // 保管したスレッドの続きが来たら、保管から戻す（最初からのやり取りとして振り分けるため）
+  var known = {};
+  priorRows.forEach(function (r) { known[r[T('thread_id')]] = true; });
+  var unknown = {};
+  msgs.forEach(function (m) { if (!known[m.threadId]) unknown[m.threadId] = true; });
+  priorRows = priorRows.concat(restoreArchivedThreads(Object.keys(unknown)));
   var prior = [];
-  if (sh && sh.getLastRow() > 1) {
-    prior = sh.getRange(2, 1, sh.getLastRow() - 1, THREAD_HEADER.length).getDisplayValues().map(function (r) {
+  if (priorRows.length) {
+    prior = priorRows.map(function (r) {
       return {
         threadId: r[T('thread_id')], subject: r[T('subject')], firstDate: r[T('first_date')], lastDate: r[T('last_date')],
         count: r[T('count')], starterKind: r[T('starter_kind')], starter: r[T('starter')], lastKind: r[T('last_kind')],

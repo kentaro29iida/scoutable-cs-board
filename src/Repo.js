@@ -47,13 +47,13 @@ function readExternalRange_(spreadsheetId, a1) {
 function replaceDataTab_(sheetName, header, rows) {
   var ss = board_();
   var sh = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
-  var digest = tabDigest_(header, rows);
-  if (sameAsLastWrite_(sh, sheetName, digest, rows.length)) return;
+  var digest = tabDigest(header, rows);
+  if (sameAsLastWrite(sh, sheetName, digest, rows.length)) return;
   sh.clearContents();
   sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
   if (rows.length) sh.getRange(2, 1, rows.length, header.length).setValues(safeRows_(rows));
   sh.setFrozenRows(1);
-  rememberWrite_(sheetName, digest);
+  rememberWrite(sheetName, digest);
   touchBoard_(sheetName);
   // 受注・請求・Zoho・契約・ヨミを書き直したら、覚えておいた会社名の辞書を捨てる（次に使うときに作り直す）
   try { CacheService.getScriptCache().remove(COMPANY_NAMES_KEY_); } catch (e) { /* 捨てられなくても6時間で切れる */ }
@@ -106,7 +106,7 @@ var TAB_HASH_PREFIX_ = 'TH|';
  * @param {string=} sheetName
  */
 function touchBoard_(sheetName) {
-  forgetRunRows_(sheetName);
+  forgetRunRows(sheetName);
   try {
     var t = String(Date.now()), p = {};
     p[BOARD_VERSION_KEY_] = t;
@@ -120,14 +120,14 @@ function touchBoard_(sheetName) {
  * @param {Object<string,string>} props スクリプトのプロパティ（getProperties() の結果。1回だけ読んで使い回す）
  * @param {string[]} sheetNames
  */
-function tabsVersion_(props, sheetNames) {
+function tabsVersion(props, sheetNames) {
   return ['*'].concat(sheetNames).map(function (n) { return props[TAB_VERSION_PREFIX_ + n] || '0'; }).join('.');
 }
 
 /**
  * データのタブに書く中身の指紋（前回と同じ中身なら書かずに済ませるため）。作れなければ ''。
  */
-function tabDigest_(header, rows) {
+function tabDigest(header, rows) {
   try {
     return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5,
       JSON.stringify([header, rows]), Utilities.Charset.UTF_8));
@@ -140,7 +140,7 @@ function tabDigest_(header, rows) {
  * 前回書いた中身と同じか（指紋が同じで、タブの行の数も同じ）。同じなら書き直さなくてよい。
  * 行の数がタブと違えば（人が消したなど）書き直す。
  */
-function sameAsLastWrite_(sh, sheetName, digest, rowCount) {
+function sameAsLastWrite(sh, sheetName, digest, rowCount) {
   if (!digest) return false;
   try {
     return PropertiesService.getScriptProperties().getProperty(TAB_HASH_PREFIX_ + sheetName) === digest &&
@@ -151,7 +151,7 @@ function sameAsLastWrite_(sh, sheetName, digest, rowCount) {
 }
 
 /** 書き終えたあとに、中身の指紋を残す（書くのに失敗したら残さない）。 */
-function rememberWrite_(sheetName, digest) {
+function rememberWrite(sheetName, digest) {
   if (!digest) return;
   try { PropertiesService.getScriptProperties().setProperty(TAB_HASH_PREFIX_ + sheetName, digest); } catch (e) { /* 残せなくても次は書き直すだけ */ }
 }
@@ -161,7 +161,7 @@ function rememberWrite_(sheetName, digest) {
  * 文字はすべて文字のまま書く（日時や数字のような ID が、日付や数に変わらないよう先頭に ' を付ける。表示には出ない）。
  * タブがなければ見出しつきで作る。
  */
-function appendOneRow_(sheetName, header, row) {
+function appendOneRow(sheetName, header, row) {
   var ss = board_();
   var sh = ss.getSheetByName(sheetName);
   if (!sh) {

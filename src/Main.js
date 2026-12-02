@@ -43,6 +43,7 @@ function onOpen() {
     .addItem('振り分けの確認シートを作る（CS 用）', 'menuCreateRouteCheck')
     .addItem('振り分けの確認を集計する', 'menuSummarizeRouteCheck')
     .addItem('やることの状態を更新する', 'menuBuildTodos')
+    .addItem('古いメールを保管のタブへ移す', 'menuArchiveOldMail')
     .addItem('自動の変更を元に戻す（番号を入力）', 'menuUndoAutoChange')
     .addItem('決定報告を読み取って照合する', 'menuImportDecisionChat')
     .addItem('チャットの依頼を読み取る', 'menuImportChatRequests')
@@ -145,6 +146,10 @@ function menuCreateRouteCheck() {
 
 function menuSummarizeRouteCheck() {
   SpreadsheetApp.getUi().alert(runStep_('振り分けの確認', summarizeRouteCheck).message);
+}
+
+function menuArchiveOldMail() {
+  SpreadsheetApp.getUi().alert(runStep_('古いメールの保管', archiveOldMail).message);
 }
 
 function menuBuildTodos() {

@@ -284,11 +284,8 @@ function buildContractsTab() {
     var read = function (name) { return hasTab_(name) ? readTable_(name) : []; };
     var zoho = read(SHEETS.ZOHO_ACCOUNTS);
     // 自動更新の会社の解約（休止・解約申請のあと CS が返信した停止日）
-    var cancels = {};
-    if (hasTab_(SHEETS.ROUTES) && hasTab_(SHEETS.MAILS)) {
-      var mail = threadsAndCsMails();
-      cancels = cancelStops(mail.threads, mail.csMails, routeRulesFrom(readTable_(SHEETS.ROUTE_RULES))['解約申請の件名'] || []);
-    }
+    // （古いメールを保管に移す前に書き残した停止日も合わせる）
+    var cancels = allCancelStops(routeRulesFrom(readTable_(SHEETS.ROUTE_RULES))['解約申請の件名'] || []);
     var out = buildContracts(read(SHEETS.ORDERS), read(SHEETS.BILLING), zoho, today, soon, toYmd, gapDays, {
       noticeMonths: Number(settings['自動更新の解約の申し出（か月前）'] || 1), cancels: cancels
     });
