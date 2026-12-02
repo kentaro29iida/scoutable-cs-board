@@ -3361,7 +3361,8 @@ var QUOTE_HEADER = [
  * @param {Object} ctx {words: 見積もりの言葉, requestWords: 見積もり依頼の言葉, sentWords: 見積もり提出の言葉,
  *   companies: buildCompanyDictionary の結果, knownDomains: ドメイン → 会社名, agencyByDomain: ドメイン → {id, name},
  *   ignoreDomains: 会社のドメインにしないもの（フリーメール・フォームのサービス）, routeCompany: スレッドID → 振り分けで決まった会社名,
- *   notCompanyWords: 会社名にしない言葉（自社名など）, memberNames: メールアドレス → 設定_メンバーの氏名}
+ *   notCompanyWords: 会社名にしない言葉（自社名など）, memberNames: メールアドレス → 設定_メンバーの氏名,
+ *   mediaKeys: 媒体名の照合キー（ビズリーチなど、会社名にもある媒体名を会社にしない）, isAgency: 会社名が代理店か}
  * @return {Array<Object>} スレッドごと {threadId, company, key, agency, domain, quoteDate（最初の提出）, lastQuoteDate（最後の提出）,
  *   requestDate（最後の依頼）,
  *   lastDate, subject, owner, rfc, requestRfc}。依頼も提出もないスレッドは出さない
@@ -3403,33 +3404,41 @@ function quoteThreadsFromMails(msgs, ctx) {
     // 社内だけのやり取りは、こちらが見積書を添付したもの（見積もりツールの「【新規見積もり】○○様」の通知など）だけ拾う
     if (!agency && !customer.length && !sent.some(function (m) { return ours(m) && attached(m); })) return;
 
-    var company = null;
+    var own = ctx.notCompanyWords || [];
+    var okName = function (n) {
+      var k = nameKey(n);
+      return k.length >= 2 && !firstHit_(n, own) && !(ctx.mediaKeys || {})[k];
+    };
+    var company = null, foundBy = '';
     var routed = (ctx.routeCompany || {})[id];
-    if (routed) company = { name: routed };
+    if (routed) { company = { name: routed }; foundBy = '振り分け'; }
+    // お客様のドメインから（人が決めたドメイン・ドメインの名前）。文中の名前より確か（本文には媒体名や他社名も出るため）
+    for (var i = 0; !company && i < customer.length; i++) {
+      var kd = (ctx.knownDomains || {})[customer[i]];
+      if (kd) { company = { name: kd }; foundBy = 'ドメイン'; break; }
+      var byName = companyByDomainName(customer[i], ctx.companies || []);
+      if (byName && okName(byName.company.name)) { company = { name: byName.company.name }; foundBy = 'ドメイン'; }
+    }
     if (!company) {
       var text = list.map(function (m) { return m.subject + ' ' + (m.snippet || '') + ' ' + (m.attachmentNames || ''); }).join(' ');
-      var found = findCompanyInText(text, ctx.companies || []);
-      if (found) company = { name: found.name };
+      var found = findCompanyInText(text, (ctx.companies || []).filter(function (d) { return okName(d.name); }));
+      if (found) { company = { name: found.name }; foundBy = '社名'; }
     }
     if (!company) {
       // 辞書にない新しい会社：件名・添付の名前の法人格つきの名前（「【新規見積もり】ミナト株式会社様」「お見積書_ミナト株式会社御中.pdf」）
-      var own = ctx.notCompanyWords || [];
       var hint = companyHints(list.map(function (m) { return m.subject + ' ' + (m.attachmentNames || ''); }).join(' ')).filter(function (h) {
-        return !firstHit_(h.name, own);
+        return okName(h.name);
       })[0];
-      if (hint) company = { name: hint.name };
+      if (hint) { company = { name: hint.name }; foundBy = '件名'; }
     }
-    for (var i = 0; !company && i < customer.length; i++) {
-      var kd = (ctx.knownDomains || {})[customer[i]];
-      if (kd) { company = { name: kd }; break; }
-      var byName = companyByDomainName(customer[i], ctx.companies || []);
-      if (byName) company = { name: byName.company.name };
-    }
-    // 会社が読めないものは、お客様のドメインがあるときだけ拾う（画面ではドメインを出す）
-    if (!company && !customer.length) return;
+    // 代理店そのものあての見積もり（月次の受注報告など）は、導入を検討している会社ではない
+    if (company && ctx.isAgency && ctx.isAgency(company.name)) return;
     var firstSent = sent[0], lastSent = sent[sent.length - 1], lastReq = requests[requests.length - 1];
     var mine = sent.filter(ours)[0];
+    // 会社が読めないものは、お客様のドメインがあるときだけ拾う（あとでほかのスレッドから覚えたドメインで会社を補う）
+    if (!company && !customer.length) return;
     out.push({
+      by: foundBy, domains: customer,
       threadId: id, company: company ? company.name : '', key: company ? nameKey(company.name) : '',
       agency: agency ? agency.name : '', domain: customer[0] || '',
       quoteDate: firstSent ? String(firstSent.date).slice(0, 10) : '',
@@ -3441,6 +3450,14 @@ function quoteThreadsFromMails(msgs, ctx) {
       owner: mine ? ((ctx.memberNames || {})[String(mine.fromEmail || '').toLowerCase()] || mine.fromName || '') : '',
       rfc: (firstSent || lastReq).rfc || '', requestRfc: lastReq ? (lastReq.rfc || '') : ''
     });
+  });
+  // ドメインと会社の対応を覚え、会社が読めなかったスレッドを補う（お客様のドメインが1つだけのスレッドから）
+  var learned = {};
+  out.forEach(function (t) { if (t.company && t.domains.length === 1 && !learned[t.domains[0]]) learned[t.domains[0]] = t.company; });
+  out.forEach(function (t) {
+    if (t.company) return;
+    var d = t.domains.filter(function (x) { return learned[x]; })[0];
+    if (d) { t.company = learned[d]; t.key = nameKey(t.company); t.by = 'ほかの見積もりのメールのドメイン'; }
   });
   return out;
 }
@@ -3649,6 +3666,15 @@ function buildQuoteTab() {
       var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
       displayRows_(SHEETS.ROUTES, ROUTE_HEADER.length).forEach(function (r) { if (r[R('company')]) routeCompany[r[R('thread_id')]] = r[R('company')]; });
     }
+    // 媒体名（設定_媒体の書き方とそろえた名前）。会社名の辞書に同じ名前の会社があっても、見積もりの会社にはしない
+    var mediaKeys = {};
+    if (hasTab_(SHEETS.MEDIA)) readTable_(SHEETS.MEDIA).forEach(function (r) { [r[0], r[1]].forEach(function (v) { var k = nameKey(v); if (k) mediaKeys[k] = true; }); });
+    // 代理店（設定_代理店）。名前の前の方が同じなら代理店とみなす（「株式会社ベネッセ i-キャリア」→「ベネッセ」）
+    var agencyKeys = Object.keys(getAgencyIndex()).filter(function (k) { return k.length >= 3; });
+    var isAgency = function (name) {
+      var k = nameKey(name);
+      return k.length >= 3 && agencyKeys.some(function (a) { return a === k || a.indexOf(k) === 0 || k.indexOf(a) === 0; });
+    };
     var memberNames = {};
     activeMembers_().forEach(function (m) { if (m.email) memberNames[m.email] = m.name; });
     var ignore = [].concat(rules['フリーメール'] || [], rules['CSへ（送信元）'] || [], rules['セールスへ（送信元）'] || [], rules['対応不要（送信元）'] || [])
@@ -3657,7 +3683,7 @@ function buildQuoteTab() {
       words: rules['見積もりの言葉'] || [], requestWords: rules['見積もり依頼の言葉'] || [], sentWords: rules['見積もり提出の言葉'] || [],
       companies: companyDictionary_(), knownDomains: knownDomains_(), agencyByDomain: agencyByDomain_(),
       ignoreDomains: ignore, routeCompany: routeCompany, notCompanyWords: rules['会社名にしない言葉'] || [],
-      memberNames: memberNames
+      memberNames: memberNames, mediaKeys: mediaKeys, isAgency: isAgency
     });
 
     var currentKeys = {};

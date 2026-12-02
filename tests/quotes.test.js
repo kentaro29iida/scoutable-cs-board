@@ -109,3 +109,28 @@ test('見積もりツールの通知（社内だけ・見積書の添付）は�
   assert.ok(!r.n2, '社内だけで見積書の添付がないものは拾わない');
   assert.ok(!r.n3, '会社が読めない社内のものは拾わない');
 });
+
+test('会社の決め方：お客様のドメインを文中の名前より先に。媒体名は会社にしない。代理店あての見積もりは拾わない。ほかのスレッドで覚えたドメインで補う', () => {
+  const dict2 = g.buildCompanyDictionary(['株式会社ミナト', '株式会社カワベ', '株式会社リクナビ'], {});
+  const c2 = Object.assign({}, ctx, {
+    companies: dict2, knownDomains: { 'kawabe.example': '株式会社カワベ' }, mediaKeys: { [g.nameKey('リクナビ')]: true },
+    isAgency: (n) => g.nameKey(n).indexOf(g.nameKey('ハヤテ')) === 0
+  });
+  const msgs = [
+    // カワベのドメインなのに、本文にミナト・媒体名がある → ドメインのカワベ
+    M({ threadId: 'd1', date: '2026-11-01 10:00', externalDomains: 'kawabe.example', subject: 'お見積書の件', attachmentNames: '御見積書.pdf', snippet: '株式会社ミナト様の事例と、リクナビの件' }),
+    // 媒体名だけが書いてある → 会社にしない（ドメインもないので拾わない）
+    M({ threadId: 'd2', date: '2026-11-02 10:00', subject: '【新規見積もり】株式会社リクナビ様', attachmentNames: '見積書.pdf' }),
+    // 代理店あて
+    M({ threadId: 'd3', date: '2026-11-03 10:00', subject: '【新規見積もり】ハヤテ人材株式会社様', attachmentNames: 'お見積書_ハヤテ人材株式会社御中.pdf' }),
+    // ソラ：1つ目のスレッドで社名とドメインがわかり、2つ目はドメインだけ
+    M({ threadId: 'd4', date: '2026-11-04 10:00', externalDomains: 'sora.example', subject: 'お見積書/ソラ物産株式会社様', attachmentNames: '見積書.pdf' }),
+    M({ threadId: 'd5', date: '2026-11-05 10:00', fromKind: '外部', externalDomains: 'sora.example', subject: 'ご相談', snippet: '見積もりをお願いします' }),
+  ];
+  const r = Object.fromEntries(J(g.quoteThreadsFromMails(msgs, c2)).map((x) => [x.threadId, x]));
+  assert.strictEqual(r.d1.company, '株式会社カワベ');
+  assert.ok(!r.d2, '媒体名は会社にしない');
+  assert.ok(!r.d3, '代理店あての見積もりは拾わない');
+  assert.strictEqual(r.d4.company, 'ソラ物産株式会社');
+  assert.strictEqual(r.d5.company, 'ソラ物産株式会社', 'ほかのスレッドで覚えたドメインで補う');
+});
