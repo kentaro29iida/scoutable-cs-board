@@ -13,8 +13,11 @@ var MAIL_HEADER = [
   '送信元の名前 (from_name)', '送信元の区分 (from_kind)', '宛先 (to_cc)', '外部のドメイン (external_domains)',
   '届いたグループ (groups)', '件名 (subject)', '除外の理由 (excluded)', '添付 (attachments)',
   '抜粋 (excerpt)', 'Message-ID (rfc_message_id)', '会社名の手がかり (company_hints)',
-  '署名のあたり (signature)'
+  '署名のあたり (signature)', '自分の書いた部分 (own_text)'
 ];
+
+/** 自分の書いた部分（引用を除く）として残す文字数。長いメールの最後のお願い（「ご確認いただけますか」など）まで見るため。 */
+var OWN_TEXT_LEN_ = 800;
 
 var THREAD_HEADER = [
   'スレッドID (thread_id)', '件名 (subject)', '最初 (first_date)', '最後 (last_date)', '件数 (count)',
@@ -139,7 +142,8 @@ function mailRow_(msg, ctx, rules, excerptLen, tz) {
     // 署名・フォームの「会社名」欄などから拾った会社名（自分の書いた部分が先、引用・転送の部分が後。抜粋は署名を落とすので別に残す）
     excluded ? '' : bodyCompanyHints(body.text, 8).join('、'),
     // こちらから送ったメールだけ、署名のあたりを残す（グループのアドレスから送った CS の名前を読むため）
-    (!excluded && (kind === SENDER_KIND.CS || kind === SENDER_KIND.SALES)) ? signatureText(body.text, 160) : ''
+    (!excluded && (kind === SENDER_KIND.CS || kind === SENDER_KIND.SALES)) ? signatureText(body.text, 160) : '',
+    excluded ? '' : makeExcerpt(body.text, OWN_TEXT_LEN_)
   ];
 }
 
@@ -162,6 +166,10 @@ function appendDataRows_(sheetName, header, rows) {
     sh = ss.insertSheet(sheetName);
     sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
     sh.setFrozenRows(1);
+  }
+  // 列を足したときは、見出しを書き直す（前からある行の新しい列は空のまま）
+  if (sh.getLastColumn() < header.length || String(sh.getRange(1, header.length).getValue()) !== header[header.length - 1]) {
+    sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
   }
   if (!rows.length) return;
   // 日時が勝手に日付型にならないよう、書式を文字にしてから書く

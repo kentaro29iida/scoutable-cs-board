@@ -1,14 +1,19 @@
 /**
  * 手順7：やること（メールのスレッドごと）の状態を自動で進める（純粋関数）。要件定義 §20.3。
  *
- *   こちらが返信した                         → 先方待ち（担当は返信した人）
- *   「調査いたします」などと返信した           → 社内待ち
- *   先方がお礼・承知だけで返した（依頼なし）   → 完了の候補
- *   先方待ちのまま N 営業日たった             → 追いかけ（対応一覧に戻す）
- *   先方から依頼が来た                       → 未着手（だれも返信していない）／対応中（前に返信した人がいる）
+ *   こちらが返信し、先方へのお願い・質問がある       → 先方待ち（担当は返信した人）
+ *   こちらが返信し、お願い・質問がない（承知・御礼）  → 完了
+ *   「調査いたします」などと返信した                 → 社内待ち
+ *   先方がお礼・承知だけで返した（依頼なし）         → 完了
+ *   先方待ちのまま N 営業日たった                   → 追いかけ（対応一覧に戻す）
+ *   先方から依頼が来た                             → 未着手（だれも返信していない）／対応中（前に返信した人がいる）
+ *   フォームの通知（LP・お問い合わせ）に返信がなくても、同じ会社にこちらから別のメールを送っていれば → 完了
+ *   お問い合わせフォーム（Tayori など。返信はフォームの画面）は、N 営業日たったら → 完了の候補
  *
+ * 「こちら」は CS・セールス、または社内の人がお客様あて（外部のドメインが入っている）に送ったメール。
+ * お客様とのやり取りがあるスレッドでは、社内だけに送ったメモ・転送は数えない。
  * 人が状態を変えたとき（画面の操作や「元に戻す」）は、そのあと新しいメールが来るまで人の決めた状態を優先する。
- * ルールの言葉（完了の候補・社内待ち・依頼の言葉）は設定_振り分けから渡す。
+ * ルールの言葉（完了の候補・社内待ち・依頼の言葉・先方へのお願いの言葉）は設定_振り分けから渡す。
  */
 
 var TODO_STATE = {
@@ -57,15 +62,36 @@ function closingWordOf(text, closeWords, requestWords) {
 }
 
 /**
+ * こちらのメールに、先方へのお願い・質問があるか。決まり文句（「ご不明な点がございましたらご連絡ください」など）は除いて見る。
+ * 自分の書いた部分（own_text）があればそれを、なければ抜粋を見る。抜粋が途中で切れていて当たらなければ、
+ * 最後のほうにお願いがあるかもしれないので、お願いありとみなす（先方待ちのまま）。
+ * @return {string} 当たったお願いの言葉。お願いがなければ ''
+ */
+function askWordOf(m, askWords, notAskWords) {
+  var text = String(m.ownText || m.excerpt || '');
+  (notAskWords || []).forEach(function (w) { if (w) text = text.split(w).join(' '); });
+  var hit = firstHit_(text, askWords || []);
+  if (hit) return hit;
+  if (!m.ownText && /…$/.test(String(m.excerpt || ''))) return '（抜粋が途中で切れている）';
+  return '';
+}
+
+/**
  * スレッドのメッセージから、ルールで決まる状態を出す。
- * @param {Array<Object>} list スレッドのメッセージ（除外したものを除く、古い順）{date, fromEmail, fromKind, excerpt}
- * @param {Object} ctx {rules, members, followDays, holidays, today('yyyy-MM-dd')}
+ * @param {Array<Object>} list スレッドのメッセージ（除外したものを除く、古い順）{date, fromEmail, fromKind, excerpt, ownText, externalDomains}
+ * @param {Object} ctx {rules, members, followDays, holidays, today('yyyy-MM-dd'),
+ *   oursSentAfter: function(日時):?{date, subject}（同じ会社にこちらから送ったメールのうち、その日時より後のもの）}
  * @return {{state:string, owner:string, since:string, reason:string, followOn:string}}
  */
 function ruleState(list, ctx) {
   var R = ctx.rules;
-  // 返信する側は CS とセールス。社内のほかの人（管理者からの不達の知らせなど）からの連絡は、依頼として扱う
-  var isMap = function (m) { return m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES; };
+  var hasExt = function (m) { return !!String(m.externalDomains || '').trim(); };
+  // こちら：CS とセールス、または社内の人がお客様あてに送ったもの。社内のほかの人からの連絡（管理者からの不達の知らせなど）は依頼として扱う
+  var isMap = function (m) {
+    return m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES || (m.fromKind === SENDER_KIND.INTERNAL && hasExt(m));
+  };
+  // お客様とのやり取りがあるスレッドでは、こちらが社内だけに送ったメモ・転送（「CS 向けに転送します」）は数えない
+  if (list.some(hasExt)) list = list.filter(function (m) { return !(isMap(m) && !hasExt(m)); });
   var last = list[list.length - 1];
   if (!last) return { state: TODO_STATE.NEW, owner: '', since: '', reason: 'メッセージなし', followOn: '' };
   var ownerOf = function (m) {
@@ -75,6 +101,7 @@ function ruleState(list, ctx) {
   };
   var lastMap = list.filter(isMap).pop();
   var owner = lastMap ? ownerOf(lastMap) : '';
+  var day = String(last.date).slice(0, 10);
 
   if (isMap(last)) {
     var internalWord = firstHit_(last.excerpt, R['社内待ち']);
@@ -82,21 +109,44 @@ function ruleState(list, ctx) {
       return { state: TODO_STATE.WAIT_INTERNAL, owner: owner, since: last.date, followOn: '',
                reason: 'こちらが「' + internalWord + '」と返信（' + last.date + '）' };
     }
-    var day = String(last.date).slice(0, 10);
+    var ask = askWordOf(last, R['先方へのお願いの言葉'], R['お願いにしない言葉']);
+    if (!ask) {
+      return { state: TODO_STATE.DONE, owner: owner, since: last.date, followOn: '',
+               reason: 'こちらが返信し、先方へのお願いや質問がない（' + last.date + '）' };
+    }
     var followOn = addBusinessDays(day, ctx.followDays, ctx.holidays);
     if (ctx.today >= followOn) {
       return { state: TODO_STATE.FOLLOW, owner: owner, since: last.date, followOn: followOn,
-               reason: last.date + ' に返信してから ' + ctx.followDays + '営業日、先方の返信がない' };
+               reason: last.date + ' に返信（「' + ask + '」）してから ' + ctx.followDays + '営業日、先方の返信がない' };
     }
     return { state: TODO_STATE.WAIT_CLIENT, owner: owner, since: last.date, followOn: followOn,
-             reason: 'こちらが返信（' + last.date + '）。' + followOn + ' まで返信がなければ追いかけ' };
+             reason: 'こちらが返信（「' + ask + '」。' + last.date + '）。' + followOn + ' まで返信がなければ追いかけ' };
   }
 
   // 最後が先方
   var close = closingWordOf(last.excerpt, R['完了の候補'], R['依頼の言葉']);
   if (close) {
-    return { state: TODO_STATE.DONE_CANDIDATE, owner: owner, since: last.date, followOn: '',
+    return { state: TODO_STATE.DONE, owner: owner, since: last.date, followOn: '',
              reason: '先方が「' + close + '」で返信し、依頼や質問がない（' + last.date + '）' };
+  }
+  // フォームの通知（LP・お問い合わせ）：返信は別のメールやフォームの画面でするので、スレッドには返信がない
+  var csForm = addressIn_(last.fromEmail, R['CSへ（送信元）']);
+  var salesForm = addressIn_(last.fromEmail, R['セールスへ（送信元）']);
+  if ((csForm || salesForm) && !lastMap) {
+    var other = ctx.oursSentAfter ? ctx.oursSentAfter(last.date) : null;
+    if (other) {
+      return { state: TODO_STATE.DONE, owner: other.owner || owner, since: other.date, followOn: '',
+               reason: 'フォームの通知のあと、同じ会社に別のメールで連絡済み（' + other.date + '「' + String(other.subject).slice(0, 40) + '」）' };
+    }
+    if (csForm) {
+      var formDue = addBusinessDays(day, ctx.followDays, ctx.holidays);
+      if (ctx.today >= formDue) {
+        return { state: TODO_STATE.DONE_CANDIDATE, owner: owner, since: last.date, followOn: '',
+                 reason: 'お問い合わせフォームの問い合わせ（返信はフォームの画面）から ' + ctx.followDays + '営業日たった。返信済みなら完了に' };
+      }
+      return { state: TODO_STATE.NEW, owner: owner, since: last.date, followOn: '',
+               reason: 'お問い合わせフォームの問い合わせ（' + last.date + '）。返信はフォームの画面で' };
+    }
   }
   var from = last.fromKind === SENDER_KIND.INTERNAL ? '社内から連絡' : '先方から連絡';
   return { state: lastMap ? TODO_STATE.DOING : TODO_STATE.NEW, owner: owner, since: last.date, followOn: '',
@@ -135,16 +185,34 @@ function effectiveState(rule, manual, lastMessageDate, ctx) {
  * @param {Object<string,Array<Object>>} msgsByThread スレッドID → メッセージ（古い順、除外なし）
  * @param {Object<string,Object>} prev 前回のやること（スレッドID → {state}）
  * @param {Object<string,Object>} manual スレッドID → いちばん新しい人の操作 {state, at, by}
- * @param {Object} ctx ruleState の ctx と同じ
+ * @param {Object} ctx ruleState の ctx と同じ（oursSentAfter はここで作る）
  * @return {{todos:Array<Object>, changes:Array<Object>}}
  */
 function buildTodos(routed, msgsByThread, prev, manual, ctx) {
   var skip = [ROUTE.NONE, ROUTE.APPLY]; // 申込はヨミ・契約中で扱い、対応不要はやることにしない
   var todos = [], changes = [];
+  // 会社ごとに、こちらからお客様あてに送ったメール（フォームの通知に別のメールで返したかを見るため）
+  var sentByCompany = {};
+  routed.forEach(function (r) {
+    var key = nameKey(r.company || '');
+    if (!key) return;
+    (msgsByThread[r.threadId] || []).forEach(function (m) {
+      var ours = m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES || m.fromKind === SENDER_KIND.INTERNAL;
+      if (ours && String(m.externalDomains || '').trim()) {
+        (sentByCompany[key] = sentByCompany[key] || []).push({ date: m.date, subject: m.subject || r.subject, owner: '' });
+      }
+    });
+  });
   routed.forEach(function (r) {
     if (skip.indexOf(r.route) >= 0) return;
     var list = msgsByThread[r.threadId] || [];
-    var rule = ruleState(list, ctx);
+    var key = nameKey(r.company || '');
+    var rule = ruleState(list, Object.assign({}, ctx, {
+      oursSentAfter: function (date) {
+        return ((key && sentByCompany[key]) || []).filter(function (x) { return x.date > date; })
+          .sort(function (a, b) { return a.date.localeCompare(b.date); })[0] || null;
+      }
+    }));
     var eff = effectiveState(rule, manual[r.threadId], r.lastDate, ctx);
     // 担当を人が直していれば、それを使う
     var ownerFixed = /担当/.test(r.fixed || '');

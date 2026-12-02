@@ -9,6 +9,9 @@ const rules = g.routeRulesFrom([
   ['社内待ち', '調査いたします'], ['社内待ち', '確認いたします'],
   ['依頼の言葉', '？'], ['依頼の言葉', '?'], ['依頼の言葉', 'ください'], ['依頼の言葉', 'いただけ'], ['依頼の言葉', 'でしょうか'],
   ['CSの署名', 'カスタマーサクセスチーム'],
+  ['先方へのお願いの言葉', 'いただけますでしょうか'], ['先方へのお願いの言葉', 'ご確認ください'], ['先方へのお願いの言葉', 'ご連絡ください'],
+  ['お願いにしない言葉', 'ご不明な点がございましたらご連絡ください'],
+  ['CSへ（送信元）', 'form@inquiry.example'], ['セールスへ（送信元）', 'noreply@lp.example'],
 ]);
 const members = [
   { email: 'cs1@ourco.jp', name: '山川花子', role: 'CS' },
@@ -25,7 +28,7 @@ test('営業日の計算（土日・休業日を飛ばす）', () => {
 
 test('こちらが返信したら先方待ち。2営業日たったら追いかけ', () => {
   const list = [M('2026-12-03 10:00', 'x@client.example', '外部', '設定方法を教えてください'),
-                M('2026-12-04 11:00', 'cs1@ourco.jp', 'CS', '手順をお送りします')];
+                M('2026-12-04 11:00', 'cs1@ourco.jp', 'CS', '手順をお送りします。お手数ですがご確認ください')];
   const wait = J(g.ruleState(list, ctx('2026-12-07')));
   assert.strictEqual(wait.state, '先方待ち');
   assert.strictEqual(wait.owner, '山川花子');
@@ -41,11 +44,11 @@ test('「調査いたします」と返信したら社内待ち', () => {
   assert.strictEqual(r.owner, '山川花子', 'グループのアドレスからでも署名で担当がわかる');
 });
 
-test('先方がお礼だけで返したら完了の候補。質問が入っていれば対応中', () => {
+test('先方がお礼だけで返したら完了。質問が入っていれば対応中', () => {
   const base = [M('2026-12-03 11:00', 'cs1@ourco.jp', 'CS', 'アカウントを発行しました')];
   const thanks = base.concat([M('2026-12-03 12:00', 'x@client.example', '外部', 'ログインできました。ご対応いただきありがとうございました。')]);
   const ask = base.concat([M('2026-12-03 12:00', 'x@client.example', '外部', 'ありがとうございました。もう1名追加できますでしょうか？')]);
-  assert.strictEqual(J(g.ruleState(thanks, ctx('2026-12-03'))).state, '完了の候補');
+  assert.strictEqual(J(g.ruleState(thanks, ctx('2026-12-03'))).state, '完了');
   const r = J(g.ruleState(ask, ctx('2026-12-03')));
   assert.strictEqual(r.state, '対応中');
   assert.strictEqual(r.owner, '山川花子');
@@ -84,7 +87,7 @@ test('一覧と変更の記録：申込受付・対応不要はやることに�
     { threadId: 'c', route: 'セールス', subject: 's', company: 'C社', lastDate: '2026-12-03 12:00' },
   ];
   const msgs = {
-    a: [M('2026-12-04 11:00', 'cs1@ourco.jp', 'CS', '返信です')],
+    a: [M('2026-12-04 11:00', 'cs1@ourco.jp', 'CS', '返信です。ご確認ください')],
     c: [M('2026-12-03 12:00', 'x@client.example', '外部', '承知しました')],
   };
   const prev = { a: { state: '先方待ち' }, c: { state: '先方待ち' } };
@@ -108,4 +111,48 @@ test('時間帯の判定：始まりは含み、終わりは含まない。日�
   assert.strictEqual(g.inTimeWindow('08:59', '09:00-20:00'), false);
   assert.strictEqual(g.inTimeWindow('23:30', '22:00-06:00'), true);
   assert.strictEqual(g.inTimeWindow('12:00', 'いつでも'), false);
+});
+
+test('こちらの返信にお願いや質問がなければ完了。決まり文句は除く。抜粋が切れていて見えなければ先方待ち', () => {
+  const q = M('2026-12-03 10:00', 'x@client.example', '外部', '日程を予約しました');
+  const done = [q, M('2026-12-03 11:00', 'cs1@ourco.jp', 'CS', 'ご予約ありがとうございます。当日はよろしくお願いいたします。ご不明な点がございましたらご連絡ください')];
+  const r = J(g.ruleState(done, ctx('2026-12-10')));
+  assert.strictEqual(r.state, '完了');
+  assert.match(r.reason, /お願いや質問がない/);
+  const cut = [q, M('2026-12-03 11:00', 'cs1@ourco.jp', 'CS', '契約期間についてご案内いたします。■契約期間 2026…')];
+  assert.strictEqual(J(g.ruleState(cut, ctx('2026-12-04'))).state, '先方待ち');
+  // 自分の書いた部分（長めに残したもの）があれば、それで見る
+  const own = [q, Object.assign(M('2026-12-03 11:00', 'cs1@ourco.jp', 'CS', '契約期間についてご案内いたします。■契約期間 2026…'),
+    { ownText: '契約期間についてご案内いたします。■契約期間 2026年12月1日〜 以上、引き続きよろしくお願いいたします。' })];
+  assert.strictEqual(J(g.ruleState(own, ctx('2026-12-04'))).state, '完了');
+});
+
+test('社内の人がお客様あてに送ったら返信として数える。お客様とのスレッドの社内メモ・転送は数えない', () => {
+  const E = (o) => Object.assign(M(o.date, o.from, o.kind, o.text), { externalDomains: o.ext || '' });
+  const list = [E({ date: '2026-12-03 10:00', from: 'x@client.example', kind: '外部', text: 'ロゴを取り下げてください', ext: 'client.example' }),
+                E({ date: '2026-12-03 11:00', from: 'pr@ourco.jp', kind: '社内', text: '取り下げ対応を進めます。ご確認ください', ext: 'client.example' })];
+  assert.strictEqual(J(g.ruleState(list, ctx('2026-12-04'))).state, '先方待ち');
+  const memo = [E({ date: '2026-12-03 10:00', from: 'x@client.example', kind: '外部', text: '入金日は12日です', ext: 'client.example' }),
+                E({ date: '2026-12-03 10:30', from: 'sales1@ourco.jp', kind: 'セールス', text: 'CS 向けに転送します' }),
+                E({ date: '2026-12-03 11:00', from: 'sales1@ourco.jp', kind: 'セールス', text: '承知いたしました。担当にも共有しております', ext: 'client.example' })];
+  assert.strictEqual(J(g.ruleState(memo, ctx('2026-12-04'))).state, '完了');
+});
+
+test('フォームの通知：同じ会社に別のメールで連絡していれば完了。お問い合わせフォームは日数がたてば完了の候補', () => {
+  const routed = [
+    { threadId: 'f', route: 'セールス', subject: '問い合わせがありました', company: 'ミナト株式会社', lastDate: '2026-12-03 10:00' },
+    { threadId: 'g', route: 'セールス', subject: 'お問い合わせありがとうございます', company: 'ミナト株式会社', lastDate: '2026-12-03 11:00' },
+    { threadId: 'h', route: 'CS', subject: 'お問い合わせがありました', company: 'カワベ株式会社', lastDate: '2026-12-03 10:00' },
+  ];
+  const msgs = {
+    f: [M('2026-12-03 10:00', 'noreply@lp.example', '自動', 'company ミナト株式会社')],
+    g: [Object.assign(M('2026-12-03 11:00', 'sales1@ourco.jp', 'セールス', '資料をお送りします。ご確認ください'), { externalDomains: 'minato.example', subject: 'お問い合わせありがとうございます' })],
+    h: [M('2026-12-03 10:00', 'form@inquiry.example', '外部', 'お問い合わせ 会社名 カワベ株式会社')],
+  };
+  const res = J(g.buildTodos(routed, msgs, {}, {}, ctx('2026-12-08')));
+  const by = Object.fromEntries(res.todos.map((t) => [t.threadId, t]));
+  assert.strictEqual(by.f.state, '完了');
+  assert.match(by.f.reason, /別のメールで連絡済み/);
+  assert.strictEqual(by.h.state, '完了の候補');
+  assert.strictEqual(J(g.buildTodos(routed, msgs, {}, {}, ctx('2026-12-03'))).todos.filter((t) => t.threadId === 'h')[0].state, '未着手');
 });

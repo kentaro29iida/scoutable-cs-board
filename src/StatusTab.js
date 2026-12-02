@@ -52,7 +52,8 @@ function buildTodoTab() {
     displayRows_(SHEETS.MAILS, MAIL_HEADER.length).forEach(function (r) {
       if (r[M('excluded')]) return;
       (byThread[r[M('thread_id')]] = byThread[r[M('thread_id')]] || []).push({
-        date: normalizeDateTime(r[M('date')]), fromEmail: r[M('from_email')], fromKind: r[M('from_kind')], excerpt: r[M('excerpt')]
+        date: normalizeDateTime(r[M('date')]), fromEmail: r[M('from_email')], fromKind: r[M('from_kind')], excerpt: r[M('excerpt')],
+        externalDomains: r[M('external_domains')], ownText: r[M('own_text')], subject: r[M('subject')]
       });
     });
     Object.keys(byThread).forEach(function (k) { byThread[k].sort(function (a, b) { return a.date.localeCompare(b.date); }); });
