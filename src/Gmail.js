@@ -151,11 +151,15 @@ function mailRow_(msg, ctx, rules, excerptLen, tz) {
 function replaceTextTab_(sheetName, header, rows) {
   var ss = board_();
   var sh = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
+  // 前回と同じ中身なら書かない（新しいメールがない回のやることの更新など）
+  var digest = tabDigest_(header, rows);
+  if (sameAsLastWrite_(sh, sheetName, digest, rows.length)) return;
   sh.clearContents();
   sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
   if (rows.length) sh.getRange(2, 1, rows.length, header.length).setNumberFormat('@').setValues(safeRows_(rows));
   sh.setFrozenRows(1);
-  touchBoard_();
+  rememberWrite_(sheetName, digest);
+  touchBoard_(sheetName);
 }
 
 /** CSボードのタブの末尾に行を足す（タブがなければ見出しつきで作る）。 */
@@ -175,7 +179,7 @@ function appendDataRows_(sheetName, header, rows) {
   // 日時が勝手に日付型にならないよう、書式を文字にしてから書く
   var range = sh.getRange(sh.getLastRow() + 1, 1, rows.length, header.length);
   range.setNumberFormat('@').setValues(safeRows_(rows));
-  touchBoard_();
+  touchBoard_(sheetName);
 }
 
 /**

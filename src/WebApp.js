@@ -63,7 +63,7 @@ function doGet() {
 /**
  * 画面に出すデータ（google.script.run から1分ごとに呼ぶ）。
  * 画面が持っている印（clientVersion）がいまの印と同じなら、データは読まずに最終読み込みの時刻だけ返す。
- * 印が変わっていれば作り直し、同じ立場の人のあいだで10分だけ使い回す（印が変われば作り直す）。
+ * 印が変わっていれば作り直し、全員で使い回す（印が変われば作り直す）。作り直しも、変わったタブの部分だけを読む（boardPayload_）。
  * @param {string=} clientVersion 前回受け取った version
  */
 function getBoardData(clientVersion) {
@@ -73,12 +73,14 @@ function getBoardData(clientVersion) {
   var tz = boardTimeZone_(settings);
   var now = new Date();
   var today = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
-  var version = boardVersion_() + '|' + today;
-  var head = { version: version, today: today, freshness: dataFreshness_(settings, now, tz),
+  // スクリプトのプロパティ（更新の印・自動実行の状態）は1回だけ読んで使い回す
+  var props = PropertiesService.getScriptProperties().getProperties();
+  var version = (props[BOARD_VERSION_KEY_] || '0') + '|' + today;
+  var head = { version: version, today: today, freshness: dataFreshness_(settings, now, tz, props),
                generatedAt: Utilities.formatDate(now, tz, 'yyyy-MM-dd HH:mm:ss') };
   if (clientVersion && clientVersion === version) return Object.assign({ same: true }, head);
 
-  var payload = webCache_('board|' + version, 21600, function () { return boardPayload_(tz, now, today); });
+  var payload = webCache_('board|' + version, 21600, function () { return boardPayload_(settings, tz, now, today, props); });
   // 立場で変わるのは、押せるかどうかだけ（データは全員で同じものを使い回す。押したときの確かめはサーバーでする）
   return Object.assign(payload, head, {
     same: false, me: { name: me.name, role: me.role, email: me.email },
@@ -86,71 +88,60 @@ function getBoardData(clientVersion) {
   });
 }
 
-/** 画面のデータの本体（立場によらず同じなので、全員で使い回す）。 */
-function boardPayload_(tz, now, today) {
-  var rules = webRouteRules_();
+/** 設定_全般の休業日（'yyyy-MM-dd' の並び）。 */
+function boardHolidays_(settings, tz) {
+  return String(settings['休業日（土日以外）'] || '').split(/[、,\s]+/)
+    .map(function (d) { return normalizeDateCell(d, tz); }).filter(function (d) { return d; });
+}
 
+/** データ_やることを、画面に出す形で読む。 */
+function readTodosForBoard_() {
   var T = function (k) { return headerIndex(TODO_HEADER, k); };
-  var todos = displayRows_(SHEETS.TODOS, TODO_HEADER.length).map(function (r) {
+  return displayRows_(SHEETS.TODOS, TODO_HEADER.length).map(function (r) {
     return { threadId: r[T('thread_id')], route: r[T('route')], state: r[T('state')], owner: r[T('owner')],
              company: r[T('company')], subject: r[T('subject')], since: normalizeDateTime(r[T('since')]),
              followOn: r[T('follow_on')], reason: r[T('reason')], lastDate: normalizeDateTime(r[T('last_date')]),
              excerpt: String(r[T('excerpt')]).slice(0, 120), manual: String(r[T('manual')]).toUpperCase() === 'TRUE' };
   });
+}
+
+/** やることに、データ_やることを作り直したあとに画面で押した状態を重ねたもの（押した結果をすぐ出すため）。 */
+function boardTodos_(settings, tz, today, props) {
+  var part = boardPart_(props);
+  return applyManualStates(
+    part('todos', [SHEETS.TODOS], readTodosForBoard_),
+    part('manual', [SHEETS.MANUAL_STATES], function () { return hasTab_(SHEETS.MANUAL_STATES) ? latestManualStates_() : {}; }),
+    { followDays: Number(settings['追いかけまでの営業日数'] || 2), holidays: boardHolidays_(settings, tz), today: today });
+}
+
+/**
+ * 画面のデータの部分ごとの覚え先。部分が使うタブの印が変わったときだけ、その部分を読み直す。
+ * （「完了」を押したあとは、入力_状態だけを読み直せば済む）
+ */
+function boardPart_(props) {
+  return function (name, sheets, fn, extra) {
+    return webCache_('bp|' + name + '|' + tabsVersion_(props, sheets) + (extra ? '|' + extra : ''), 21600, fn);
+  };
+}
+
+/** 画面のデータの本体（立場によらず同じなので、全員で使い回す）。 */
+function boardPayload_(settings, tz, now, today, props) {
+  props = props || PropertiesService.getScriptProperties().getProperties();
+  var part = boardPart_(props);
+  var rules = webRouteRules_();
+  var todos = boardTodos_(settings, tz, today, props);
   var board = buildBoardList(todos, today, rules);
 
-  // 要確認：振り分けで決められなかったスレッド（要確認の行だけを探して読む）と、決定報告と受注シートのずれ
-  var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
+  // 要確認：もとになるタブ（振り分け・照合・受注シートへの反映）と、人の対応（入力_要確認の対応）を分けて覚える
   var since14 = Utilities.formatDate(new Date(now.getTime() - 14 * 86400000), tz, 'yyyy-MM-dd');
-  var reviews = rowsWhere_(SHEETS.ROUTES, ROUTE_HEADER.length, R('route'), ROUTE.CHECK)
-    .map(function (x) { return x.values; })
-    .filter(function (r) { return normalizeDateTime(r[R('last_date')]) >= since14; })
-    .map(function (r) {
-      return { kind: 'メールの振り分け', key: 'thread:' + r[R('thread_id')], threadId: r[R('thread_id')], company: r[R('company')],
-               title: r[R('subject')], detail: r[R('reason')], date: normalizeDateTime(r[R('last_date')]),
-               todo: reviewTodo('メールの振り分け', ''), owner: r[R('owner')] };
-    });
-  var hidden = 0;
-  var resolved = resolvedReviewKeys_();
-  // 「完了」を押したメールの振り分けは出さない（新しいメールが来て要確認のままなら、また出す）
-  reviews = reviews.filter(function (x) {
-    var done = resolved[x.key];
-    if (done && String(done.at) >= String(x.date)) { hidden++; return false; }
-    return true;
-  });
-  var DM = function (k) { return headerIndex(DECISION_MATCH_HEADER, k); };
   var since30 = Utilities.formatDate(new Date(now.getTime() - 30 * 86400000), tz, 'yyyy-MM-dd');
-  displayRows_(SHEETS.DECISION_MATCH, DECISION_MATCH_HEADER.length).forEach(function (r) {
-    var result = r[DM('result')], posted = normalizeDateTime(r[DM('posted')]);
-    if (posted < since30) return;
-    if (!/^食い違い|^記入漏れの候補|^決定報告に報告がない|^1件の報告に受注シートが複数行/.test(result)) return;
-    var x = decisionMatchRow_(r);
-    if (resolved[x.key]) { hidden++; return; }
-    x.kind = '決定報告と受注シート';
-    x.title = result.replace(/（.*$/, '');
-    x.detail = r[DM('notes')] || result.replace(/^[^（]*（?|）$/g, '');
-    x.date = posted;
-    x.todo = reviewTodo(x.kind, result);
-    reviews.push(x);
+  var src = part('reviews', [SHEETS.ROUTES, SHEETS.DECISION_MATCH, SHEETS.ORDERS_CHECK],
+    function () { return reviewSources_(since14, since30); }, today);
+  var done = part('reviewDone', [SHEETS.REVIEW_DONE], function () {
+    var rows = hasTab_(SHEETS.REVIEW_DONE) ? displayRows_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER.length) : [];
+    return { resolved: resolvedReviewKeys(rows), assignees: reviewAssignees(rows) };
   });
-  // 受注シート（orders）への反映漏れ（解約・申込）
-  if (hasTab_(SHEETS.ORDERS_CHECK)) {
-    var OC = function (k) { return headerIndex(ORDERS_CHECK_HEADER, k); };
-    // 決定報告の「記入漏れの候補」と同じ会社の「申込が受注シートにない」は、同じこと（受注シートに書く）なので1件にする
-    var missingCo = {};
-    reviews.forEach(function (x) { if (/^記入漏れの候補/.test(x.title) && x.company) missingCo[nameKey(x.company)] = true; });
-    displayRows_(SHEETS.ORDERS_CHECK, ORDERS_CHECK_HEADER.length).forEach(function (r) {
-      var key = r[OC('key')];
-      if (resolved[key]) { hidden++; return; }
-      if (/^申込が受注シートにない/.test(r[OC('type')]) && missingCo[nameKey(r[OC('company')])]) return;
-      var orderRow = r[OC('order_row')];
-      reviews.push({ kind: '受注シートへの反映', key: key, threadId: r[OC('thread_id')], company: r[OC('company')],
-                     title: r[OC('type')], detail: r[OC('detail')], date: r[OC('date')], orderRow: orderRow,
-                     // メールもチャットもないもの（請求シートとのずれ）は、押すと受注シートのその行を開く
-                     link: !r[OC('thread_id')] && orderRow ? 'row' : '',
-                     todo: reviewTodo('受注シートへの反映', r[OC('type')]) });
-    });
-  }
+  var picked = pickReviews(src, done.resolved);
 
   // 種別ごとに並べ、CS の担当を振る（担当の終了日を過ぎた人は除く）
   var csNames = availableCs_(today);
@@ -159,17 +150,19 @@ function boardPayload_(tz, now, today) {
     var k = nameKey(t.company);
     if (k && t.route === ROUTE.CS && t.owner && (!coAt[k] || t.lastDate >= coAt[k])) { companyOwner[k] = t.owner; coAt[k] = t.lastDate; }
   });
-  reviews = assignReviewers(sortReviews(reviews), csNames, companyOwner, reviewAssignees_());
+  var reviews = assignReviewers(sortReviews(picked.reviews), csNames, companyOwner, done.assignees);
 
   // 最近自動で動いたもの（新しい記録300行から、1スレッド1件にまとめて新しい順に20件）
-  var L = function (k) { return headerIndex(AUTO_LOG_HEADER, k); };
-  var autoLog = groupAutoLog(tailRows_(SHEETS.AUTO_LOG, AUTO_LOG_HEADER.length, 300).map(function (r) {
-    return { no: r[L('no')], at: normalizeDateTime(r[L('at')]), threadId: r[L('thread_id')], company: r[L('company')],
-             subject: r[L('subject')], before: r[L('before')], after: r[L('after')], reason: r[L('reason')], undone: r[L('undone')] };
-  }), 20);
+  var autoLog = part('autoLog', [SHEETS.AUTO_LOG], function () {
+    var L = function (k) { return headerIndex(AUTO_LOG_HEADER, k); };
+    return groupAutoLog(tailRows_(SHEETS.AUTO_LOG, AUTO_LOG_HEADER.length, 300).map(function (r) {
+      return { no: r[L('no')], at: normalizeDateTime(r[L('at')]), threadId: r[L('thread_id')], company: r[L('company')],
+               subject: r[L('subject')], before: r[L('before')], after: r[L('after')], reason: r[L('reason')], undone: r[L('undone')] };
+    }), 20);
+  });
 
   // 自動更新の会社には「自更」の印（解約の申し出は1か月前まで、などを見落とさないため）
-  var autoKeys = autoRenewKeys_();
+  var autoKeys = part('autoKeys', [SHEETS.CONTRACTS], autoRenewKeys_);
   var markAuto = function (x) { if (x.company && autoKeys[nameKey(x.company)]) x.auto = true; };
   board.groups.forEach(function (g) { g.items.forEach(markAuto); });
   board.waiting.forEach(markAuto);
@@ -179,15 +172,61 @@ function boardPayload_(tz, now, today) {
     board: board,
     reviews: reviews,
     autoLog: autoLog,
-    reviewsHidden: hidden,
+    reviewsHidden: picked.hidden,
     // 受注シートの URL（行の番号は画面で付ける。行ごとに調べると遅いので1回だけ）
-    ordersUrl: ordersSheetLink_(webSettings_(), ''),
+    ordersUrl: ordersSheetLink_(settings, ''),
     // 担当を直すときの選択肢（名前と立場だけ）
     members: webMembers_().filter(function (m) {
       return ['CS', 'セールス', '管理者'].indexOf(m.role) >= 0 && m.name && (!m.until || today <= m.until);
     })
       .map(function (m) { return { name: m.name, role: m.role }; })
   };
+}
+
+/**
+ * 要確認のもと（人の対応を当てる前）：振り分けで決められなかったスレッド（直近14日）、決定報告と受注シートのずれ（直近30日）、
+ * 受注シートへの反映漏れ。
+ * @return {{mail:Array<Object>, decisions:Array<Object>, orders:Array<Object>}}
+ */
+function reviewSources_(since14, since30) {
+  var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
+  var mail = rowsWhere_(SHEETS.ROUTES, ROUTE_HEADER.length, R('route'), ROUTE.CHECK)
+    .map(function (x) { return x.values; })
+    .filter(function (r) { return normalizeDateTime(r[R('last_date')]) >= since14; })
+    .map(function (r) {
+      return { kind: 'メールの振り分け', key: 'thread:' + r[R('thread_id')], threadId: r[R('thread_id')], company: r[R('company')],
+               title: r[R('subject')], detail: r[R('reason')], date: normalizeDateTime(r[R('last_date')]),
+               todo: reviewTodo('メールの振り分け', ''), owner: r[R('owner')] };
+    });
+  var decisions = [];
+  if (hasTab_(SHEETS.DECISION_MATCH)) {
+    var DM = function (k) { return headerIndex(DECISION_MATCH_HEADER, k); };
+    displayRows_(SHEETS.DECISION_MATCH, DECISION_MATCH_HEADER.length).forEach(function (r) {
+      var result = r[DM('result')], posted = normalizeDateTime(r[DM('posted')]);
+      if (posted < since30) return;
+      if (!/^食い違い|^記入漏れの候補|^決定報告に報告がない|^1件の報告に受注シートが複数行/.test(result)) return;
+      var x = decisionMatchRow_(r);
+      x.kind = '決定報告と受注シート';
+      x.title = result.replace(/（.*$/, '');
+      x.detail = r[DM('notes')] || result.replace(/^[^（]*（?|）$/g, '');
+      x.date = posted;
+      x.todo = reviewTodo(x.kind, result);
+      decisions.push(x);
+    });
+  }
+  var orders = [];
+  if (hasTab_(SHEETS.ORDERS_CHECK)) {
+    var OC = function (k) { return headerIndex(ORDERS_CHECK_HEADER, k); };
+    displayRows_(SHEETS.ORDERS_CHECK, ORDERS_CHECK_HEADER.length).forEach(function (r) {
+      var orderRow = r[OC('order_row')];
+      orders.push({ kind: '受注シートへの反映', key: r[OC('key')], threadId: r[OC('thread_id')], company: r[OC('company')],
+                    title: r[OC('type')], detail: r[OC('detail')], date: r[OC('date')], orderRow: orderRow,
+                    // メールもチャットもないもの（請求シートとのずれ）は、押すと受注シートのその行を開く
+                    link: !r[OC('thread_id')] && orderRow ? 'row' : '',
+                    todo: reviewTodo('受注シートへの反映', r[OC('type')]) });
+    });
+  }
+  return { mail: mail, decisions: decisions, orders: orders };
 }
 
 /** 契約の型が自動更新の会社（照合キー → true）。 */
@@ -219,17 +258,47 @@ function setTodoStateFromWeb(threadId, state, expected) {
   if (!hit) return { ok: false, message: 'このやることは見つかりませんでした。画面を読み直してください' };
   var row = hit.values;
   if (!canOperate(me.role, row[T('route')])) return { ok: false, message: 'このやることを変える権限がありません' };
-  if (expected && row[T('state')] !== expected) {
-    var who = latestManualStates_()[threadId];
-    return { ok: false, message: (who && who.by ? who.by + ' さん' : 'ほかの人か自動の更新') + 'が先に「' + row[T('state')] + '」にしています' };
+  // いまの状態：データ_やることに、作り直したあとに押された分を重ねたもの（画面に出ているのと同じ）
+  var eff = todoStateNow_(threadId, row);
+  var cur = eff.state;
+  if (expected && cur !== expected) {
+    return { ok: false, message: (eff.by ? eff.by + ' さん' : 'ほかの人か自動の更新') + 'が先に「' + cur + '」にしています' };
   }
-  var tz = boardTimeZone_();
-  var at = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
-  withLock_(function () {
-    appendDataRows_(SHEETS.MANUAL_STATES, MANUAL_HEADER, [[at, threadId, state, me.name || me.email, '画面から']]);
+  // 入力_状態に1行足すだけ（やることのタブは作り直さない。画面には重ねて出し、次の自動の更新でタブにも入る）
+  var at = Utilities.formatDate(new Date(), boardTimeZone_(), 'yyyy-MM-dd HH:mm');
+  appendOneRow_(SHEETS.MANUAL_STATES, MANUAL_HEADER, [at, threadId, state, me.name || me.email, '画面から']);
+  return { ok: true, message: '「' + state + '」にしました', before: cur };
+}
+
+/**
+ * やること1件のいまの状態（データ_やることの行に、そのあと画面で押した分を重ねる）。
+ * @param {string} threadId
+ * @param {Array<string>} row データ_やることの行（見えている文字）
+ * @return {{state:string, reason:string, followOn:string, by:string}} by：重ねた人の操作をした人（なければ ''）
+ */
+function todoStateNow_(threadId, row) {
+  var T = function (k) { return headerIndex(TODO_HEADER, k); };
+  var settings = webSettings_();
+  var tz = boardTimeZone_(settings);
+  var mine = latestManualFor_(threadId);
+  var manual = {};
+  if (mine) manual[threadId] = mine;
+  var t = applyManualStates([{
+    threadId: threadId, state: row[T('state')], owner: row[T('owner')], since: normalizeDateTime(row[T('since')]),
+    followOn: row[T('follow_on')], reason: row[T('reason')], lastDate: normalizeDateTime(row[T('last_date')])
+  }], manual, { followDays: Number(settings['追いかけまでの営業日数'] || 2), holidays: boardHolidays_(settings, tz),
+                today: Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd') })[0];
+  return { state: t.state, reason: t.reason, followOn: t.followOn || '', by: t.manual && mine ? mine.by : '' };
+}
+
+/** 入力_状態から、そのスレッドのいちばん新しい人の操作（なければ null）。そのスレッドの行だけを読む。 */
+function latestManualFor_(threadId) {
+  var out = null;
+  rowsWhere_(SHEETS.MANUAL_STATES, MANUAL_HEADER.length, 1, threadId).forEach(function (h) {
+    var x = h.values, at = normalizeDateTime(x[0]);
+    if (!out || at >= out.at) out = { at: at, state: x[2], by: x[3] };
   });
-  buildTodoTab();
-  return { ok: true, message: '「' + state + '」にしました', before: row[T('state')] };
+  return out;
 }
 
 /** 画面の「最近自動で動いたもの」から元に戻す。CS と管理者だけ。 */
@@ -237,9 +306,8 @@ function undoFromWeb(no) {
   var me = currentViewer_();
   if (!me.allowed) throw new Error('見る権限がありません');
   if (me.role !== '管理者' && me.role !== 'CS') return { ok: false, message: '元に戻す権限がありません' };
-  var msg = undoAutoChange(no, me.name || me.email);
-  buildTodoTab();
-  return { ok: true, message: msg };
+  // やることのタブは作り直さない（戻した状態は、画面に重ねて出す）
+  return { ok: true, message: undoAutoChange(no, me.name || me.email) };
 }
 
 // ---- 1件の詳細と「直す」 ----
@@ -265,6 +333,8 @@ function getTodoDetail(threadId) {
   if (!r) return { ok: false, message: 'このスレッドは見つかりませんでした。画面を読み直してください' };
   var T = function (k) { return headerIndex(TODO_HEADER, k); };
   var todo = (rowsWhere_(SHEETS.TODOS, TODO_HEADER.length, T('thread_id'), threadId)[0] || {}).values;
+  // 状態は、やることのタブに、作り直したあとに画面で押した分を重ねたもの（一覧と同じ）
+  var eff = todo ? todoStateNow_(threadId, todo) : null;
 
   var M = function (k) { return headerIndex(MAIL_HEADER, k); };
   var mails = rowsWhere_(SHEETS.MAILS, MAIL_HEADER.length, M('thread_id'), threadId)
@@ -305,8 +375,8 @@ function getTodoDetail(threadId) {
     company: r[R('company')], companyBy: r[R('company_by')], agency: r[R('agency')],
     owner: todo ? todo[T('owner')] : r[R('owner')],
     fixed: r[R('fixed')], ownerBy: r[R('owner_by')],
-    state: todo ? todo[T('state')] : '', stateReason: todo ? todo[T('reason')] : '（やることにしていない行き先です）',
-    followOn: todo ? todo[T('follow_on')] : '',
+    state: eff ? eff.state : '', stateReason: eff ? eff.reason : '（やることにしていない行き先です）',
+    followOn: eff ? eff.followOn : '',
     domains: domains.map(function (d) { return { domain: d, company: known[d] || '' }; }),
     gmail: withId ? gmailLink_(withId.rfcId, me.email) : '',
     mails: mails.map(function (m) { delete m.rfcId; return m; }),
@@ -396,7 +466,7 @@ function fixRouteFromWeb(threadId, changes) {
       };
       var fixed = applyRouteFix(x, routeFixes_()[threadId]);
       sh.getRange(now.rowNo, 1, 1, ROUTE_HEADER.length).setNumberFormat('@').setValues(safeRows_([routeRow_(fixed)]));
-      touchBoard_();
+      touchBoard_(SHEETS.ROUTES);
     });
   }
   buildTodoTab();
@@ -535,11 +605,10 @@ function resolveReviewFromWeb(key, action, note) {
   }
   if (!key || String(key).length > 2000) throw new Error('キーが正しくありません');
   var at = Utilities.formatDate(new Date(), boardTimeZone_(), 'yyyy-MM-dd HH:mm:ss');
-  withLock_(function () {
-    appendDataRows_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER,
-      [[at, /^thread:/.test(key) ? 'メールの振り分け' : /^orders:/.test(key) ? '受注シートへの反映' : '決定報告と受注シート', key, action, me.name || me.email,
-        String(note || '').slice(0, 200)]]);
-  });
+  // 1行足すだけ（ロックを待たない。1時間おきの読み直しが動いていても待たせない）
+  appendOneRow_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER,
+    [at, /^thread:/.test(key) ? 'メールの振り分け' : /^orders:/.test(key) ? '受注シートへの反映' : '決定報告と受注シート', key, action, me.name || me.email,
+      String(note || '').slice(0, 200)]);
   return { ok: true, message: action === '確認済み' ? '完了にしました（要確認から外れます）' :
     action === '担当' ? '担当を ' + note + ' さんにしました' : '要確認に戻しました' };
 }
@@ -563,8 +632,9 @@ function rematchFromWeb() {
  * データの最終読み込み（画面の上に出す）。定期実行の直近の結果から、読み取りまで済んだ時刻と、遅れていないかを出す。
  * 遅れ：決まった間隔の3回分（シートは2回分）を過ぎても読めていない、または直近が失敗。
  */
-function dataFreshness_(settings, now, tz) {
-  var props = PropertiesService.getScriptProperties();
+function dataFreshness_(settings, now, tz, allProps) {
+  // allProps：getProperties() の結果（渡されなければここで1回だけ読む）
+  var props = allProps || PropertiesService.getScriptProperties().getProperties();
   var mailMin = nearestAllowed_(settings['メールの取り込み間隔（分）'] || 5, MAIL_MINUTES_ALLOWED_);
   var decMin = nearestAllowed_(settings['決定報告の読み取り間隔（分）'] || 10, MAIL_MINUTES_ALLOWED_);
   var sheetHours = nearestAllowed_(settings['シートの読み直し間隔（時間）'] || 1, SHEET_HOURS_ALLOWED_);
@@ -577,7 +647,7 @@ function dataFreshness_(settings, now, tz) {
       every: '平日 ' + (settings['決定報告を細かく読む時間帯'] || '09:00-20:00') + ' は' + decMin + '分おき、ほかは' + sheetHours + '時間おき' },
     { key: 'sheets', label: '受注・請求・Zoho', limitMin: sheetHours * 120 + 10, every: sheetHours + '時間おき' }
   ];
-  var read = function (k) { try { return JSON.parse(props.getProperty('STATUS_' + k) || 'null'); } catch (e) { return null; } };
+  var read = function (k) { try { return JSON.parse(props['STATUS_' + k] || 'null'); } catch (e) { return null; } };
   var parse = function (at) { return at ? Utilities.parseDate(at, tz, 'yyyy-MM-dd HH:mm') : null; };
   return items.map(function (it) {
     var st = read(it.key);
@@ -602,6 +672,8 @@ function chatTodoDetail_(threadId, me) {
   if (!rows.length) rows = rowsWhere_(SHEETS.CHAT_MSGS, CHAT_MSG_HEADER.length, C('message_id'), key);
   var T = function (k) { return headerIndex(TODO_HEADER, k); };
   var todo = (rowsWhere_(SHEETS.TODOS, TODO_HEADER.length, T('thread_id'), threadId)[0] || {}).values;
+  // 状態は、やることのタブに、作り直したあとに画面で押した分を重ねたもの（一覧と同じ）
+  var eff = todo ? todoStateNow_(threadId, todo) : null;
   if (!todo && !rows.length) return { ok: false, message: 'このチャットは見つかりませんでした。画面を読み直してください' };
   // やることになっていないチャット（要確認の「チャットの変更」から開いたときなど）も、投稿は見せる
   if (!todo) {
@@ -658,10 +730,18 @@ function getPipelineData(clientVersion) {
   var settings = webSettings_();
   var tz = boardTimeZone_(settings);
   var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
-  var version = boardVersion_() + '|' + today;
+  var version = pipelineVersion_(PropertiesService.getScriptProperties().getProperties(), today);
   if (clientVersion && clientVersion === version) return { same: true, version: version };
   var payload = webCache_('pipe|' + version, 21600, function () { return pipelinePayload_(settings, tz); });
   return Object.assign(payload, { same: false, version: version, today: today });
+}
+
+/**
+ * ヨミと契約中の画面の更新の印。使うタブ（やること・契約・ヨミ・見積）が変わったときだけ変わる
+ * （「完了」を押したり、メールを取り込んだりしただけでは作り直さない）。
+ */
+function pipelineVersion_(props, today) {
+  return tabsVersion_(props, [SHEETS.TODOS, SHEETS.CONTRACTS, SHEETS.YOMI, SHEETS.QUOTES]) + '|' + today;
 }
 
 /** ヨミと契約中の画面のデータの本体（全員で使い回す）。 */
@@ -699,8 +779,10 @@ function warmWebCaches_() {
     var tz = boardTimeZone_(settings);
     var now = new Date();
     var today = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
-    var version = boardVersion_() + '|' + today;
-    webCache_('board|' + version, 21600, function () { return boardPayload_(tz, now, today); });
-    webCache_('pipe|' + version, 21600, function () { return pipelinePayload_(settings, tz); });
+    var props = PropertiesService.getScriptProperties().getProperties();
+    var version = (props[BOARD_VERSION_KEY_] || '0') + '|' + today;
+    webCache_('board|' + version, 21600, function () { return boardPayload_(settings, tz, now, today, props); });
+    var pv = pipelineVersion_(props, today);
+    webCache_('pipe|' + pv, 21600, function () { return pipelinePayload_(settings, tz); });
   } catch (e) { /* 先回りできなくても、画面を開いたときに作る */ }
 }

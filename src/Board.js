@@ -126,6 +126,36 @@ function resolvedReviewKeys(rows) {
 }
 
 /**
+ * 要確認のもとから、人が「完了」にしたものを除いて並べる。
+ * - メールの振り分け：完了にしたあとに新しいメールが来て、まだ要確認なら、また出す
+ * - 決定報告・受注シートへの反映：完了にしたキーは出さない（中身が変わればキーが変わって、また出る）
+ * - 決定報告の「記入漏れの候補」と同じ会社の「申込が受注シートにない」は、同じこと（受注シートに書く）なので1件にする
+ * @param {{mail:Array, decisions:Array, orders:Array}} src
+ * @param {Object<string,{at:string}>} resolved 完了にしたキー → いつ
+ * @return {{reviews:Array<Object>, hidden:number}}
+ */
+function pickReviews(src, resolved) {
+  var hidden = 0, out = [];
+  (src.mail || []).forEach(function (x) {
+    var done = resolved[x.key];
+    if (done && String(done.at) >= String(x.date)) { hidden++; return; }
+    out.push(x);
+  });
+  var missingCo = {};
+  (src.decisions || []).forEach(function (x) {
+    if (resolved[x.key]) { hidden++; return; }
+    if (/^記入漏れの候補/.test(x.title) && x.company) missingCo[nameKey(x.company)] = true;
+    out.push(x);
+  });
+  (src.orders || []).forEach(function (x) {
+    if (resolved[x.key]) { hidden++; return; }
+    if (/^申込が受注シートにない/.test(x.title) && missingCo[nameKey(x.company)]) return;
+    out.push(x);
+  });
+  return { reviews: out, hidden: hidden };
+}
+
+/**
  * 「最近自動で動いたもの」を、スレッドごとに1件（1案件1カセット）にまとめる。
  * いちばん新しい変更を見出しにし、それまでの状態の移り変わりを chain に入れる。
  * @param {Array<Object>} entries データ_自動の記録の行 {no, at, threadId, company, subject, before, after, reason, undone}

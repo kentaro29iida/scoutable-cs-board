@@ -47,11 +47,14 @@ function readExternalRange_(spreadsheetId, a1) {
 function replaceDataTab_(sheetName, header, rows) {
   var ss = board_();
   var sh = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
+  var digest = tabDigest_(header, rows);
+  if (sameAsLastWrite_(sh, sheetName, digest, rows.length)) return;
   sh.clearContents();
   sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
   if (rows.length) sh.getRange(2, 1, rows.length, header.length).setValues(safeRows_(rows));
   sh.setFrozenRows(1);
-  touchBoard_();
+  rememberWrite_(sheetName, digest);
+  touchBoard_(sheetName);
   // 受注・請求・Zoho・契約・ヨミを書き直したら、覚えておいた会社名の辞書を捨てる（次に使うときに作り直す）
   try { CacheService.getScriptCache().remove(COMPANY_NAMES_KEY_); } catch (e) { /* 捨てられなくても6時間で切れる */ }
 }
@@ -92,18 +95,81 @@ function withLock_(fn, kind) {
 // ---- 軽く読むための道具（画面から使う） ----
 
 var BOARD_VERSION_KEY_ = 'BOARD_VERSION';
+var TAB_VERSION_PREFIX_ = 'BV|';
+var TAB_HASH_PREFIX_ = 'TH|';
 
 /**
  * CSボードのデータを書き換えたことを残す（更新の印）。画面は印が変わっていなければ読み直さない。
- * データを書く関数（replaceTextTab_・appendDataRows_・replaceDataTab_ など）から呼ぶ。
+ * データを書く関数（replaceTextTab_・appendDataRows_・replaceDataTab_ など）から、書いたタブの名前つきで呼ぶ。
+ * 全体の印と、タブごとの印を変える。画面のデータは、使うタブの印が変わった部分だけを読み直す。
+ * タブの名前がないときは、すべての部分を読み直させる（'*' の印を変える）。
+ * @param {string=} sheetName
  */
-function touchBoard_() {
-  try { PropertiesService.getScriptProperties().setProperty(BOARD_VERSION_KEY_, String(Date.now())); } catch (e) { /* 印が残せなくても書き込みは続ける */ }
+function touchBoard_(sheetName) {
+  try {
+    var t = String(Date.now()), p = {};
+    p[BOARD_VERSION_KEY_] = t;
+    p[TAB_VERSION_PREFIX_ + (sheetName || '*')] = t;
+    PropertiesService.getScriptProperties().setProperties(p);
+  } catch (e) { /* 印が残せなくても書き込みは続ける */ }
 }
 
-/** いまの更新の印。 */
-function boardVersion_() {
-  return PropertiesService.getScriptProperties().getProperty(BOARD_VERSION_KEY_) || '0';
+/**
+ * いくつかのタブの印をつないだもの（画面のデータの部分ごとの覚え先に使う）。'*' の印も必ず含める。
+ * @param {Object<string,string>} props スクリプトのプロパティ（getProperties() の結果。1回だけ読んで使い回す）
+ * @param {string[]} sheetNames
+ */
+function tabsVersion_(props, sheetNames) {
+  return ['*'].concat(sheetNames).map(function (n) { return props[TAB_VERSION_PREFIX_ + n] || '0'; }).join('.');
+}
+
+/**
+ * データのタブに書く中身の指紋（前回と同じ中身なら書かずに済ませるため）。作れなければ ''。
+ */
+function tabDigest_(header, rows) {
+  try {
+    return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5,
+      JSON.stringify([header, rows]), Utilities.Charset.UTF_8));
+  } catch (e) {
+    return '';
+  }
+}
+
+/**
+ * 前回書いた中身と同じか（指紋が同じで、タブの行の数も同じ）。同じなら書き直さなくてよい。
+ * 行の数がタブと違えば（人が消したなど）書き直す。
+ */
+function sameAsLastWrite_(sh, sheetName, digest, rowCount) {
+  if (!digest) return false;
+  try {
+    return PropertiesService.getScriptProperties().getProperty(TAB_HASH_PREFIX_ + sheetName) === digest &&
+      sh.getLastRow() - 1 === rowCount;
+  } catch (e) {
+    return false;
+  }
+}
+
+/** 書き終えたあとに、中身の指紋を残す（書くのに失敗したら残さない）。 */
+function rememberWrite_(sheetName, digest) {
+  if (!digest) return;
+  try { PropertiesService.getScriptProperties().setProperty(TAB_HASH_PREFIX_ + sheetName, digest); } catch (e) { /* 残せなくても次は書き直すだけ */ }
+}
+
+/**
+ * CSボードのタブの末尾に1行だけ足す（画面の操作の記録用）。ロックを待たずに書ける（appendRow は1回で書き切る）。
+ * 文字はすべて文字のまま書く（日時や数字のような ID が、日付や数に変わらないよう先頭に ' を付ける。表示には出ない）。
+ * タブがなければ見出しつきで作る。
+ */
+function appendOneRow_(sheetName, header, row) {
+  var ss = board_();
+  var sh = ss.getSheetByName(sheetName);
+  if (!sh) {
+    sh = ss.insertSheet(sheetName);
+    sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  sh.appendRow(row.map(function (v) { return typeof v === 'string' && v !== '' ? "'" + v : v; }));
+  touchBoard_(sheetName);
 }
 
 /**

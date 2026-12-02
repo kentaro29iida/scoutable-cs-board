@@ -175,3 +175,25 @@ test('先方待ち・追いかけでも、同じ会社・同じ行き先の別�
   assert.strictEqual(by.q.state, '先方待ち');
   assert.strictEqual(by.r.state, '追いかけ'); // CS のスレッドは、セールスのやり取りでは消さない
 });
+
+test('画面で押した状態を、やることの行に重ねる（作り直したときと同じ結果）。押したあとに新しいメールが来ていれば重ねない', () => {
+  const todos = [
+    { threadId: 'a', state: '先方待ち', owner: '山川花子', since: '2026-12-01 10:00', followOn: '2026-12-03', reason: 'こちらが返信', lastDate: '2026-12-01 10:00' },
+    { threadId: 'b', state: '未着手', owner: '', since: '2026-12-02 10:00', followOn: '', reason: '先方から連絡', lastDate: '2026-12-02 10:00' },
+    { threadId: 'chat:x', state: '未着手', owner: '', since: '2026-12-01 09:00', followOn: '', reason: '依頼', lastDate: '2026-12-01 09:00' },
+    { threadId: 'c', state: '対応中', owner: '', since: '2026-12-01 09:00', followOn: '', reason: '先方から連絡', lastDate: '2026-12-01 09:00' },
+  ];
+  const manual = {
+    a: { at: '2026-12-02 11:00', state: '完了', by: '山川花子' },
+    b: { at: '2026-12-01 09:00', state: '完了', by: '山川花子' }, // 押したあとに新しいメール → 重ねない
+    'chat:x': { at: '2026-12-02 12:00', state: '完了', by: '森田一郎' },
+    c: { at: '2026-12-01 12:00', state: '先方待ち', by: '山川花子' },
+  };
+  const out = J(g.applyManualStates(todos, manual, { followDays: 2, holidays: [], today: '2026-12-04' }));
+  assert.strictEqual(out[0].state, '完了');
+  assert.strictEqual(out[0].manual, true);
+  assert.strictEqual(out[1].state, '未着手');
+  assert.strictEqual(out[2].state, '完了');
+  assert.strictEqual(out[3].state, '追いかけ'); // 人が先方待ちにしてから2営業日たった
+  assert.strictEqual(todos[0].state, '先方待ち'); // 元の行は変えない
+});

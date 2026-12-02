@@ -151,3 +151,15 @@ test('過去クライアント：理由ごとの3列。満了日を過ぎたも�
   ]);
   assert.strictEqual(past[0].cards[0].flag, '', '過去クライアントは注意にしない');
 });
+
+test('要確認：完了にしたものを除き、記入漏れの候補と同じ会社の「申込が受注シートにない」は1件にする', () => {
+  const src = {
+    mail: [{ key: 'thread:t1', date: '2026-12-02 10:00', company: 'ミナト株式会社' }, { key: 'thread:t2', date: '2026-12-02 10:00' }],
+    decisions: [{ key: 'd1', title: '記入漏れの候補', company: '株式会社ソラ' }, { key: 'd2', title: '食い違い', company: '株式会社ウミ' }],
+    orders: [{ key: 'o1', title: '申込が受注シートにない', company: 'ソラ株式会社' }, { key: 'o2', title: '申込が受注シートにない', company: '株式会社クモ' }],
+  };
+  const resolved = { 'thread:t1': { at: '2026-12-02 11:00' }, 'thread:t2': { at: '2026-12-01 09:00' }, d2: { at: '2026-12-02 09:00' } };
+  const r = J(g.pickReviews(src, resolved));
+  assert.deepStrictEqual(r.reviews.map((x) => x.key), ['thread:t2', 'd1', 'o2']); // t2 は完了のあとに新しいメール
+  assert.strictEqual(r.hidden, 2);
+});

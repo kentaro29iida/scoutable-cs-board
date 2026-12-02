@@ -114,27 +114,23 @@ function nextAutoLogNo_() {
  * @param {string=} by 元に戻した人（画面から呼ぶときはその人のメールアドレス）
  */
 function undoAutoChange(no, by) {
-  return withLock_(function () {
-    var sh = board_().getSheetByName(SHEETS.AUTO_LOG);
-    if (!sh || sh.getLastRow() < 2) throw new Error('自動の記録がありません');
-    var L = function (k) { return headerIndex(AUTO_LOG_HEADER, k); };
-    var rows = sh.getRange(2, 1, sh.getLastRow() - 1, AUTO_LOG_HEADER.length).getDisplayValues();
-    var idx = -1;
-    for (var i = 0; i < rows.length; i++) if (String(rows[i][L('no')]) === String(no)) { idx = i; break; }
-    if (idx < 0) throw new Error('番号 ' + no + ' の記録が見つかりません');
-    var row = rows[idx];
-    if (row[L('undone')]) return '番号 ' + no + ' はすでに元に戻しています';
-    var before = row[L('before')];
-    if (!before) throw new Error('番号 ' + no + ' には変更前の状態がないため、元に戻せません');
+  // 画面から押すことが多いので、ロックは取らない（1時間おきの読み直しが動いていても待たせない）。
+  // 記録のタブは足すだけで行がずれないので、番号で行を探して、その行の「元に戻した」だけを書く
+  var L = function (k) { return headerIndex(AUTO_LOG_HEADER, k); };
+  var hit = rowsWhere_(SHEETS.AUTO_LOG, AUTO_LOG_HEADER.length, L('no'), String(no))[0];
+  if (!hit) throw new Error('番号 ' + no + ' の記録が見つかりません');
+  var row = hit.values;
+  if (row[L('undone')]) return '番号 ' + no + ' はすでに元に戻しています';
+  var before = row[L('before')];
+  if (!before) throw new Error('番号 ' + no + ' には変更前の状態がないため、元に戻せません');
 
-    var tz = boardTimeZone_();
-    var at = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
-    var who = by || '';
-    if (!who) { try { who = Session.getActiveUser().getEmail(); } catch (e) { /* 取れなくても戻す */ } }
-    who = who || '不明';
-    appendDataRows_(SHEETS.MANUAL_STATES, MANUAL_HEADER, [[at, row[L('thread_id')], before, who, '自動の記録 ' + no + ' を元に戻す']]);
-    sh.getRange(idx + 2, L('undone') + 1).setNumberFormat('@').setValue(at + ' ' + who);
-    touchBoard_();
-    return '番号 ' + no + '（' + row[L('company')] + '）を「' + row[L('after')] + '」から「' + before + '」に戻しました';
-  });
+  var tz = boardTimeZone_();
+  var at = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
+  var who = by || '';
+  if (!who) { try { who = Session.getActiveUser().getEmail(); } catch (e) { /* 取れなくても戻す */ } }
+  who = who || '不明';
+  appendOneRow_(SHEETS.MANUAL_STATES, MANUAL_HEADER, [at, row[L('thread_id')], before, who, '自動の記録 ' + no + ' を元に戻す']);
+  board_().getSheetByName(SHEETS.AUTO_LOG).getRange(hit.rowNo, L('undone') + 1).setNumberFormat('@').setValue(at + ' ' + who);
+  touchBoard_(SHEETS.AUTO_LOG);
+  return '番号 ' + no + '（' + row[L('company')] + '）を「' + row[L('after')] + '」から「' + before + '」に戻しました';
 }

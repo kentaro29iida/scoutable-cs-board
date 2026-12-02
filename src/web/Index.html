@@ -208,6 +208,12 @@ h1{margin:0;font-size:20px}
 <div class="toast" id="toast" role="status"><span id="toastMsg"></span><button id="toastUndo" hidden>元に戻す</button></div>
 <script>
 var DATA = null, VERSION = '', FILTER = 'all', busy = false, OPEN = null, DETAIL = null, COMPANIES = null, OPEN_REV = null;
+// 「完了」を押したものは、サーバーの返事を待たずにすぐ画面から外す（返事が来て、新しいデータを読んだら印を消す）
+var HIDE_TODO = {}, HIDE_REV = {};
+// 読み込みの順番（あとから頼んだ読み込みの結果を、先に頼んだ古い結果で上書きしないため）
+var LOAD_SEQ = 0, APPLIED_SEQ = 0;
+function vis(t) { return !HIDE_TODO[t.threadId]; }
+function visRev(x) { return !HIDE_REV[x.key]; }
 function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 // 「2026-11-30 13:25」→「11/30 13:25」、「2026-12-02」→「12/2」
 function shortDates(t) {
@@ -248,12 +254,14 @@ function render() {
   renderFresh();
   var w = ['日', '月', '火', '水', '木', '金', '土'][new Date(d.today + 'T00:00:00').getDay()];
   document.getElementById('today').textContent = Number(d.today.slice(5, 7)) + '月' + Number(d.today.slice(8, 10)) + '日（' + w + '）';
-  var c = d.board.counts, counts = document.getElementById('counts'); counts.textContent = '';
+  var groupsV = d.board.groups.map(function (g) { return { name: g.name, overdue: g.overdue, items: g.items.filter(vis) }; });
+  var cnt = function (name) { return (groupsV.filter(function (g) { return g.name === name; })[0] || { items: [] }).items.length; };
+  var c = { overdue: cnt('期限切れ'), today: cnt('今日'), later: cnt('明日以降') }, counts = document.getElementById('counts'); counts.textContent = '';
   var b1 = el('b', null, String(c.overdue)); b1.style.color = '#9F1D12';
   counts.append(b1, ' 期限切れ　', el('b', null, String(c.today)), ' 今日　', el('b', null, String(c.later)), ' 明日以降');
 
   // 上の一覧と同じ「CS／セールス／自分」の絞り込みを効かせる
-  var waiting = d.board.waiting.filter(roleOk);
+  var waiting = d.board.waiting.filter(vis).filter(roleOk);
   document.getElementById('waitTitle').textContent = '先方待ち・社内待ち ' + waiting.length + '件';
   var wp = document.getElementById('waitPanel'); wp.textContent = '';
   // 種別（社内待ち・先方待ち）ごとに、追いかけの日が近い順
@@ -280,16 +288,17 @@ function render() {
   });
   if (!waiting.length) wp.append(el('div', 'empty', '先方待ち・社内待ちはありません'));
 
-  document.getElementById('revTitle').textContent = '要確認 ' + d.reviews.length + '件';
+  var revs = d.reviews.filter(visRev);
+  document.getElementById('revTitle').textContent = '要確認 ' + revs.length + '件';
   var rp = document.getElementById('revPanel'); rp.textContent = '';
   var lastType = null;
-  d.reviews.forEach(function (x) {
+  revs.forEach(function (x) {
     var type = x.kind === 'メールの振り分け' ? 'メールの振り分け' : x.title;
     var ordersKind = x.kind === '受注シートへの反映';
     if (type !== lastType) {
       lastType = type;
       var gh = el('div', 'grp', type);
-      gh.append(el('span', 'n', d.reviews.filter(function (y) { return (y.kind === 'メールの振り分け' ? 'メールの振り分け' : y.title) === type; }).length + '件'));
+      gh.append(el('span', 'n', revs.filter(function (y) { return (y.kind === 'メールの振り分け' ? 'メールの振り分け' : y.title) === type; }).length + '件'));
       rp.append(gh);
     }
     var r = el('div', 'row click');
@@ -318,10 +327,10 @@ function render() {
     rp.append(r);
   });
   document.getElementById('revHidden').textContent = d.reviewsHidden ? '（完了にした ' + d.reviewsHidden + '件は出していません）' : '';
-  if (!d.reviews.length) rp.append(el('div', 'empty', '要確認はありません'));
+  if (!revs.length) rp.append(el('div', 'empty', '要確認はありません'));
 
   var gs = document.getElementById('groups'); gs.textContent = '';
-  d.board.groups.forEach(function (g) {
+  groupsV.forEach(function (g) {
     var items = g.items.filter(roleOk);
     var h = el('div', 'sec' + (g.overdue ? ' over' : ''), g.name + (g.name === '今日' ? '（' + md(d.today) + '）' : ''));
     h.append(el('span', 'n', items.length + '件')); gs.append(h);
@@ -330,7 +339,9 @@ function render() {
     items.forEach(function (t) {
       var row = el('div', 'it' + (g.overdue ? ' over' : '') + (OPEN === t.threadId ? ' sel' : ''));
       // 帯と同じ緑の「完了」ボタン（押すと完了。画面下の「元に戻す」で戻せる）
-      var cb = doneButton(canOp(t.route), function () { setState(t, '完了'); });
+      var cb = doneButton(canOp(t.route), function () {
+        completeTodo(t, function (run) { run.setTodoStateFromWeb(t.threadId, '完了', t.state); });
+      });
       cb.setAttribute('aria-label', (short(t.company) || '（会社未特定）') + '：' + t.todo + 'を完了にする');
       var u = el('span', 'u u-' + t.urgency, t.urgency);
       var dodiv = el('span', 'do' + (t.hot ? ' hot' : ''));
@@ -401,29 +412,38 @@ function doneButton(enabled, fn) {
   return b;
 }
 function resolveWaiting(t) {
-  busy = true; render();
-  google.script.run.withSuccessHandler(function (r) {
-    busy = false;
-    if (!r.ok) { toast(r.message); load(true); return; }
-    toast((short(t.company) || '（会社未特定）') + '：完了にしました', function () {
-      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(true); }).setTodoStateFromWeb(t.threadId, r.before, '完了');
+  completeTodo(t, function (run) { run.resolveWaitingFromWeb(t.threadId, t.state); });
+}
+// やることを完了にする：すぐ画面から外し、サーバーには後ろで記録する。できなかったら戻して知らせる
+function completeTodo(t, call) {
+  var id = t.threadId, name = short(t.company) || '（会社未特定）';
+  HIDE_TODO[id] = true; render();
+  call(google.script.run.withSuccessHandler(function (r) {
+    if (!r.ok) { delete HIDE_TODO[id]; toast(r.message); load(true); return; }
+    toast(name + '：完了にしました', function () {
+      delete HIDE_TODO[id]; render();
+      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(true); })
+        .withFailureHandler(function (e) { toast('元に戻せませんでした：' + e.message); load(true); })
+        .setTodoStateFromWeb(id, r.before, '完了');
     });
-    load(true);
-  }).withFailureHandler(function (e) { busy = false; toast('できませんでした：' + e.message); load(true); })
-    .resolveWaitingFromWeb(t.threadId, t.state);
+    load(true, function () { delete HIDE_TODO[id]; });
+  }).withFailureHandler(function (e) { delete HIDE_TODO[id]; render(); toast('できませんでした：' + e.message); }));
 }
 function resolveReview(x) {
-  busy = true; render();
+  var key = x.key, name = short(x.company) || '（会社未特定）';
+  HIDE_REV[key] = true;
+  if (OPEN_REV === key) closeDetail(); else render();
   google.script.run.withSuccessHandler(function (r) {
-    busy = false;
-    if (!r.ok) { toast(r.message); load(true); return; }
-    toast((short(x.company) || '（会社未特定）') + '：' + r.message, function () {
-      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(true); }).resolveReviewFromWeb(x.key, '戻す', '');
+    if (!r.ok) { delete HIDE_REV[key]; toast(r.message); render(); return; }
+    toast(name + '：' + r.message, function () {
+      delete HIDE_REV[key]; render();
+      google.script.run.withSuccessHandler(function (r2) { toast(r2.message); load(true); })
+        .withFailureHandler(function (e) { toast('元に戻せませんでした：' + e.message); load(true); })
+        .resolveReviewFromWeb(key, '戻す', '');
     });
-    if (OPEN_REV === x.key) closeDetail();
-    load(true);
-  }).withFailureHandler(function (e) { busy = false; toast('できませんでした：' + e.message); load(true); })
-    .resolveReviewFromWeb(x.key, '確認済み', '');
+    load(true, function () { delete HIDE_REV[key]; });
+  }).withFailureHandler(function (e) { delete HIDE_REV[key]; render(); toast('できませんでした：' + e.message); })
+    .resolveReviewFromWeb(key, '確認済み', '');
 }
 function clickable(node, threadId) {
   node.tabIndex = 0; node.setAttribute('role', 'button');
@@ -829,8 +849,8 @@ function openCard(k) {
   // この会社のやること（対応一覧から）
   var mine = [];
   if (DATA) {
-    DATA.board.groups.forEach(function (g) { g.items.forEach(function (t) { if (sameCo(t.company, k.company)) mine.push(t); }); });
-    DATA.board.waiting.forEach(function (t) { if (sameCo(t.company, k.company)) mine.push(t); });
+    DATA.board.groups.forEach(function (g) { g.items.filter(vis).forEach(function (t) { if (sameCo(t.company, k.company)) mine.push(t); }); });
+    DATA.board.waiting.filter(vis).forEach(function (t) { if (sameCo(t.company, k.company)) mine.push(t); });
   }
   dr.append(el('h3', null, 'この会社のやること（' + mine.length + '件）'));
   mine.forEach(function (t) {
@@ -851,14 +871,20 @@ document.getElementById('fMedia').onchange = function () { PF.media = this.value
 document.getElementById('fType').onchange = function () { PF.type = this.value; renderPipe(); };
 document.getElementById('fSearch').oninput = function () { PF.q = this.value.trim(); renderPipe(); };
 document.getElementById('fStuck').onclick = function () { PF.stuck = !PF.stuck; renderPipe(); };
-function load(force) {
+// done：読み込みが済んだら呼ぶ（「完了」の印を消すため）
+function load(force, done) {
+  var seq = ++LOAD_SEQ;
   google.script.run.withSuccessHandler(function (d) {
+    // あとから頼んだ読み込みがもう済んでいれば、この古い結果は使わない
+    if (seq < APPLIED_SEQ) { if (done) done(); render(); return; }
+    APPLIED_SEQ = seq;
     VERSION = d.version || '';
+    if (done) done();
     // データが変わっていなければ、上部の「最終読み込み」だけを書き換える（一覧は作り直さない）
-    if (d.same && DATA) { DATA.freshness = d.freshness; DATA.generatedAt = d.generatedAt; renderFresh(); return; }
+    if (d.same && DATA) { DATA.freshness = d.freshness; DATA.generatedAt = d.generatedAt; renderFresh(); if (done) render(); return; }
     DATA = d;
     render();
-  }).withFailureHandler(function (e) { toast('読み込めませんでした：' + e.message); }).getBoardData(force ? '' : VERSION);
+  }).withFailureHandler(function (e) { if (done) { done(); render(); } toast('読み込めませんでした：' + e.message); }).getBoardData(force ? '' : VERSION);
 }
 function setState(t, state) {
   busy = true; render();

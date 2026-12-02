@@ -186,6 +186,26 @@ function effectiveState(rule, manual, lastMessageDate, ctx) {
 }
 
 /**
+ * データ_やることの行に、そのあとに人が画面で決めた状態を重ねる（タブを作り直さずに、押した結果をすぐ画面に出すため）。
+ * 次にやることを作り直したときと同じ結果になる（effectiveState と同じ決まり）。人が決めたあとに新しいメールが来ていれば、重ねない。
+ * @param {Array<Object>} todos {threadId, state, owner, since, followOn, reason, lastDate, manual}
+ * @param {Object<string,Object>} manual スレッドID → いちばん新しい人の操作 {state, at, by}
+ * @param {Object} ctx {followDays, holidays, today}
+ * @return {Array<Object>} 重ねたあとの行（元の行は変えない）
+ */
+function applyManualStates(todos, manual, ctx) {
+  return todos.map(function (t) {
+    var m = manual[t.threadId];
+    if (!m) return t;
+    var rule = { state: t.state, owner: t.owner, since: t.since, followOn: t.followOn, reason: t.reason };
+    var chat = String(t.threadId).indexOf(CHAT_TODO_PREFIX) === 0;
+    var eff = chat ? effectiveState(rule, m, t.lastDate) : effectiveState(rule, m, t.lastDate, ctx);
+    if (eff === rule) return t;
+    return Object.assign({}, t, { state: eff.state, since: eff.since, followOn: eff.followOn || '', reason: eff.reason, manual: !!eff.manual });
+  });
+}
+
+/**
  * やることの一覧を作り、前回から自動で変わったものを記録用に返す。
  * @param {Array<Object>} routed データ_振り分けの行 {threadId, subject, route, company, owner, lastDate, excerpt, fixed}
  * @param {Object<string,Array<Object>>} msgsByThread スレッドID → メッセージ（古い順、除外なし）
