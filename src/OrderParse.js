@@ -23,9 +23,15 @@ function parseCompanyCell(raw, findAgency, isMedia) {
   var s = cleanText(raw).replace(/\(株\)/g, '株式会社').replace(/\(有\)/g, '有限会社');
 
   if (/\[for ?AG\]|\(for ?AGENT\)|forエージェント/i.test(s)) out.forAgent = true;
-  if (/^\[追加\]/.test(s)) out.added = true;
-  if (/^\[成果報酬\]/.test(s)) out.successFee = true;
-  s = s.replace(/\[for ?AG\]|\(for ?AGENT\)|^\[追加\]|^\[成果報酬\]/gi, '').replace(ORDER_MARKS_RE, '').trim();
+  s = s.replace(/\[for ?AG\]|\(for ?AGENT\)/gi, '').replace(ORDER_MARKS_RE, '').trim();
+  // 先頭の角かっこはメモ（「[追加]」「[成果報酬]」「[Ｘへ15%]」など）。会社名には含めない
+  for (var lead; (lead = s.match(/^\[([^\[\]]*)\]/));) {
+    var memo = lead[1].trim();
+    if (memo === '追加') out.added = true;
+    else if (memo === '成果報酬') out.successFee = true;
+    else if (memo) out.notes.push(memo);
+    s = s.slice(lead[0].length).replace(ORDER_MARKS_RE, '').trim();
+  }
 
   // かっこより前の部分（「株式会社Ｘ Ｙ(代理店:…)」の「株式会社Ｘ Ｙ」）。英字の社名がどこまでかを決めるのに使う
   var head = s.split('(')[0];
