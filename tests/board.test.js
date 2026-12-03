@@ -187,3 +187,31 @@ test('ヨミ：見積の列は、まだ出していない依頼（既存の印�
   assert.deepStrictEqual(yomi[0].cards.map((k) => [k.company, k.type, !!k.existing]), [['ウミ', '依頼', true], ['カワベ', '見積', false], ['ミナト', '見積', false]]);
   assert.deepStrictEqual(yomi[4].cards.map((k) => k.company), ['ソラ']);
 });
+
+test('やることの文言：「何をするまで残るか」と「なぜ要るか」', () => {
+  const D = (o) => J(g.decorateTodo(T(o), rules));
+  const a = D({ state: '未着手', since: '2026-12-03 09:00', reason: '先方から連絡（2026-12-03 09:00）' });
+  assert.strictEqual(a.todo, '先方のメールに返信するまで');
+  assert.match(a.need, /先方が返事を待っています（12\/3 09:00 に受信/);
+  const b = D({ state: '対応中', since: '2026-12-03 09:00', excerpt: '送信でエラーが出ます', reason: '先方から連絡（2026-12-03 09:00）。前に 山川花子 が返信している' });
+  assert.strictEqual(b.todo, '「エラー」の件の続きに返信するまで');
+  const c = D({ state: '追いかけ', since: '2026-12-01 10:00', followOn: '2026-12-03', reason: '契約に関わる連絡（「継続の有無」）に、2営業日返事がない（2026-12-01 10:00 に連絡）' });
+  assert.strictEqual(c.todo, '契約に関わる返事をもらうまで');
+  assert.match(c.need, /^契約に関わる連絡（「継続の有無」）に、12\/1 10:00 から返事がありません。もう一度連絡する/);
+  // 区分の呼び名があれば、それを出す
+  const c2 = D({ state: '追いかけ', since: '2026-12-01 10:00', followOn: '2026-12-03', reason: '契約に関わる連絡（継続・解約：「継続の有無」）に、2営業日返事がない（2026-12-01 10:00 に連絡）' });
+  assert.strictEqual(c2.todo, '「継続・解約」の返事をもらうまで');
+  const d = D({ state: '未着手', since: '2026-12-03 10:00', reason: 'フォームから申込・問い合わせ（2026-12-03 10:00）。お客様への連絡がまだ' });
+  assert.strictEqual(d.todo, '申込・問い合わせのお客様に連絡するまで');
+  const e = D({ threadId: 'chat:x', state: '未着手', since: '2026-12-03 11:00', reason: '森田一郎 から依頼（2026-12-03 11:00）' });
+  assert.strictEqual(e.todo, '森田一郎 さんの依頼に対応するまで');
+  const f = D({ threadId: 'chat:y', state: '対応中', since: '2026-12-03 11:00', reason: '森田一郎 からの依頼。山川花子 が返信（2026-12-03 11:20）' });
+  assert.strictEqual(f.todo, '森田一郎 さんの依頼を済ませて、チャットで報告するまで');
+  assert.match(f.need, /^山川花子 が返信（12\/3 11:20）。完了の報告がまだありません/);
+  const h = D({ state: '対応中', since: '2026-12-03 12:00', reason: '山川花子 が「対応中」にした（2026-12-03 12:00）' });
+  assert.match(h.need, /^山川花子 さんが「対応中」にしました/);
+  // 帯：なぜ待っているか
+  const w = J(g.buildBoardList([T({ threadId: 'w', state: '先方待ち', since: '2026-12-03 10:00', followOn: '2026-12-07',
+    reason: '契約に関わる連絡（見積・申込：「見積」）の返事待ち（2026-12-03 10:00 に連絡）。2026-12-07 まで返事がなければ追いかけ' })], '2026-12-03', rules));
+  assert.strictEqual(w.waiting[0].need, '契約に関わる（見積・申込）ので、返事を待つ');
+});

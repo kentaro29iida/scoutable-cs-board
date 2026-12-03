@@ -13,27 +13,96 @@ var BOARD_SHOWN_STATES_ = ['未着手', '対応中', '追いかけ', '完了の�
 var BOARD_WAITING_STATES_ = ['先方待ち', '社内待ち'];
 var URGENCY_ORDER_ = { S: 0, A: 1, B: 2, C: 3 };
 
+/** 'yyyy-MM-dd HH:mm' → 'M/D HH:mm'（時刻がなければ 'M/D'）。 */
+function mdTime_(s) {
+  var m = /^\d{4}-(\d{2})-(\d{2})(?:[ T](\d{2}:\d{2}))?/.exec(String(s || ''));
+  return m ? Number(m[1]) + '/' + Number(m[2]) + (m[3] ? ' ' + m[3] : '') : '';
+}
+
 /**
- * やること1件に、緊急度・期限・すること（動詞で始まる文）をつける。
+ * やること1件に、緊急度・期限と、「何をするまで残るか」（todo）・「なぜ要るか」（need）をつける。
+ * todo は「〇〇するまで」の形（それが済めば一覧から消える）。need は、放っておけない理由。
+ * 判定の理由（t.reason。Status.js・ChatRequest.js が書く決まった言い回し）から作る。
  * @param {Object} t データ_やることの1件 {threadId, route, state, owner, company, subject, since, followOn, reason, excerpt}
  * @param {Object<string,string[]>} rules routeRulesFrom の結果（「緊急度S」の言葉を使う）
  */
 function decorateTodo(t, rules) {
   var day = String(t.since || '').slice(0, 10);
-  var fromInternal = /社内から連絡/.test(t.reason);
+  var reason = String(t.reason || '');
+  var when = mdTime_(t.since);
+  var fromInternal = /社内から連絡/.test(reason);
+  var fromChat = String(t.threadId || '').indexOf('chat:') === 0;
   var hot = firstHit_(t.subject + ' ' + t.excerpt, rules['緊急度S']);
-  var urgency, todo, due;
+  var about = hot ? '「' + hot + '」の件' : '';
+  var cm = /契約に関わる連絡（(?:([^「」]+?)：)?「(.+?)」）/.exec(reason); // [1] 区分の呼び名、[2] 当たった言葉
+  var manual = /^(.+?) が「(.+?)」にし/.exec(reason); // 人が画面で決めた状態
+  var at = when ? '（' + when + '）' : '';
+  var urgency, todo, need, due;
   if (t.state === '追いかけ') {
-    urgency = 'B'; todo = '返事がないので追いかける'; due = t.followOn || day;
+    urgency = 'B'; due = t.followOn || day;
+    if (cm) {
+      todo = (cm[1] ? '「' + cm[1] + '」の' : '契約に関わる') + '返事をもらうまで';
+      need = '契約に関わる連絡（「' + cm[2] + '」）に、' + (when ? when + ' から' : '') + '返事がありません。もう一度連絡する';
+    } else {
+      todo = '先方の返事をもらうまで';
+      need = (manual ? manual[1] + ' さんが先方待ちにしてから' : when + ' に連絡してから') + '返事がありません（もう一度連絡する）';
+    }
   } else if (t.state === '完了の候補') {
-    urgency = 'C'; todo = '完了にしてよいか確かめる'; due = day;
+    urgency = 'C'; due = day;
+    if (fromChat) {
+      todo = '依頼が済んだか確かめるまで';
+      need = '引き受けたあと、完了の報告がないまま日がたっています。済んでいれば「完了」を押す';
+    } else {
+      todo = 'フォームの画面で返信済みか確かめるまで';
+      need = 'お問い合わせフォームの返信はメールに残らないので、自動では完了にできません。返信済みなら「完了」を押す';
+    }
   } else {
     urgency = hot ? 'S' : (fromInternal ? 'B' : 'A');
-    var fromChat = String(t.threadId || '').indexOf('chat:') === 0;
-    todo = hot ? '「' + hot + '」の件に対応する' : (t.state === '対応中' ? '続きに対応する' : fromChat ? 'チャットの依頼に対応する' : '返信する');
     due = day;
+    var doing = t.state === '対応中';
+    if (manual) {
+      todo = (about || 'この件') + 'を済ませて「完了」を押すまで';
+      need = manual[1] + ' さんが「' + manual[2] + '」にしました' + at + '。済むまで残しています';
+    } else if (fromChat) {
+      var requester = (/^(.+?) から(?:の)?依頼/.exec(reason) || [])[1] || '';
+      var ask = requester ? requester + ' さんの依頼' : 'チャットの依頼';
+      if (doing) {
+        todo = ask + 'を済ませて、チャットで報告するまで';
+        need = reason.replace(/^.+? からの依頼。/, '').replace(/（だれかが引き受けた）/, '（引き受け済み）')
+          .replace(/（\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?）/, function (x) { return '（' + mdTime_(x.slice(1, -1)) + '）'; }) +
+          '。完了の報告がまだありません（「対応しました」と返信するか「完了」を押す）';
+      } else {
+        todo = ask + 'に対応するまで';
+        need = 'チャットで頼まれていて、まだだれも反応していません' + at;
+      }
+    } else if (/^お問い合わせフォームの問い合わせ/.test(reason)) {
+      todo = 'お問い合わせフォームの画面で返信するまで';
+      need = 'お客様がフォームから問い合わせています' + at;
+    } else if (/^フォームから申込・問い合わせ/.test(reason)) {
+      todo = '申込・問い合わせのお客様に連絡するまで';
+      need = 'フォームから届いていて、まだこちらから連絡していません' + at;
+    } else if (fromInternal) {
+      todo = (about || '社内からの連絡') + 'に対応するまで';
+      need = '社内から連絡が来ています' + at;
+    } else if (doing) {
+      todo = (about ? about + 'の続き' : '先方の追加の連絡') + 'に返信するまで';
+      need = 'こちらの返信のあと、先方からまた連絡が来ています' + at;
+    } else {
+      todo = (about || '先方のメール') + 'に返信するまで';
+      need = '先方が返事を待っています（' + (when ? when + ' に受信、' : '') + 'まだ返信していません）';
+    }
   }
-  return Object.assign({}, t, { urgency: urgency, todo: todo, due: due, hot: !!hot });
+  return Object.assign({}, t, { urgency: urgency, todo: todo, need: need, due: due, hot: !!hot });
+}
+
+/** 帯（先方待ち・社内待ち）の1件に、なぜ待っているかをつける。 */
+function waitingNeed_(t) {
+  var reason = String(t.reason || '');
+  var cm = /契約に関わる連絡（(?:([^「」]+?)：)?「(.+?)」）/.exec(reason);
+  if (t.state === '社内待ち') return '社内の確認・調査が済むまで（済んだら先方へ返信する）';
+  if (cm) return '契約に関わる（' + (cm[1] || '「' + cm[2] + '」') + '）ので、返事を待つ';
+  var manual = /^(.+?) が「先方待ち」にした/.exec(reason);
+  return manual ? manual[1] + ' さんが先方待ちにした' : '';
 }
 
 /**
@@ -54,6 +123,7 @@ function buildBoardList(todos, today, rules) {
   var now = shown.filter(function (t) { return t.due === today; }).sort(byUrg);
   var later = shown.filter(function (t) { return t.due > today; }).sort(byUrg);
   var waiting = todos.filter(function (t) { return BOARD_WAITING_STATES_.indexOf(t.state) >= 0; })
+    .map(function (t) { return Object.assign({}, t, { need: waitingNeed_(t) }); })
     .sort(function (a, b) { return String(a.followOn || '9').localeCompare(String(b.followOn || '9')); });
   return {
     groups: [

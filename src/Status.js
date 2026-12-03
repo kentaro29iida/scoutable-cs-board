@@ -1,11 +1,14 @@
 /**
  * 手順7：やること（メールのスレッドごと）の状態を自動で進める（純粋関数）。要件定義 §20.3。
  *
- *   こちらが返信し、先方へのお願い・質問がある       → 先方待ち（担当は返信した人）
+ *   こちらが返信し、契約に関わるお願い・質問がある   → 先方待ち（担当は返信した人）
+ *     （見積・申込・継続・解約・請求など。設定_振り分けの「契約に関わる言葉（区分）」。contractHitOf）
+ *   こちらが返信し、契約に関わらないお願いがある     → 完了（返事は待たない。返事が来たら、また対応中として出る）
  *   こちらが返信し、お願い・質問がない（承知・御礼）  → 完了
  *   「調査いたします」などと返信した                 → 社内待ち
  *   先方がお礼・承知だけで返した（依頼なし）         → 完了
  *   先方待ちのまま N 営業日たった                   → 追いかけ（対応一覧に戻す）
+ *   先方待ち・追いかけ・LP のフォームのあと、申込・解約申請の知らせが届いた、受注シートに受注が入った → 完了
  *   先方から依頼が来た                             → 未着手（だれも返信していない）／対応中（前に返信した人がいる）
  *   フォームの通知（LP・お問い合わせ）に返信がなくても、同じ会社にこちらから別のメールを送っていれば → 完了
  *   お問い合わせフォーム（Tayori など。返信はフォームの画面）は、N 営業日たったら → 完了の候補
@@ -77,6 +80,30 @@ function askWordOf(m, askWords, notAskWords) {
 }
 
 /**
+ * こちらのメールが、契約に関わる連絡か。返事を待って追いかけるのは、契約に関わるお願いだけ
+ * （ほかのお願いは待たない。返事が来たら、また出る）。
+ * 設定_振り分けの「契約に関わる言葉（見積・申込）」「契約に関わる言葉（継続・解約）」のように、
+ * 種類の名前の（ ）に区分の呼び名を書く（呼び名は画面の「〇〇の返事をもらうまで」に出る）。区分ごと行を消せば、その区分は待たなくなる。
+ * お礼や控えの言い回し（「継続利用開始となります」など。「契約に関わらない言い回し」）は除いてから見る。
+ * 「契約に関わる言葉…」が1つも設定されていなければ、どのお願いも待つ（前の動き。all = true）。
+ * @param {Object} m こちらのメッセージ {ownText, excerpt}
+ * @param {Object<string,string[]>} R routeRulesFrom の結果
+ * @param {string} ask 当たったお願いの言葉
+ * @return {?{word:string, label:string, all:boolean}} 契約に関わらなければ null
+ */
+function contractHitOf(m, R, ask) {
+  var kinds = Object.keys(R || {}).filter(function (k) { return k.indexOf('契約に関わる言葉') === 0; });
+  if (!kinds.length) return { word: ask || '', label: '', all: true };
+  var text = String(m.ownText || m.excerpt || '');
+  (R['契約に関わらない言い回し'] || []).forEach(function (w) { if (w) text = text.split(w).join(' '); });
+  for (var i = 0; i < kinds.length; i++) {
+    var hit = firstHit_(text, R[kinds[i]]);
+    if (hit) return { word: hit, label: (/（(.+)）\s*$/.exec(kinds[i]) || [])[1] || '', all: false };
+  }
+  return null;
+}
+
+/**
  * スレッドのメッセージから、ルールで決まる状態を出す。
  * @param {Array<Object>} list スレッドのメッセージ（除外したものを除く、古い順）{date, fromEmail, fromKind, excerpt, ownText, externalDomains}
  * @param {Object} ctx {rules, members, followDays, holidays, today('yyyy-MM-dd'),
@@ -114,13 +141,29 @@ function ruleState(list, ctx) {
       return { state: TODO_STATE.DONE, owner: owner, since: last.date, followOn: '',
                reason: 'こちらが返信し、先方へのお願いや質問がない（' + last.date + '）' };
     }
+    // 返事を待って追いかけるのは、契約に関わるお願いだけ。ほかのお願いは待たない（返事が来たら、また対応中として出る）
+    var contract = contractHitOf(last, R, ask);
+    if (!contract) {
+      return { state: TODO_STATE.DONE, owner: owner, since: last.date, followOn: '',
+               reason: 'こちらが連絡（お願いは「' + ask + '」。' + last.date + '）。契約に関わらないので、返事は待たない' };
+    }
     var followOn = addBusinessDays(day, ctx.followDays, ctx.holidays);
+    if (contract.all) {
+      // 「契約に関わる言葉」の設定がないとき：どのお願いも待つ（前の動き）
+      if (ctx.today >= followOn) {
+        return { state: TODO_STATE.FOLLOW, owner: owner, since: last.date, followOn: followOn,
+                 reason: last.date + ' に返信（「' + ask + '」）してから ' + ctx.followDays + '営業日、先方の返信がない' };
+      }
+      return { state: TODO_STATE.WAIT_CLIENT, owner: owner, since: last.date, followOn: followOn,
+               reason: 'こちらが返信（「' + ask + '」。' + last.date + '）。' + followOn + ' まで返信がなければ追いかけ' };
+    }
+    var what = '契約に関わる連絡（' + (contract.label ? contract.label + '：' : '') + '「' + contract.word + '」）';
     if (ctx.today >= followOn) {
       return { state: TODO_STATE.FOLLOW, owner: owner, since: last.date, followOn: followOn,
-               reason: last.date + ' に返信（「' + ask + '」）してから ' + ctx.followDays + '営業日、先方の返信がない' };
+               reason: what + 'に、' + ctx.followDays + '営業日返事がない（' + last.date + ' に連絡）' };
     }
     return { state: TODO_STATE.WAIT_CLIENT, owner: owner, since: last.date, followOn: followOn,
-             reason: 'こちらが返信（「' + ask + '」。' + last.date + '）。' + followOn + ' まで返信がなければ追いかけ' };
+             reason: what + 'の返事待ち（' + last.date + ' に連絡）。' + followOn + ' まで返事がなければ追いかけ' };
   }
 
   // 最後が先方
@@ -147,6 +190,10 @@ function ruleState(list, ctx) {
       return { state: TODO_STATE.NEW, owner: owner, since: last.date, followOn: '',
                reason: 'お問い合わせフォームの問い合わせ（' + last.date + '）。返信はフォームの画面で' };
     }
+  }
+  if (salesForm && !lastMap) {
+    return { state: TODO_STATE.NEW, owner: owner, since: last.date, followOn: '',
+             reason: 'フォームから申込・問い合わせ（' + last.date + '）。お客様への連絡がまだ' };
   }
   var from = last.fromKind === SENDER_KIND.INTERNAL ? '社内から連絡' : '先方から連絡';
   return { state: lastMap ? TODO_STATE.DOING : TODO_STATE.NEW, owner: owner, since: last.date, followOn: '',
@@ -211,7 +258,8 @@ function applyManualStates(todos, manual, ctx) {
  * @param {Object<string,Array<Object>>} msgsByThread スレッドID → メッセージ（古い順、除外なし）
  * @param {Object<string,Object>} prev 前回のやること（スレッドID → {state}）
  * @param {Object<string,Object>} manual スレッドID → いちばん新しい人の操作 {state, at, by}
- * @param {Object} ctx ruleState の ctx と同じ（oursSentAfter はここで作る）
+ * @param {Object} ctx ruleState の ctx と同じ（oursSentAfter はここで作る）。
+ *   orderDates: 会社の照合キー → 受注シートの受注日の一覧（あれば、契約の返事待ち・LP のフォームを受注で決着にする）
  * @return {{todos:Array<Object>, changes:Array<Object>}}
  */
 function buildTodos(routed, msgsByThread, prev, manual, ctx) {
@@ -242,6 +290,14 @@ function buildTodos(routed, msgsByThread, prev, manual, ctx) {
       }
     });
   });
+  // 会社ごとの、申込・解約申請の知らせ（申込受付のスレッドと、「解約申請の件名」のスレッド）。契約の返事待ちは、これが来たら決着
+  var settledByCompany = {};
+  routed.forEach(function (r) {
+    var key = nameKey(r.company || '');
+    if (!key || !r.lastDate) return;
+    var kind = r.route === ROUTE.APPLY ? '申込' : firstHit_(r.subject, (ctx.rules || {})['解約申請の件名'] || []) ? '休止・解約の申請' : '';
+    if (kind) (settledByCompany[key] = settledByCompany[key] || []).push({ threadId: r.threadId, date: r.lastDate, subject: r.subject, kind: kind });
+  });
   routed.forEach(function (r) {
     if (skip.indexOf(r.route) >= 0) return;
     var list = msgsByThread[r.threadId] || [];
@@ -254,9 +310,23 @@ function buildTodos(routed, msgsByThread, prev, manual, ctx) {
     }));
     // 先方待ち・追いかけでも、同じ会社と同じ行き先（CS 同士・セールス同士）の別のスレッドで、あとからやり取りがあれば完了
     // （見積書の送り直し、別のスレッドでの先方の返事など。話はそちらで続いている）
+    // 契約の返事待ちと、LP のフォームの申込・問い合わせは、そのあと受注シートに受注（トライアルを含む）が入っていれば決着
+    var waitingReply = rule.state === TODO_STATE.WAIT_CLIENT || rule.state === TODO_STATE.FOLLOW;
+    if (key && (waitingReply || /^フォームから申込・問い合わせ/.test(rule.reason))) {
+      var sinceDay = String(rule.since).slice(0, 10);
+      var ordered = ((ctx.orderDates || {})[key] || []).filter(function (d) { return d && d >= sinceDay; }).sort()[0];
+      if (ordered) {
+        rule = { state: TODO_STATE.DONE, owner: rule.owner, since: rule.since, followOn: '',
+                 reason: 'そのあと受注シートに受注が入った（' + ordered + '）' };
+      }
+    }
     if (key && (rule.state === TODO_STATE.WAIT_CLIENT || rule.state === TODO_STATE.FOLLOW)) {
+      var settled = laterTalk_(settledByCompany[key], r.threadId, rule.since);
       var later = laterTalk_(talkByCompanyRoute[key + '|' + r.route], r.threadId, rule.since);
-      if (later) {
+      if (settled) {
+        rule = { state: TODO_STATE.DONE, owner: rule.owner, since: settled.date, followOn: '',
+                 reason: 'そのあと' + settled.kind + 'が届いた（' + settled.date + '「' + String(settled.subject).slice(0, 40) + '」）' };
+      } else if (later) {
         rule = { state: TODO_STATE.DONE, owner: rule.owner, since: later.date, followOn: '',
                  reason: 'あとから同じ会社と別のスレッドでやり取りがあった（' + later.date + (later.fromUs ? ' こちらから' : ' 先方から') +
                    '「' + String(later.subject).slice(0, 40) + '」）' };

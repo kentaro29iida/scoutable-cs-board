@@ -7,10 +7,13 @@
  *     - メンションのない投稿は、設定_チャットで「メンションなしの依頼も拾う」ルームの、セールス・管理者からの投稿だけ
  *     CS 以外の人だけをメンションした投稿・自分へのメンション・決定報告の投稿・「チャットの依頼を拾い始める日」より前の投稿は依頼にしない
  *     （「よろしくお願いします」「ありがとう」などは「チャットの依頼にしない言葉」）
- *   完了：最後の依頼のあと、CS が完了の言葉（「チャットの完了の言葉」）で返信した、
- *         または依頼の投稿に完了のリアクション（「チャットの完了のリアクション」）が付いた
- *   対応中：最後の依頼のあと、CS が返信した、または対応中のリアクション（「チャットの対応中のリアクション」、🫡 など）が付いた
- *   完了の候補：対応中のまま、最後の投稿から追いかけの日数（営業日）が過ぎた
+ *     共有・報告だけの投稿（「チャットの共有の言葉」。「ご共有まで」など）は依頼にしない
+ *   完了：最後の依頼のあと、CS が完了の言葉（「チャットの完了の言葉」）で返信した（「承知しました」などの
+ *         「チャットの完了にしない言葉」は除いて見る）、
+ *         依頼の投稿に完了のリアクション（「チャットの完了のリアクション」）が付いた、
+ *         CS の返信にお礼のリアクション（「チャットのお礼のリアクション」）が付いた（頼んだ人が受け取った）、
+ *         または対応中のまま、最後の投稿から「チャットの対応中を完了にする営業日数」動きがない（済んでいそうなものは残さない）
+ *   対応中：最後の依頼のあと、CS（頼んだ本人は除く）が返信した、または対応中のリアクション（「チャットの対応中のリアクション」、🫡 など）が付いた
  *   未着手：まだだれも反応していない
  * 担当：メンションされた CS → 返信した CS → 担当できる CS に順番に割り振り。
  */
@@ -42,7 +45,8 @@ function chatNameKey_(s) {
  * @param {Object} ctx {
  *   members: Array<{name, role, until}>, today: 'yyyy-MM-dd', since: 依頼を拾い始める日 'yyyy-MM-dd'（なければ制限なし）,
  *   noMentionSpaces: メンションなしの依頼も拾うルーム（スペースID → true）,
- *   followDays, holidays: 完了の候補にするまでの営業日数と休業日,
+ *   followDays, holidays: 完了の候補にするまでの営業日数と休業日（chatDoneDays がないときだけ使う）,
+ *   chatDoneDays: 対応中のまま動きがなければ完了にする営業日数（なければ、followDays で完了の候補にする前の動き）,
  *   rules: routeRulesFrom の結果（チャットの依頼の言葉・チャットの依頼にしない言葉・チャットの完了の言葉・チャットの完了のリアクション）,
  *   companies: buildCompanyDictionary の結果, agencyIndex: buildAgencyIndex の結果（会社がなければ代理店の名前を会社にする） }
  * @return {Array<Object>} スレッドごと {threadId('chat:…'), route, state, owner, ownerBy, company, subject, since, lastDate,
@@ -54,6 +58,15 @@ function buildChatRequests(msgs, ctx) {
   var notRequest = R['チャットの依頼にしない言葉'] || [];
   var doneWords = R['チャットの完了の言葉'] || [];
   var doneReactions = R['チャットの完了のリアクション'] || [];
+  var notDone = R['チャットの完了にしない言葉'] || [];
+  var thanksReactions = R['チャットのお礼のリアクション'] || [];
+  var shareWords = R['チャットの共有の言葉'] || [];
+  // 完了の言葉を探す（「承知しました」「理解しました」などは除いてから）
+  var doneWordIn = function (text) {
+    var t = String(text || '');
+    notDone.forEach(function (w) { if (w) t = t.split(w).join(' '); });
+    return firstHit_(t, doneWords);
+  };
 
   // メンバー（名前の形 → メンバー）と、投稿者の ID → メンバー（メンションの ID を名前に直すため）
   var byName = {};
@@ -90,6 +103,7 @@ function buildChatRequests(msgs, ctx) {
     var text = String(m.text || '');
     if (DECISION_HEADING_RE_.test(text)) return false; // 決定報告そのものは依頼ではない
     if (ctx.since && String(m.created).slice(0, 10) < ctx.since) return false;
+    if (firstHit_(text, shareWords)) return false; // 共有・報告だけ（「ご共有まで」「ご報告まで」）
     // 依頼の言葉（お願いします・ください・？ など）は必ず要る。メンションや報告だけ（「予約が入りました」）は依頼にしない
     if (!firstHit_(stripPhrases(text), requestWords)) return false;
     var others = mentionedOthers(m);
@@ -120,26 +134,41 @@ function buildChatRequests(msgs, ctx) {
     list.forEach(function (m, i) { if (isRequest(m)) last = i; });
     if (last < 0) return;
     var req = list[last], after = list.slice(last + 1);
-    var csReplies = after.filter(function (m) { return isCs(memberOf(m)); });
-    var doneBy = csReplies.filter(function (m) { return firstHit_(m.text, doneWords); }).pop();
+    // CS の返信（頼んだ本人の続きの投稿は、対応した返信に数えない）
+    var requester = memberOf(req);
+    var csReplies = after.filter(function (m) { var mem = memberOf(m); return isCs(mem) && mem !== requester; });
+    var doneBy = csReplies.filter(function (m) { return doneWordIn(m.text); }).pop();
     var reaction = reactionIn(req, doneReactions);
+    // CS の返信に、お礼のリアクションが付いた（頼んだ人が受け取った）
+    var thanked = csReplies.filter(function (m) { return reactionIn(m, thanksReactions); }).pop();
     var ack = reactionIn(req, doingReactions);
     var lastPost = list[list.length - 1];
 
     var state, reason;
     if (doneBy) {
       state = TODO_STATE.DONE;
-      reason = memberOf(doneBy).name + ' が「' + firstHit_(doneBy.text, doneWords) + '」と返信（' + doneBy.created + '）';
+      reason = memberOf(doneBy).name + ' が「' + doneWordIn(doneBy.text) + '」と返信（' + doneBy.created + '）';
     } else if (reaction) {
       state = TODO_STATE.DONE;
       reason = '依頼に ' + reaction + ' のリアクション';
+    } else if (thanked) {
+      state = TODO_STATE.DONE;
+      reason = memberOf(thanked).name + ' の返信（' + thanked.created + '）に ' + reactionIn(thanked, thanksReactions) + ' のリアクション';
     } else if (csReplies.length || ack) {
       state = TODO_STATE.DOING;
-      reason = csReplies.length
+      // 理由の頭に、だれからの依頼かを書く（画面の「〇〇さんの依頼を済ませるまで」に使う）
+      reason = (req.sender ? cleanText(req.sender).replace(/\s+/g, '') + ' からの依頼。' : '') + (csReplies.length
         ? memberOf(csReplies[csReplies.length - 1]).name + ' が返信（' + csReplies[csReplies.length - 1].created + '）'
-        : '依頼に ' + ack + ' のリアクション（だれかが引き受けた）';
-      // 対応中のまま、最後の投稿から追いかけの日数が過ぎたら、完了してよいか確かめる
-      if (ctx.followDays && ctx.today) {
+        : '依頼に ' + ack + ' のリアクション（だれかが引き受けた）');
+      if (ctx.chatDoneDays && ctx.today) {
+        // 対応中のまま、最後の投稿から決まった営業日数動きがなければ、済んだものとして完了にする
+        var doneAt = addBusinessDays(String(lastPost.created).slice(0, 10), ctx.chatDoneDays, ctx.holidays || []);
+        if (ctx.today >= doneAt) {
+          state = TODO_STATE.DONE;
+          reason += '。そのあと ' + ctx.chatDoneDays + '営業日動きがないので完了にした';
+        }
+      } else if (ctx.followDays && ctx.today) {
+        // （前の動き）対応中のまま、最後の投稿から追いかけの日数が過ぎたら、完了してよいか確かめる
         var quietUntil = addBusinessDays(String(lastPost.created).slice(0, 10), ctx.followDays, ctx.holidays || []);
         if (ctx.today >= quietUntil) {
           state = TODO_STATE.DONE_CANDIDATE;
@@ -148,7 +177,7 @@ function buildChatRequests(msgs, ctx) {
       }
     } else {
       state = TODO_STATE.NEW;
-      reason = (req.sender || 'だれか') + ' から依頼（' + req.created + '）';
+      reason = (req.sender ? cleanText(req.sender).replace(/\s+/g, '') : 'だれか') + ' から依頼（' + req.created + '）';
     }
 
     var owner = '', ownerBy = '';

@@ -197,3 +197,59 @@ test('画面で押した状態を、やることの行に重ねる（作り直�
   assert.strictEqual(out[3].state, '追いかけ'); // 人が先方待ちにしてから2営業日たった
   assert.strictEqual(todos[0].state, '先方待ち'); // 元の行は変えない
 });
+
+test('返事を待って追いかけるのは、契約に関わるお願いだけ。お礼の言い回しは契約の言葉に数えない', () => {
+  const rows = [
+    ['先方へのお願いの言葉', 'いただけますと幸'], ['先方へのお願いの言葉', 'ご確認ください'],
+    ['契約に関わる言葉（見積・申込）', '見積'], ['契約に関わる言葉（継続・解約）', '継続の有無'], ['契約に関わる言葉（継続・解約）', '継続利用'],
+    ['契約に関わらない言い回し', '継続利用開始'],
+  ];
+  const c = (today) => ({ rules: g.routeRulesFrom(rows), members, followDays: 2, holidays: [], today });
+  const ours = (text) => [Object.assign(M('2026-12-01 10:00', 'cs1@ourco.jp', 'CS', ''), { externalDomains: 'minato.example', ownText: text })];
+  // 契約に関わるお願い → 先方待ち → 追いかけ（理由に契約の言葉）
+  const keep = ours('ご利用継続の有無をご教示いただけますと幸いです');
+  assert.strictEqual(J(g.ruleState(keep, c('2026-12-02'))).state, '先方待ち');
+  const follow = J(g.ruleState(keep, c('2026-12-03')));
+  assert.strictEqual(follow.state, '追いかけ');
+  assert.match(follow.reason, /^契約に関わる連絡（継続・解約：「継続の有無」）に、2営業日返事がない/);
+  // 契約に関わらないお願い（設定の見直しなど）→ 返事は待たずに完了
+  const ops = J(g.ruleState(ours('検索条件を見直していただけますと幸いです'), c('2026-12-03')));
+  assert.strictEqual(ops.state, '完了');
+  assert.match(ops.reason, /契約に関わらないので、返事は待たない/);
+  // 「継続利用開始となります」は控えの言い回しなので、契約の言葉に数えない
+  assert.strictEqual(J(g.ruleState(ours('本日より継続利用開始となります。残数をご確認ください'), c('2026-12-03'))).state, '完了');
+  // 「契約に関わる言葉」の設定がなければ、どのお願いも待つ（前の動き）
+  assert.strictEqual(J(g.ruleState(ours('検索条件を見直していただけますと幸いです'), ctx('2026-12-02'))).state, '完了'); // ctx のお願いの言葉に当たらない
+  assert.strictEqual(J(g.ruleState(ours('手順をご確認ください'), ctx('2026-12-02'))).state, '先方待ち');
+});
+
+test('契約の返事待ちは、そのあと申込・解約申請が届いたら完了。LP のフォームは「連絡がまだ」と出す', () => {
+  const rows = [['先方へのお願いの言葉', 'いただけますと幸'], ['契約に関わる言葉', '継続の有無'], ['解約申請の件名', '【休止・解約申請】'],
+    ['セールスへ（送信元）', 'noreply@lp.example']];
+  const c = { rules: g.routeRulesFrom(rows), members, followDays: 2, holidays: [], today: '2026-12-04' };
+  const ask = (id, dom) => [Object.assign(M('2026-12-01 10:00', 'cs1@ourco.jp', 'CS', ''), { externalDomains: dom, ownText: 'ご利用継続の有無をご教示いただけますと幸いです' })];
+  const routed = [
+    { threadId: 'a', route: 'CS', subject: 'ご契約満了日が近づいています', company: 'ミナト株式会社', lastDate: '2026-12-01 10:00' },
+    { threadId: 'a2', route: '申込受付', subject: '【新規申込】ミナト株式会社様', company: 'ミナト株式会社', lastDate: '2026-12-02 17:00' },
+    { threadId: 'b', route: 'CS', subject: 'ご契約満了日が近づいています', company: 'カワベ株式会社', lastDate: '2026-12-01 10:00' },
+    { threadId: 'b2', route: '対応不要', subject: '【休止・解約申請】カワベ株式会社', company: 'カワベ株式会社', lastDate: '2026-12-02 09:00' },
+    { threadId: 'c', route: 'CS', subject: 'ご契約満了日が近づいています', company: 'ソラ株式会社', lastDate: '2026-12-01 10:00' },
+    { threadId: 'f', route: 'セールス', subject: '無料トライアルにお申し込みがありました', company: 'ウミ株式会社', lastDate: '2026-12-03 10:00' },
+  ];
+  const msgs = { a: ask('a', 'minato.example'), b: ask('b', 'kawabe.example'), c: ask('c', 'sora.example'),
+    f: [M('2026-12-03 10:00', 'noreply@lp.example', '自動', 'company ウミ株式会社')] };
+  const by = Object.fromEntries(J(g.buildTodos(routed, msgs, {}, {}, c)).todos.map((t) => [t.threadId, t]));
+  assert.strictEqual(by.a.state, '完了');
+  assert.match(by.a.reason, /^そのあと申込が届いた（2026-12-02 17:00/);
+  assert.strictEqual(by.b.state, '完了');
+  assert.match(by.b.reason, /^そのあと休止・解約の申請が届いた/);
+  assert.strictEqual(by.c.state, '追いかけ');
+  assert.strictEqual(by.f.state, '未着手');
+  assert.match(by.f.reason, /^フォームから申込・問い合わせ/);
+  // そのあと受注シートに受注（トライアルを含む）が入っていれば、フォームも契約の返事待ちも完了
+  const c2 = Object.assign({}, c, { orderDates: { [g.nameKey('ウミ株式会社')]: ['2026-12-03'], [g.nameKey('ソラ株式会社')]: ['2026-11-20', '2026-12-02'] } });
+  const by2 = Object.fromEntries(J(g.buildTodos(routed, msgs, {}, {}, c2)).todos.map((t) => [t.threadId, t]));
+  assert.strictEqual(by2.f.state, '完了');
+  assert.match(by2.f.reason, /^そのあと受注シートに受注が入った（2026-12-03）/);
+  assert.strictEqual(by2.c.state, '完了');
+});

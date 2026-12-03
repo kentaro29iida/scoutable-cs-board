@@ -121,3 +121,40 @@ test('チャットの依頼：会社が書いていなければ、代理店の�
   });
   assert.strictEqual(reqs[0].company, 'ハヤテクリエイティブ');
 });
+
+test('済んでいそうな依頼は残さない：完了の言い回し・お礼のリアクション・動きのないまま1営業日。共有だけの投稿は依頼にしない', () => {
+  const r2 = g.routeRulesFrom([
+    ['チャットの依頼の言葉', 'お願いします'], ['チャットの依頼の言葉', '？'],
+    ['チャットの完了の言葉', 'しました'], ['チャットの完了の言葉', '済み'],
+    ['チャットの完了にしない言葉', '承知しました'],
+    ['チャットのお礼のリアクション', ':ari:'], ['チャットの対応中のリアクション', '🫡'], ['チャットの共有の言葉', '共有まで'],
+  ]);
+  const c = (today) => Object.assign({}, ctx, { rules: r2, today, chatDoneDays: 1, followDays: 2, holidays: [] });
+  const req = M({ threadId: 'x1', created: '2026-12-01 10:00', sender: '森田 一郎', text: '@山川花子 サーバーの設定をお願いします' });
+  // 「承知しました」は完了にしない。「設定しました」は完了
+  const ack = M({ threadId: 'x1', created: '2026-12-01 10:05', sender: '山川 花子', text: '承知しました' });
+  assert.strictEqual(run([req, ack], c('2026-12-01'))[0].state, '対応中');
+  const did = M({ threadId: 'x1', created: '2026-12-01 11:00', sender: '山川 花子', text: 'サーバーを設定しました' });
+  assert.strictEqual(run([req, ack, did], c('2026-12-01'))[0].state, '完了');
+  // 返信にお礼のリアクションが付けば完了
+  const working = M({ threadId: 'x1', created: '2026-12-01 10:30', sender: '山川 花子', text: '発行の連絡をしてます', reactions: ':ari:×1' });
+  const th = run([req, working], c('2026-12-01'))[0];
+  assert.strictEqual(th.state, '完了');
+  assert.match(th.reason, /山川花子 の返信（2026-12-01 10:30）に :ari: のリアクション/);
+  // 引き受けたまま1営業日動きがなければ完了（その日のうちは対応中）
+  const taken = M({ threadId: 'x2', created: '2026-12-01 10:00', sender: '森田 一郎', text: '@山川花子 ホストの変更をお願いします', reactions: '🫡×1' });
+  assert.strictEqual(run([taken], c('2026-12-01'))[0].state, '対応中');
+  const quiet = run([taken], c('2026-12-02'))[0];
+  assert.strictEqual(quiet.state, '完了');
+  assert.match(quiet.reason, /1営業日動きがないので完了にした/);
+  // だれも反応していない依頼は、日がたっても未着手のまま
+  const untouched = M({ threadId: 'x3', created: '2026-12-01 10:00', sender: '森田 一郎', text: '@山川花子 稼働中の会社を教えてもらえますか？' });
+  assert.strictEqual(run([untouched], c('2026-12-03'))[0].state, '未着手');
+  // 頼んだ本人（CS）の続きの投稿は、対応した返信に数えない
+  const csReq = M({ threadId: 'x4', created: '2026-12-01 10:00', sender: '海野 太郎', text: '@山川花子 確認をお願いします' });
+  const csMore = M({ threadId: 'x4', created: '2026-12-01 10:01', sender: '海野 太郎', text: '急ぎではありません' });
+  assert.strictEqual(run([csReq, csMore], c('2026-12-01'))[0].state, '未着手');
+  // 共有だけの投稿は依頼にしない
+  const share = M({ threadId: 'x5', created: '2026-12-01 10:00', sender: '海野 太郎', text: '@山川花子 ご共有まで：日付の間違いですかね？' });
+  assert.strictEqual(run([share], c('2026-12-01')).length, 0);
+});

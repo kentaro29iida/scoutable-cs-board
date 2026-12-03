@@ -63,6 +63,15 @@ function buildTodoTab() {
     displayRows_(SHEETS.TODOS, TODO_HEADER.length).forEach(function (r) { prev[r[T('thread_id')]] = { state: r[T('state')] }; });
 
     var manual = latestManualStates_();
+    // 受注シートの受注日（会社ごと）。契約の返事待ち・LP のフォームは、そのあと受注が入っていれば完了にする
+    ctx.orderDates = {};
+    if (hasTab_(SHEETS.ORDERS)) {
+      var O = function (k) { return headerIndex(ORDER_HEADER, k); };
+      readTable_(SHEETS.ORDERS).forEach(function (r) {
+        var ok = String(r[O('company_key')] || ''), od = normalizeDateCell(r[O('order_date')], tz);
+        if (ok && od) (ctx.orderDates[ok] = ctx.orderDates[ok] || []).push(od);
+      });
+    }
     var res = buildTodos(routed, byThread, prev, manual, ctx);
     // Google Chat の依頼（設定_チャットのルーム）も、やることに混ぜる
     var chatMsgs = chatMsgsFromTab_();
@@ -70,6 +79,7 @@ function buildTodoTab() {
       var requests = buildChatRequests(chatMsgs, {
         members: ctx.members, today: ctx.today, rules: ctx.rules, companies: companyDictionary_(), agencyIndex: getAgencyIndex(),
         since: normalizeDateCell(settings['チャットの依頼を拾い始める日'], tz), followDays: ctx.followDays, holidays: ctx.holidays,
+        chatDoneDays: Number(settings['チャットの対応中を完了にする営業日数'] || 0),
         noMentionSpaces: chatSpaces_().reduce(function (o, sp) { if (sp.noMention) o[sp.space] = true; return o; }, {}) });
       var chat = buildChatTodos(requests, prev, manual);
       res.todos = res.todos.concat(chat.todos);

@@ -77,6 +77,7 @@ h1{margin:0;font-size:20px}
 .it .do{min-width:0}
 .it .do b{display:block;font-weight:600}
 .it .do .sub{display:block;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.it .do .need{display:block;color:#3E4148;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .it .hot b{color:var(--hot)}
 .u{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px;font-weight:700;font-size:11px;color:#fff}
 .u-S{background:var(--hot)}.u-A{background:#B26A00}.u-B{background:#2F63C4}.u-C{background:#8A8D93}
@@ -179,7 +180,7 @@ h1{margin:0;font-size:20px}
         <button data-f="me">自分</button><button data-f="cs">CS</button><button data-f="sales">セールス</button><button data-f="all" class="on">すべて</button>
       </div>
     </div>
-    <div class="strip" id="waitStrip"><b id="waitTitle"></b><span class="mut">先方から返信が来たら、または返事がないまま期日が来たら、自動で下のリストに戻ります。片づいたものは「完了」</span><button id="waitBtn">一覧を開く</button></div>
+    <div class="strip" id="waitStrip"><b id="waitTitle"></b><span class="mut">契約に関わる返事待ちだけをここに置きます。返信が来たら、または返事がないまま期日が来たら、自動で下のリストに戻ります。片づいたものは「完了」</span><button id="waitBtn">一覧を開く</button></div>
     <div class="panel" id="waitPanel" hidden></div>
     <div class="strip" id="revStrip"><b id="revTitle"></b><span class="mut">システムが決めきれなかったものと、決定報告と受注シートのずれ。片づいたものは「完了」、中身を見るときは行を押す</span><span class="mut" id="revHidden"></span><button id="revBtn">中身を見る</button></div>
     <div class="panel rev" id="revPanel" hidden></div>
@@ -281,7 +282,9 @@ function render() {
     var tw = el('span', 'tw');
     var nb = el('b', t.company ? null : 'unk', short(t.company) || '（会社未特定）');
     if (t.auto) nb.prepend(jk());
-    tw.append(nb, el('span', 'sub', t.subject));
+    // なぜ待っているか（契約に関わる返事待ち、など）を件名の前に出す
+    var ws = el('span', 'sub', (t.need ? t.need + '　｜　' : '') + t.subject); ws.title = t.reason || '';
+    tw.append(nb, ws);
     // 「完了」はいちばん左（すぐ押せるように）
     r.append(doneButton(canOp(t.route), function () { resolveWaiting(t); }),
       el('span', 'st', t.state + (t.followOn ? '（' + md(t.followOn) + ' まで）' : '')), tw,
@@ -350,8 +353,9 @@ function render() {
       var sub = el('span', 'sub');
       if (String(t.threadId).indexOf('chat:') === 0) sub.append(el('span', 'kd kd-chat', 'チャット'), document.createTextNode(' '));
       sub.append(document.createTextNode(t.subject + '　' + (t.excerpt || '').slice(0, 80)));
-      dodiv.append(el('b', null, t.todo), sub);
-      dodiv.title = t.reason;
+      // 1行目：何をするまで残るか。2行目：なぜ要るか。3行目：件名と抜粋
+      dodiv.append(el('b', null, t.todo), el('span', 'need', t.need || ''), sub);
+      dodiv.title = (t.need ? t.need + '\n' : '') + '判定：' + t.reason;
       var co = el('span', 'cell c3' + (t.company ? '' : ' unk'));
       if (t.auto) co.append(jk());
       co.append(document.createTextNode(short(t.company) || '（会社未特定）'));
@@ -388,7 +392,7 @@ function render() {
     al.append(a);
   });
   if (!d.autoLog.length) al.append(el('div', 'empty', 'まだありません'));
-  document.getElementById('foot').textContent = '画面は1分ごとに自動で更新（読み込みの間隔は、上の「最終読み込み」の時刻にカーソルを合わせると出ます）。「完了」を押すと一覧から外れます（画面下の「元に戻す」で戻せます。新しいメールが来たら自動でまた出ます）。行を押すと、理由とメールを見て直せます。';
+  document.getElementById('foot').textContent = '画面は1分ごとに自動で更新（読み込みの間隔は、上の「最終読み込み」の時刻にカーソルを合わせると出ます）。やることの1行目は「何をするまで残るか」、2行目は「なぜ要るか」です。返事を待って追いかけるのは、契約に関わる連絡だけです（ほかは、返事が来たらまた出ます）。「完了」を押すと一覧から外れます（画面下の「元に戻す」で戻せます。新しいメールが来たら自動でまた出ます）。行を押すと、理由とメールを見て直せます。';
 }
 // 要確認の帯の左の短い名前（長い名前は行を押した先に出す）
 var REVIEW_LABEL = { '記入漏れの候補': '記入漏れ？', '決定報告に報告がない': '報告なし', '1件の報告に受注シートが複数行': '複数行', '食い違い': '食い違い',
@@ -494,7 +498,9 @@ function openDetail(threadId) {
     var h = el('h2', null, t.company || '（会社未特定）'); h.id = 'dTitle';
     dr.append(h, el('div', 'mut', t.subject || ''));
     if (t.state) { dr.append(el('h3', null, '状態'), el('div', null, t.state + (t.followOn ? '（' + md(t.followOn) + ' まで）' : ''))); }
-    if (t.reason) dr.append(el('div', 'hist', t.reason));
+    if (t.todo) dr.append(el('div', null, t.todo));
+    if (t.need) dr.append(el('div', 'hist', t.need));
+    else if (t.reason) dr.append(el('div', 'hist', t.reason));
     if (t.excerpt) { dr.append(el('h3', null, '最新の抜粋'), el('div', 'hist', t.excerpt)); }
   }
   dr.append(el('div', 'empty', 'メールと履歴を読み込み中…'));
