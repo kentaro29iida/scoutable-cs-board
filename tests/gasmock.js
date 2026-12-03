@@ -124,6 +124,9 @@ module.exports = function gasMock(tabs, email) {
         base64Encode: (bytes) => Buffer.from(bytes).toString('base64'),
       },
       Session: { getActiveUser: () => ({ getEmail: () => email }), getScriptTimeZone: () => 'Asia/Tokyo' },
+      HtmlService: {
+        createHtmlOutput: (html) => { const o = { setTitle: () => o, addMetaTag: () => o, getContent: () => html }; return o; },
+      },
       LockService: {
         getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }),
         getDocumentLock: () => ({ tryLock: () => true, releaseLock: () => {} }),

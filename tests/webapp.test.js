@@ -173,3 +173,24 @@ test('詳細：2回目からは、シートを読まずに覚えた中身を返�
   assert.strictEqual(w.mails.length, 1);
   assert.strictEqual(reads2, 0);
 });
+
+test('ページを開くと、最初のデータがページに入って届く。データの中の「<」は script を壊さない形にする', () => {
+  const { g, mock } = setup();
+  // 件名に「</script>」が入っていても、ページが壊れないこと
+  mock.sheets['データ_やること'].data[2][5] = '</script><b>ご相談';
+  const html = g.doGet().getContent();
+  const m = /<script>window\.BOOT_DATA = (.*?);<\/script>/s.exec(html);
+  assert.ok(m, 'ページに最初のデータが入っている');
+  assert.ok(m[1].indexOf('<') < 0);
+  const d = JSON.parse(m[1]);
+  assert.strictEqual(d.me.name, '山川花子');
+  assert.strictEqual(d.same, false);
+  const all = d.board.groups.flatMap((gr) => gr.items);
+  assert.ok(all.some((t) => t.threadId === 'b' && t.subject === '</script><b>ご相談'));
+  // 見る権限のない人には、データを入れない
+  const other = setup();
+  Object.assign(other.g, gasMock({ 設定_全般: [['項目 (key)', '値 (value)']], 設定_メンバー: [['メール', '名前', '立場', '有効', '終了日']] }, 'x@else.example').globals);
+  const denied = other.g.doGet().getContent();
+  assert.ok(denied.indexOf('BOOT_DATA') < 0);
+  assert.match(denied, /見る権限がありません/);
+});

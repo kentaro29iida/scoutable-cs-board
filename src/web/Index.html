@@ -164,6 +164,7 @@ h1{margin:0;font-size:20px}
 </style>
 </head>
 <body>
+<!--BOOT_DATA-->
 <header>
   <span class="logo">CSボード</span>
   <nav aria-label="メインメニュー"><a class="on" href="#" data-view="todo">対応一覧</a><a href="#" data-view="yomi">ヨミ</a><a href="#" data-view="contracts">契約中</a><a href="#" data-view="past">過去クライアント</a></nav>
@@ -964,7 +965,20 @@ document.querySelectorAll('.seg button').forEach(function (b) {
 document.getElementById('waitBtn').onclick = function () { var p = document.getElementById('waitPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '一覧を開く' : '閉じる'; };
 document.getElementById('revBtn').onclick = function () { var p = document.getElementById('revPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '中身を見る' : '閉じる'; };
 document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && (OPEN || OPEN_REV)) closeDetail(); });
-load(true);
+// 最初のデータはページに入って届く（サーバーが入れられなかったときだけ、読みに行く）
+(function () {
+  var boot = window.BOOT_DATA; window.BOOT_DATA = null;
+  if (boot && boot.board && boot.me) {
+    APPLIED_SEQ = ++LOAD_SEQ;
+    VERSION = boot.version || '';
+    DATA = boot;
+    render();
+    // ヨミ・契約中・過去クライアントのデータを裏で先に読んでおく
+    setTimeout(function () { if (!PIPE) loadPipe(true); }, 800);
+  } else {
+    load(true);
+  }
+})();
 setInterval(function () {
   if (busy || document.visibilityState !== 'visible') return;
   load(false);

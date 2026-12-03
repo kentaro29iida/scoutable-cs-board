@@ -55,9 +55,26 @@ function doGet() {
       '<p style="font-size:14px;color:#5B5E66">スカウト事業部のメンバーとして登録されたアカウントで開いてください。' +
       '登録が必要なときは管理者に連絡してください。</p></div>').setTitle('CSボード');
   }
-  return HtmlService.createHtmlOutput(WEB_INDEX_HTML_)
+  return HtmlService.createHtmlOutput(pageWithFirstData_(WEB_INDEX_HTML_))
     .setTitle('CSボード')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+/**
+ * 最初に出す対応一覧のデータを、ページの中に入れて返す（開いた直後に画面がデータを取りに行く1往復を省く）。
+ * 作れなかったときは、そのままのページを返す（画面が今までどおり読みに行く）。
+ * 「<」は \u003c に直す（データの中の文字で script の終わりとみなされないように）。
+ */
+function pageWithFirstData_(html) {
+  try {
+    var json = JSON.stringify(getBoardData(''))
+      .replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+    var tag = '<script>window.BOOT_DATA = ' + json + ';<\/script>';
+    // 置き換える文字に「$」があっても、そのまま入るように関数で渡す
+    return String(html).replace('<!--BOOT_DATA-->', function () { return tag; });
+  } catch (e) {
+    return html;
+  }
 }
 
 /**

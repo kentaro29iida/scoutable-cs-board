@@ -64,14 +64,17 @@ function buildTodoTab() {
 
     var manual = latestManualStates_();
     // 受注シートの受注日（会社ごと）。契約の返事待ち・LP のフォームは、そのあと受注が入っていれば完了にする
-    ctx.orderDates = {};
-    if (hasTab_(SHEETS.ORDERS)) {
+    // （受注のタブは1時間おきにしか変わらないので、変わるまで覚えておく。5分おきの更新のたびに約570行を読まない）
+    ctx.orderDates = webCache_('orderDates|' + tabsVersion(PropertiesService.getScriptProperties().getProperties(), [SHEETS.ORDERS]), 21600, function () {
+      var out = {};
+      if (!hasTab_(SHEETS.ORDERS)) return out;
       var O = function (k) { return headerIndex(ORDER_HEADER, k); };
       readTable_(SHEETS.ORDERS).forEach(function (r) {
         var ok = String(r[O('company_key')] || ''), od = normalizeDateCell(r[O('order_date')], tz);
-        if (ok && od) (ctx.orderDates[ok] = ctx.orderDates[ok] || []).push(od);
+        if (ok && od) (out[ok] = out[ok] || []).push(od);
       });
-    }
+      return out;
+    });
     var res = buildTodos(routed, byThread, prev, manual, ctx);
     // Google Chat の依頼（設定_チャットのルーム）も、やることに混ぜる
     var chatMsgs = chatMsgsFromTab_();
