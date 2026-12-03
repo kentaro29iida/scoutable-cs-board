@@ -35,7 +35,8 @@ function parseCompanyCell(raw, findAgency) {
 
   groups.forEach(function (g) {
     if (/内部利用/.test(g)) {
-      var m = g.match(/内部利用\s*[:：]\s*(.+)$/);
+      // 「内部利用：利用企業」「内部利用エンド：利用企業」「内部利用エンドユーザー：利用企業」「内部利用エンド利用企業」
+      var m = g.match(/内部利用\s*(?:エンド(?:ユーザー)?\s*[:：]?|[:：])\s*(.+)$/);
       var before = g.split(/内部利用/)[0].replace(/[\/:：\s]+$/, '').trim();
       if (before) {
         var mm = before.match(/^(.+?)\s*[:：]\s*(.+)$/);
@@ -50,9 +51,9 @@ function parseCompanyCell(raw, findAgency) {
         // 「利用企業（代理店/内部利用）」：かっこの外が利用企業、運用は代理店
         out.operator = before;
       }
-    } else if (/^エンド\s*[:：]/.test(g)) {
+    } else if (/^エンド(?:ユーザー)?\s*[:：]/.test(g)) {
       // 「運用会社 内部利用（エンド：利用企業）」
-      out.company = g.replace(/^エンド\s*[:：]\s*/, '').trim();
+      out.company = g.replace(/^エンド(?:ユーザー)?\s*[:：]\s*/, '').trim();
       out.operator = 'pending';
     } else if (/^(経由|代理店)\s*[:：]/.test(g)) {
       out.agencyHint = g.replace(/^(経由|代理店)\s*[:：]\s*/, '').trim();
@@ -72,8 +73,8 @@ function parseCompanyCell(raw, findAgency) {
     }
   });
 
-  // かっこの外の「Ｘ 内部利用：Ｙ」（古い形式）
-  var outside = s.match(/^(.*?)\s*内部利用\s*(?:エンド)?\s*[:：]\s*(.+)$/);
+  // かっこの外の「Ｘ 内部利用：Ｙ」（古い形式）。「Ｘ 内部利用エンドＹ」のように「：」がない書き方も読む
+  var outside = s.match(/^(.*?)\s*内部利用\s*(?:エンド(?:ユーザー)?\s*[:：]?|[:：])\s*(.+)$/);
   if (outside) {
     out.operator = firstCompanyToken_(outside[1]);
     out.company = firstCompanyToken_(outside[2]);
@@ -116,6 +117,9 @@ function finish_(out) {
     .replace(/(株式会社)+/g, '株式会社')
     .replace(/^(株式会社|有限会社|合同会社)\s+/, '$1')
     .split(/[\/／※]/)[0].replace(/\s*内部利用$/, '').trim();
+  // 「株式会社Ｘ自社採用」：会社名のうしろに続けて書かれた「自社採用」は会社名に含めない
+  var self = out.company.match(/^(.+?)\s*自社(?:採用|利用)$/);
+  if (self && nameKey(self[1])) { out.company = self[1]; out.selfUse = true; }
   if (!nameKey(out.company)) out.company = ''; // 「株式会社」だけ、などは読めないものとして扱う
   out.operator = cleanText(out.operator);
   return out;

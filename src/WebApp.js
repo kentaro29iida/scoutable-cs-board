@@ -155,8 +155,11 @@ function boardPayload_(settings, tz, now, today, props) {
   // 要確認：もとになるタブ（振り分け・照合・受注シートへの反映）と、人の対応（入力_要確認の対応）を分けて覚える
   var since14 = Utilities.formatDate(new Date(now.getTime() - 14 * 86400000), tz, 'yyyy-MM-dd');
   var since30 = Utilities.formatDate(new Date(now.getTime() - 30 * 86400000), tz, 'yyyy-MM-dd');
+  // 契約や請求に響かない種類は帯に出さない（設定_全般「要確認に出さない種類」。件数だけ出す）
+  var skipTypes = String(settings['要確認に出さない種類'] || '').split(/[、,]/)
+    .map(function (x) { return x.trim(); }).filter(function (x) { return x; });
   var src = part('reviews', [SHEETS.ROUTES, SHEETS.DECISION_MATCH, SHEETS.ORDERS_CHECK],
-    function () { return reviewSources_(since14, since30); }, today);
+    function () { return reviewSources_(since14, since30, skipTypes); }, today + '|' + skipTypes.join('、'));
   var done = part('reviewDone', [SHEETS.REVIEW_DONE], function () {
     var rows = hasTab_(SHEETS.REVIEW_DONE) ? displayRows_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER.length) : [];
     return { resolved: resolvedReviewKeys(rows), assignees: reviewAssignees(rows) };
@@ -193,6 +196,8 @@ function boardPayload_(settings, tz, now, today, props) {
     reviews: reviews,
     autoLog: autoLog,
     reviewsHidden: picked.hidden,
+    // 設定で帯に出さないことにした種類と、その件数
+    reviewsQuiet: src.quiet || {},
     // 受注シートの URL（行の番号は画面で付ける。行ごとに調べると遅いので1回だけ）
     ordersUrl: ordersSheetLink_(settings, ''),
     // 担当を直すときの選択肢（名前と立場だけ）
@@ -206,9 +211,18 @@ function boardPayload_(settings, tz, now, today, props) {
 /**
  * 要確認のもと（人の対応を当てる前）：振り分けで決められなかったスレッド（直近14日）、決定報告と受注シートのずれ（直近30日）、
  * 受注シートへの反映漏れ。
- * @return {{mail:Array<Object>, decisions:Array<Object>, orders:Array<Object>}}
+ * @param {string} since14
+ * @param {string} since30
+ * @param {string[]=} skipTypes 帯に出さない種類（「決定報告に報告がない」など）。件数だけ quiet に入れる
+ * @return {{mail:Array<Object>, decisions:Array<Object>, orders:Array<Object>, quiet:Object<string,number>}}
  */
-function reviewSources_(since14, since30) {
+function reviewSources_(since14, since30, skipTypes) {
+  var quiet = {};
+  var skip = function (type) {
+    if ((skipTypes || []).indexOf(type) < 0) return false;
+    quiet[type] = (quiet[type] || 0) + 1;
+    return true;
+  };
   var R = function (k) { return headerIndex(ROUTE_HEADER, k); };
   var mail = rowsWhere_(SHEETS.ROUTES, ROUTE_HEADER.length, R('route'), ROUTE.CHECK)
     .map(function (x) { return x.values; })
@@ -216,7 +230,7 @@ function reviewSources_(since14, since30) {
     .map(function (r) {
       return { kind: 'メールの振り分け', key: 'thread:' + r[R('thread_id')], threadId: r[R('thread_id')], company: r[R('company')],
                title: r[R('subject')], detail: r[R('reason')], date: normalizeDateTime(r[R('last_date')]),
-               todo: reviewTodo('メールの振り分け', ''), owner: r[R('owner')] };
+               todo: reviewTodo('メールの振り分け', ''), need: reviewNeed('メールの振り分け', ''), owner: r[R('owner')] };
     });
   var decisions = [];
   if (hasTab_(SHEETS.DECISION_MATCH)) {
@@ -225,12 +239,14 @@ function reviewSources_(since14, since30) {
       var result = r[DM('result')], posted = normalizeDateTime(r[DM('posted')]);
       if (posted < since30) return;
       if (!/^食い違い|^記入漏れの候補|^決定報告に報告がない|^1件の報告に受注シートが複数行/.test(result)) return;
+      if (skip(result.replace(/（.*$/, ''))) return;
       var x = decisionMatchRow_(r);
       x.kind = '決定報告と受注シート';
       x.title = result.replace(/（.*$/, '');
       x.detail = r[DM('notes')] || result.replace(/^[^（]*（?|）$/g, '');
       x.date = posted;
       x.todo = reviewTodo(x.kind, result);
+      x.need = reviewNeed(x.kind, result);
       decisions.push(x);
     });
   }
@@ -239,14 +255,16 @@ function reviewSources_(since14, since30) {
     var OC = function (k) { return headerIndex(ORDERS_CHECK_HEADER, k); };
     displayRows_(SHEETS.ORDERS_CHECK, ORDERS_CHECK_HEADER.length).forEach(function (r) {
       var orderRow = r[OC('order_row')];
+      if (skip(r[OC('type')])) return;
       orders.push({ kind: '受注シートへの反映', key: r[OC('key')], threadId: r[OC('thread_id')], company: r[OC('company')],
                     title: r[OC('type')], detail: r[OC('detail')], date: r[OC('date')], orderRow: orderRow,
                     // メールもチャットもないもの（請求シートとのずれ）は、押すと受注シートのその行を開く
                     link: !r[OC('thread_id')] && orderRow ? 'row' : '',
-                    todo: reviewTodo('受注シートへの反映', r[OC('type')]) });
+                    todo: reviewTodo('受注シートへの反映', r[OC('type')], r[OC('detail')]),
+                    need: reviewNeed('受注シートへの反映', r[OC('type')]) });
     });
   }
-  return { mail: mail, decisions: decisions, orders: orders };
+  return { mail: mail, decisions: decisions, orders: orders, quiet: quiet };
 }
 
 /** 契約の型が自動更新の会社（照合キー → true）。 */
@@ -751,6 +769,7 @@ function getDecisionDetail(key) {
   var history = rowsWhere_(SHEETS.REVIEW_DONE, REVIEW_DONE_HEADER.length, 2, key)
     .map(function (h) { var r = h.values; return { at: r[0], action: r[3], by: r[4], note: r[5] }; }).reverse();
   x.todo = reviewTodo('決定報告と受注シート', x.result);
+  x.need = reviewNeed('決定報告と受注シート', x.result);
   var today = Utilities.formatDate(new Date(), boardTimeZone_(settings), 'yyyy-MM-dd');
   var csNames = availableCs_(today);
   var assigned = assignReviewers([x], csNames, {}, reviewAssignees_())[0];

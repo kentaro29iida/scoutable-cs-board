@@ -191,9 +191,13 @@ function markCancellations(decisions, posts, cancelWords, days) {
  * @param {Array<Object>} orders データ_受注の行 {row, date, kind, company, key, start, end, autoRenew(true/false)}
  * @param {{before:number, after:number}} win 投稿日から何日前〜何日後の受注シートの行を同じ受注とみなすか
  * @param {{today:string, applyDays:number, holidays:string[]}=} wait 記入を待つ日数（投稿から applyDays 営業日までは記入漏れにしない）
- * @return {{rows:Array<Object>, sheetOnly:Array<Object>, extraRows:Array<Object>}}
+ * @param {{dateSlack:number, ignore:string[]}=} tol 食い違いにしない違い。dateSlack：開始日・終了日のずれがこの日数までなら見逃す。
+ *   ignore：食い違いにしない項目（「新規か継続か」など。契約の期間や請求に響かないもの）。見逃した違いは minor（参考）に残す
+ * @return {{rows:Array<Object>, sheetOnly:Array<Object>, extraRows:Array<Object>}} rows の各行に notes（食い違い）と minor（参考）
  */
-function matchDecisions(decisions, orders, win, wait) {
+function matchDecisions(decisions, orders, win, wait, tol) {
+  tol = tol || {};
+  var slack = Number(tol.dateSlack || 0), ignore = tol.ignore || [];
   var live = decisions.filter(function (d) { return d.kind && d.kind !== '取り込まない' && !d.superseded && !d.cancelled; });
   var keysOf = function (d) { return [nameKey(d.company), nameKey(d.operator)].filter(function (k) { return k; }); };
   var pairs = [];
@@ -219,7 +223,8 @@ function matchDecisions(decisions, orders, win, wait) {
   });
 
   var rows = decisions.map(function (d) {
-    var r = Object.assign({}, d, { orderRow: '', notes: [] });
+    var r = Object.assign({}, d, { orderRow: '', notes: [], minor: [] });
+    var note = function (field, text, small) { (small || ignore.indexOf(field) >= 0 ? r.minor : r.notes).push(field + '：' + text); };
     if (!d.kind || d.kind === '取り込まない') { r.result = '対象外'; return r; }
     if (d.superseded) { r.result = '再報告で置き換わった（' + d.superseded + '）'; return r; }
     if (d.cancelled) { r.result = '取り消し（' + d.cancelled + ' の投稿）'; return r; }
@@ -241,17 +246,18 @@ function matchDecisions(decisions, orders, win, wait) {
       return r;
     }
     r.orderRow = o.row;
-    if (d.start && o.start && d.start !== o.start) r.notes.push('開始日：決定報告 ' + d.start + '／受注シート ' + o.start);
-    if (d.end && o.end && d.end !== o.end) r.notes.push('終了日：決定報告 ' + d.end + '／受注シート ' + o.end);
+    var near = function (x, y) { return Math.abs(daysBetween(x, y)) <= slack; };
+    if (d.start && o.start && d.start !== o.start) note('開始日', '決定報告 ' + d.start + '／受注シート ' + o.start, near(d.start, o.start));
+    if (d.end && o.end && d.end !== o.end) note('終了日', '決定報告 ' + d.end + '／受注シート ' + o.end, near(d.end, o.end));
     var chatNew = d.kind === '本契約', chatCont = d.kind === '延長' || d.kind === '延長の候補';
     if (o.kind !== 'トライアル' && ((chatNew && o.kind === '延長') || (chatCont && o.kind === '本契約'))) {
-      r.notes.push('新規か継続か：決定報告 ' + d.kind + '／受注シート ' + o.kind);
+      note('新規か継続か', '決定報告 ' + d.kind + '／受注シート ' + o.kind);
     }
     // 自動更新か期間契約か（受注シートの「自動更新」を正とする）。決定報告に書いてあるときだけ比べる
     if (d.autoRenew && typeof o.autoRenew === 'boolean' && (d.autoRenew === 'あり') !== o.autoRenew) {
-      r.notes.push('自動更新：決定報告 ' + d.autoRenew + '／受注シート ' + (o.autoRenew ? 'あり' : 'なし'));
+      note('自動更新', '決定報告 ' + d.autoRenew + '／受注シート ' + (o.autoRenew ? 'あり' : 'なし'));
     }
-    if ((d.kind === 'トライアル') !== (o.kind === 'トライアル')) r.notes.push('トライアルか：決定報告 ' + d.kind + '／受注シート ' + o.kind);
+    if ((d.kind === 'トライアル') !== (o.kind === 'トライアル')) note('トライアルか', '決定報告 ' + d.kind + '／受注シート ' + o.kind);
     r.result = r.notes.length ? '食い違い' : '一致';
     return r;
   });

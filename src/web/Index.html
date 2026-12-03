@@ -183,7 +183,7 @@ h1{margin:0;font-size:20px}
     </div>
     <div class="strip" id="waitStrip"><b id="waitTitle"></b><span class="mut">契約に関わる返事待ちだけをここに置きます。返信が来たら、または返事がないまま期日が来たら、自動で下のリストに戻ります。片づいたものは「完了」</span><button id="waitBtn">一覧を開く</button></div>
     <div class="panel" id="waitPanel" hidden></div>
-    <div class="strip" id="revStrip"><b id="revTitle"></b><span class="mut">システムが決めきれなかったものと、決定報告と受注シートのずれ。片づいたものは「完了」、中身を見るときは行を押す</span><span class="mut" id="revHidden"></span><button id="revBtn">中身を見る</button></div>
+    <div class="strip" id="revStrip"><b id="revTitle"></b><span class="mut">契約や請求に響く、受注シート・請求シート・決定報告のずれと、振り分けを決めきれなかったメール。片づいたものは「完了」、中身を見るときは行を押す</span><span class="mut" id="revHidden"></span><button id="revBtn">中身を見る</button></div>
     <div class="panel rev" id="revPanel" hidden></div>
     <div id="groups"></div>
     <div class="foot" id="foot"></div>
@@ -316,7 +316,9 @@ function render() {
     var line = el('span', 'line1');
     if (x.auto) line.append(jk());
     line.append(el('b', x.company ? null : 'unk', short(x.company) || '（会社未特定）'), document.createTextNode('：' + x.todo));
-    tw.append(line, el('span', 'sub', mail ? x.title + '　' + x.detail : x.detail));
+    var why = x.need ? x.need + '　｜　' : '';
+    var sb = el('span', 'sub', why + (mail ? x.title + '　' + x.detail : x.detail)); sb.title = x.detail || '';
+    tw.append(line, sb);
     var who = el('span', 'who' + (x.reviewer ? '' : ' unk'), x.reviewer || '未割当');
     who.title = x.reviewer ? '担当：' + x.reviewer + '（' + x.reviewerBy + '）' : '';
     r.append(doneButton(d.canResolve, function () { resolveReview(x); }), kd, tw, who, el('span', 'mut dt', x.date.slice(5, 16)),
@@ -332,7 +334,12 @@ function render() {
       r.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openReview(x.key); } }; }
     rp.append(r);
   });
-  document.getElementById('revHidden').textContent = d.reviewsHidden ? '（完了にした ' + d.reviewsHidden + '件は出していません）' : '';
+  var quiet = d.reviewsQuiet || {}, quietN = 0;
+  var quietText = Object.keys(quiet).map(function (k) { quietN += quiet[k]; return (REVIEW_LABEL[k] || k) + ' ' + quiet[k]; }).join('、');
+  var rh = document.getElementById('revHidden');
+  rh.textContent = (d.reviewsHidden ? '（完了にした ' + d.reviewsHidden + '件は出していません）' : '') +
+    (quietN ? '（契約・請求に響かない ' + quietN + '件は出していません：' + quietText + '）' : '');
+  rh.title = quietN ? '設定_全般の「要確認に出さない種類」で決めています。中身はデータ_決定報告の照合のタブで見られます' : '';
   if (!revs.length) rp.append(el('div', 'empty', '要確認はありません'));
 
   var gs = document.getElementById('groups'); gs.textContent = '';
@@ -531,6 +538,7 @@ function renderReview(d) {
   var h = el('h2', null, it.company || '（会社未特定）'); h.id = 'dTitle';
   dr.append(h, el('div', 'mut', '決定報告と受注シート：' + it.result));
   dr.append(el('h3', null, 'すること'), el('div', null, it.todo));
+  if (it.need) dr.append(el('div', 'hist', it.need));
 
   var top = el('div', 'btns'); top.style.marginTop = '8px';
   if (d.sheetLink) {

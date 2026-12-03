@@ -55,6 +55,17 @@ function findPeriods(text, refYear) {
     var a = readDate_(m[1], null);
     var b = m[2] ? readDate_(m[2], null) : null;
     if (!a) continue;
+    // 「2027/4/292027/5/29」：終わりの日のすぐうしろに、間をあけずにもう1つ日付が続くのは、
+    // 取り消し線で消した日付のあとに書き直した日付（セルの値では取り消し線が消えてつながる）。書き直したほうを採る。
+    // 「2027/1/72027/2/6」のように日が1桁だと、次の年の頭の数字まで日として読んでしまうので、それも分け直す。
+    // うしろの日付に「〜」が続くときは、次の期間の始まりなので直さない
+    if (m[2] && /^\d{4}\//.test(m[2])) {
+      var rest = t.slice(PERIOD_RE_.lastIndex), again = /^(\d{4}\/\d{1,2}\/\d{1,2})(?!\d)(?!\s*[～〜~\-−–])/;
+      var fix = rest.match(again), carry = 0;
+      if (!fix && /\/\d\d$/.test(m[2])) { fix = (m[2].slice(-1) + rest).match(again); carry = fix ? 1 : 0; }
+      var fixed = fix ? readDate_(fix[1], null) : null;
+      if (fixed) { b = fixed; PERIOD_RE_.lastIndex += fix[1].length - carry; }
+    }
     // 年の補い：片方にだけ年があればそちらから、どちらにもなければ refYear から
     if (a.noYear) {
       if (b && !b.noYear) {

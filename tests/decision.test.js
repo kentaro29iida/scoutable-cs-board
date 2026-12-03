@@ -147,3 +147,37 @@ test('記入漏れの候補：同じ会社・同じ期間の別の報告が受�
   const later = J(g.matchDecisions(decisions, orders, { before: 3, after: 3 }, Object.assign({}, wait, { today: '2026-12-04' }))).rows;
   assert.match(later[2].result, /^記入漏れの候補/);
 });
+
+test('照合：契約や請求に響かない違い（日付の小さなずれ・新規か継続かの書き方）は食い違いにせず、参考に残す', () => {
+  const decisions = [
+    D({ posted: '2026-11-02 10:00', company: '株式会社ミナト', start: '2026-11-15', end: '2026-12-14', kind: '延長の候補' }),
+    D({ posted: '2026-11-02 11:00', company: '架空工業株式会社', start: '2026-11-18', end: '2027-04-17' }),
+    D({ posted: '2026-11-03 10:00', company: '株式会社ヒカリ', kind: '延長の候補' }),
+    D({ posted: '2026-11-04 10:00', company: '株式会社ソラ', start: '2026-11-10', end: '2026-12-09', autoRenew: 'あり' }),
+  ];
+  const orders = [
+    O({ row: 10, date: '2026-11-02', company: '株式会社ミナト', start: '2026-11-14', end: '2026-12-13', kind: '延長' }),
+    O({ row: 11, date: '2026-11-02', company: '架空工業株式会社', start: '2026-11-18', end: '2027-03-19' }),
+    O({ row: 12, date: '2026-11-03', company: '株式会社ヒカリ' }),
+    O({ row: 13, date: '2026-11-04', company: '株式会社ソラ', start: '2026-11-10', end: '2026-12-10', autoRenew: false }),
+  ];
+  const run = (tol) => Object.fromEntries(J(g.matchDecisions(decisions, orders, { before: 3, after: 3 }, null, tol)).rows.map((r) => [r.company, r]));
+  // 決めごとがなければ、これまでどおりすべて食い違い
+  const before = run();
+  assert.deepStrictEqual(Object.values(before).map((r) => r.result), ['食い違い', '食い違い', '食い違い', '食い違い']);
+  const by = run({ dateSlack: 1, ignore: ['新規か継続か'] });
+  // 1日のずれだけ → 一致。中身は参考に残る
+  assert.strictEqual(by['株式会社ミナト'].result, '一致');
+  assert.strictEqual(by['株式会社ミナト'].notes.length, 0);
+  assert.strictEqual(by['株式会社ミナト'].minor.length, 2);
+  // 終了日が大きく違う → 食い違い
+  assert.strictEqual(by['架空工業株式会社'].result, '食い違い');
+  assert.match(by['架空工業株式会社'].notes[0], /終了日：決定報告 2027-04-17／受注シート 2027-03-19/);
+  // 新規か継続かの書き方だけ → 一致
+  assert.strictEqual(by['株式会社ヒカリ'].result, '一致');
+  assert.match(by['株式会社ヒカリ'].minor[0], /新規か継続か/);
+  // 自動更新の違いは契約の型に響くので食い違いのまま。1日のずれは参考へ
+  assert.strictEqual(by['株式会社ソラ'].result, '食い違い');
+  assert.deepStrictEqual(by['株式会社ソラ'].notes.map((n) => n.split('：')[0]), ['自動更新']);
+  assert.deepStrictEqual(by['株式会社ソラ'].minor.map((n) => n.split('：')[0]), ['終了日']);
+});

@@ -40,6 +40,16 @@ test('要確認：すること・確認済みのキー（中身が変われば�
   assert.match(g.reviewTodo('決定報告と受注シート', '記入漏れの候補（決定報告にあり、受注シートにない）'), /受注シートに書く/);
   assert.match(g.reviewTodo('決定報告と受注シート', '食い違い（終了日）'), /どちらが正しいか/);
   assert.match(g.reviewTodo('メールの振り分け', ''), /CS かセールスか/);
+  // 「何をするまで残るか」と「なぜ要るか」
+  assert.match(g.reviewTodo('決定報告と受注シート', '食い違い'), /まで$/);
+  assert.strictEqual(g.reviewTodo('受注シートへの反映', '解約が受注シートに反映されていない', '停止日 2026-12-31／受注シートの稼働終了予定日 2027-03-31（20行目）'),
+    '受注シートの終了日（T列）を停止日に直すまで');
+  assert.strictEqual(g.reviewTodo('受注シートへの反映', '解約が受注シートに反映されていない', '停止日 2026-12-31。受注シートにこの会社の行がない。請求シート B-001 に満了日の記載なし'),
+    '請求シートを停止日で止めるまで');
+  assert.match(g.reviewNeed('受注シートへの反映', '解約が受注シートに反映されていない'), /請求が続く/);
+  assert.match(g.reviewNeed('受注シートへの反映', '受注シートにあるのに請求シートにない'), /請求されない/);
+  assert.match(g.reviewNeed('決定報告と受注シート', '記入漏れの候補（決定報告にあり、受注シートにない）'), /書かないと請求されない/);
+  assert.match(g.reviewNeed('メールの振り分け', ''), /だれのやることにも出ない/);
   const a = { messageId: 'spaces/x/messages/1', orderRow: '120', company: '架空商事', result: '食い違い（終了日）', notes: '終了日：決定報告 2027-01-31／受注シート 2027-01-30' };
   const k = g.decisionReviewKey(a);
   assert.strictEqual(k, g.decisionReviewKey(Object.assign({}, a, { result: '食い違い（開始日）' })));

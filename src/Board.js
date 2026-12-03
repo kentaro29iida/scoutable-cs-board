@@ -150,24 +150,48 @@ function canOperate(role, route) {
 // ---- 要確認（帯）の1件ごとの「すること」と、確認済みにするためのキー ----
 
 /**
- * 要確認の結果から、すること（動詞で始まる文）を出す。
- * @param {string} kind 'メールの振り分け' か '決定報告と受注シート'
- * @param {string} result データ_決定報告の照合の結果（メールのときは空）
+ * 要確認の結果から、「何をするまで残るか」を出す（やることの一覧と同じ書き方）。
+ * @param {string} kind 'メールの振り分け'・'決定報告と受注シート'・'受注シートへの反映'
+ * @param {string} result データ_決定報告の照合の結果、または受注シートへの反映の種類（メールのときは空）
+ * @param {string=} detail 中身（解約で、受注シートにない会社かどうかを見分ける）
  */
-function reviewTodo(kind, result) {
-  if (kind === 'メールの振り分け') return 'CS かセールスか（対応不要か）を決める';
+function reviewTodo(kind, result, detail) {
+  if (kind === 'メールの振り分け') return 'CS かセールスか（対応不要か）を決めるまで';
   result = String(result || '');
-  if (/^解約が受注シートに反映されていない/.test(result)) return '終了日を停止日に直す（受注シートの T列。受注シートにないお客様は請求シート）';
-  if (/^申込が受注シートにない/.test(result)) return '受注シートに申込を書く（書かない申込なら完了）';
-  if (/^チャットの変更が受注シートに反映されていない/.test(result)) return '受注シートの期間をチャットの連絡のとおりに直す';
-  if (/^請求の満了日が受注シートより後/.test(result)) return 'どちらが正しいか確かめる（継続なら受注シートに書く、終わりなら請求を止める）';
-  if (/^受注シートにあるのに請求シートにない/.test(result)) return '請求シートに登録する';
-  if (/^請求の満了日が受注シートより前/.test(result)) return '請求シートの満了日を延ばす（更新漏れ）';
-  if (/^記入漏れの候補/.test(result)) return '受注シートに書く（受注でなければ確認済みにする）';
-  if (/^決定報告に報告がない/.test(result)) return '決定報告が要る受注か確かめる';
-  if (/^食い違い/.test(result)) return 'どちらが正しいか確かめて、違う方を直す';
-  if (/^1件の報告に受注シートが複数行/.test(result)) return '受注シートの行が重なっていないか確かめる';
-  return '中身を確かめる';
+  if (/^解約が受注シートに反映されていない/.test(result)) {
+    return /受注シートにこの会社の行がない/.test(String(detail || '')) ? '請求シートを停止日で止めるまで' : '受注シートの終了日（T列）を停止日に直すまで';
+  }
+  if (/^申込が受注シートにない/.test(result)) return '受注シートに申込を書くまで（書かない申込なら完了）';
+  if (/^チャットの変更が受注シートに反映されていない/.test(result)) return '受注シートの期間を、チャットの連絡のとおりに直すまで';
+  if (/^請求の満了日が受注シートより後/.test(result)) return 'どちらの終了日が正しいか確かめて、違う方を直すまで';
+  if (/^受注シートにあるのに請求シートにない/.test(result)) return '請求シートに登録するまで';
+  if (/^請求の満了日が受注シートより前/.test(result)) return '請求シートの満了日を延ばすまで';
+  if (/^記入漏れの候補/.test(result)) return '受注シートに書くまで（受注でなければ完了）';
+  if (/^決定報告に報告がない/.test(result)) return '決定報告が要る受注か確かめるまで';
+  if (/^食い違い/.test(result)) return 'どちらが正しいか確かめて、違う方を直すまで';
+  if (/^1件の報告に受注シートが複数行/.test(result)) return '受注シートの行が重なっていないか確かめるまで';
+  return '中身を確かめるまで';
+}
+
+/**
+ * 要確認の1件が、なぜ要るか（放っておくと何が起きるか）。
+ * @param {string} kind
+ * @param {string} result
+ */
+function reviewNeed(kind, result) {
+  if (kind === 'メールの振り分け') return '決めないと、だれのやることにも出ない';
+  result = String(result || '');
+  if (/^解約が受注シートに反映されていない/.test(result)) return '止めないと、停止日のあとも請求が続く';
+  if (/^申込が受注シートにない/.test(result)) return '書かないと、請求と満了の管理から漏れる';
+  if (/^チャットの変更が受注シートに反映されていない/.test(result)) return '直さないと、変更前の期間のまま請求と満了の管理が進む';
+  if (/^請求の満了日が受注シートより後/.test(result)) return '同じ契約なのに終了日が違う。請求が長く続くか、継続の受注の書き漏れ';
+  if (/^受注シートにあるのに請求シートにない/.test(result)) return '登録しないと、請求されない';
+  if (/^請求の満了日が受注シートより前/.test(result)) return '延ばさないと、継続した分が請求されない';
+  if (/^記入漏れの候補/.test(result)) return '決定報告があるのに受注シートにない。書かないと請求されない';
+  if (/^決定報告に報告がない/.test(result)) return '受注シートが正なので、契約と請求には響かない（報告の漏れ）';
+  if (/^食い違い/.test(result)) return '期間や契約の型が違うと、請求と満了の管理がずれる';
+  if (/^1件の報告に受注シートが複数行/.test(result)) return '同じ受注を2行書いていると、二重の請求になる';
+  return '';
 }
 
 /**

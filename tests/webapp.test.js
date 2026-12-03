@@ -105,6 +105,30 @@ test('要確認の「完了」・自動の変更を元に戻す：1行足すだ�
   assert.strictEqual(mock.sheets['データ_やること'].writes, 0);
 });
 
+test('要確認：設定で出さないことにした種類は帯に出さず、件数だけ返す。残すものには「何をするまで／なぜ要るか」が付く', () => {
+  const { g, mock } = setup();
+  const row = (header, o) => header.map((h) => { const k = /\(([^)]+)\)/.exec(h)[1]; return k in o ? o[k] : ''; });
+  const today = ymd(-1);
+  mock.sheets['データ_決定報告の照合'].data.push(
+    row(g.DECISION_MATCH_HEADER, { posted: today, company: '株式会社クモ', result: '決定報告に報告がない（受注シートだけ）', order_row: '30' }),
+    row(g.DECISION_MATCH_HEADER, { posted: today, company: '株式会社ホシ', result: '決定報告に報告がない（受注シートだけ）', order_row: '31' }),
+    row(g.DECISION_MATCH_HEADER, { posted: today, company: '株式会社ツキ', result: '1件の報告に受注シートが複数行', order_row: '32' }));
+  // 設定がなければ、これまでどおり全部出す
+  const d1 = JSON.parse(JSON.stringify(g.getBoardData('')));
+  assert.strictEqual(d1.reviews.length, 6);
+  assert.deepStrictEqual(d1.reviewsQuiet, {});
+  const nobill = d1.reviews.filter((x) => x.title === '受注シートにあるのに請求シートにない')[0];
+  assert.strictEqual(nobill.todo, '請求シートに登録するまで');
+  assert.match(nobill.need, /請求されない/);
+
+  // 設定を足すと（設定は5分覚えているので、覚えを捨ててから）、その種類は出ない。件数は返す
+  mock.sheets['設定_全般'].data.push(['要確認に出さない種類', '決定報告に報告がない、1件の報告に受注シートが複数行']);
+  Object.keys(mock.cache).forEach((k) => { delete mock.cache[k]; });
+  const d2 = JSON.parse(JSON.stringify(g.getBoardData('')));
+  assert.strictEqual(d2.reviews.length, 3);
+  assert.deepStrictEqual(d2.reviewsQuiet, { '決定報告に報告がない': 2, '1件の報告に受注シートが複数行': 1 });
+});
+
 test('データのタブを同じ中身で書き直そうとしたら、書かずに済ませる', () => {
   const { g, mock } = setup();
   const header = ['a (a)', 'b (b)'];

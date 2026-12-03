@@ -48,11 +48,17 @@ function buildDecisionMatchTab() {
     var res = matchDecisions(decisions, orders, { before: win, after: win }, {
       today: Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'), holidays: holidays0,
       applyDays: Number(settings['申込から受注シートに載るまでの営業日数'] || 2)
+    }, {
+      // 契約の期間や請求に響かない違いは、食い違いにしない（中身は「（参考）」として残す）
+      dateSlack: settingNumberOr_(settings['決定報告の日付のずれを見逃す日数'], 0),
+      ignore: String(settings['決定報告の照合で食い違いにしない項目'] || '').split(/[、,]/)
+        .map(function (x) { return x.trim(); }).filter(function (x) { return x; })
     });
 
     var rows = res.rows.map(function (r) {
+      var notes = r.notes.concat(r.minor.length ? ['（参考）' + r.minor.join('、')] : []);
       return [r.posted, r.sender, r.kind, r.company, r.operator, r.agency, r.media, r.amount, r.start, r.end,
-        r.autoRenew, r.onbo, r.result, r.orderRow, r.notes.join('、'), r.heading, r.messageId];
+        r.autoRenew, r.onbo, r.result, r.orderRow, notes.join('、'), r.heading, r.messageId];
     });
     res.sheetOnly.forEach(function (o) {
       rows.push([o.date, '', o.kind, o.company, '', '', '', '', o.start, o.end, '', '',
@@ -113,28 +119,27 @@ function buildOrdersCheckTab() {
                company: r[O('company')], start: normalizeDateCell(r[O('start')], tz), end: normalizeDateCell(r[O('end')], tz),
                autoRenew: r[O('auto_renew')] === true || String(r[O('auto_renew')]).toUpperCase() === 'TRUE' };
     });
-    var contracts = {};
-    if (hasTab_(SHEETS.CONTRACTS)) {
-      var K = function (k) { return headerIndex(CONTRACT_HEADER, k); };
-      readTable_(SHEETS.CONTRACTS).forEach(function (r) {
-        contracts[String(r[K('company_key')])] = { billingIds: String(r[K('billing_ids')] || ''), billingEnd: normalizeDateCell(r[K('billing_end')], tz) };
-      });
-    }
+    // 請求シートの行（契約中の印が外れた行も。会社名欄に書かれた期間を見るため）
+    var B = function (k) { return headerIndex(BILLING_HEADER, k); };
+    var billing = (hasTab_(SHEETS.BILLING) ? readTable_(SHEETS.BILLING) : []).map(function (r) {
+      return { id: String(r[B('billing_id')] || ''), mark: String(r[B('active_mark')] || ''), key: String(r[B('company_key')] || ''),
+               end: normalizeDateCell(r[B('end')], tz), raw: String(r[B('raw')] || '') };
+    });
     var holidays = String(settings['休業日（土日以外）'] || '').split(/[、,\s]+/)
       .map(function (d) { return normalizeDateCell(d, tz); }).filter(function (d) { return d; });
-    var res = checkOrdersReflection({ threads: threads, csMails: csMails, orders: orders, contracts: contracts }, {
+    var res = checkOrdersReflection({ threads: threads, csMails: csMails, orders: orders, billing: billing }, {
       cancelWords: rules['解約申請の件名'] || [], applyWords: rules['受注シートに載るはずの申込'] || [],
       applyDays: Number(settings['申込から受注シートに載るまでの営業日数'] || 2),
       today: Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'), holidays: holidays
     });
     var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
     // チャットの変更の連絡（設定_チャットのルーム）と、受注シート・請求シートのずれ
-    res = res.concat(checkChatChanges(chatMsgsFromTab_(), orders, contracts, {
+    res = res.concat(checkChatChanges(chatMsgsFromTab_(), orders, billing, {
       changeWords: rules['チャットの変更の言葉'] || [], companies: companyDictionary_(),
       since: normalizeDateCell(settings['チャットの依頼を拾い始める日'], tz), today: today,
       applyDays: Number(settings['申込から受注シートに載るまでの営業日数'] || 2), holidays: holidays
     }));
-    res = res.concat(checkOrdersBilling(orders, contracts, {
+    res = res.concat(checkOrdersBilling(orders, billing, {
       today: today, gapDays: Number(settings['満了日のずれを挙げる日数'] || 7),
       waitDays: settingNumberOr_(settings['請求シートに載るのを待つ日数'], 7)
     }));

@@ -4,12 +4,15 @@
  * そこで、入口に来たものが orders に反映されたかを確かめ、反映されていないものを要確認に出す。
  *
  *   解約が反映されていない：休止・解約申請のあと、CS が先方に「停止日」を返信したのに、
- *     その会社の orders の稼働終了予定日（T列）がまだ停止日より後。orders にその会社がないときも出す
+ *     その会社の orders の稼働終了予定日（T列）がまだ停止日より後。orders にない会社（昔からのお客様）は請求シートを見て、
+ *     契約中の印（✔）が外れていれば（△ 終了予定・- 終了）反映済みとして出さない
  *   申込が受注シートにない：申込のメール（設定_振り分けの「受注シートに載るはずの申込」）から決まった営業日数たっても、
- *     orders にその会社の行がない
+ *     orders にその会社の行がない。同じ会社からそのあと休止・解約申請が来ていれば出さない
  *   チャットの変更が受注シートに反映されていない：チャットで「変更」などの言葉と期間が書かれた連絡のあと、
  *     orders（なければ請求シート）の終了日がその期間の終わりになっていない
- *   請求シートとのずれ：今の契約（orders の終了日が今日以降）で、請求シートにない・請求の満了日が orders より後／前
+ *   請求シートとのずれ：今の契約（orders の終了日が今日以降）で、その受注の期間が請求シートにない。
+ *     請求シートは1社に複数の行・複数の期間（媒体ごと、先の月の分）があるので、会社のいちばん遅い満了日ではなく、
+ *     同じ終わりの日の期間が書いてあるかで比べる
  */
 
 var ORDERS_CHECK_TYPE = {
@@ -73,12 +76,50 @@ function cancelStops(threads, csMails, cancelWords) {
 }
 
 /**
+ * 請求シートの行を、会社の照合キーから引けるようにする。
+ * 照合キーが同じ行がなければ、会社名欄にその会社の名前が書いてある行（代理店の名義の行の中に利用企業が書かれている、など）を返す。
+ * @param {Array<Object>} rows データ_請求の行 {id, mark: 契約中の印, key, end: 満了日, raw: 会社名欄}
+ * @return {function(string):Array<Object>}
+ */
+function billingRowsBy(rows) {
+  var byKey = {}, texts = null, memo = {};
+  (rows || []).forEach(function (b) { if (b.key) (byKey[b.key] = byKey[b.key] || []).push(b); });
+  return function (key) {
+    if (!key) return [];
+    if (memo[key]) return memo[key];
+    var out = byKey[key] || [];
+    if (!out.length && key.length >= 4) {
+      texts = texts || (rows || []).map(function (b) { return nameKey(b.raw || ''); });
+      out = (rows || []).filter(function (b, i) { return texts[i].indexOf(key) >= 0; });
+    }
+    return (memo[key] = out);
+  };
+}
+
+/** 請求シートの1行に書いてある、期間の終わりの日すべて（会社名欄の期間と、満了日の欄）。 */
+function billingEndsOf_(b) {
+  var ends = findPeriods(b.raw || '').map(function (p) { return p.end; }).filter(function (e) { return e; });
+  if (b.end && ends.indexOf(b.end) < 0) ends.push(b.end);
+  return ends;
+}
+
+/** 請求シートの行の ID を「、」でつなぐ。 */
+function billingIds_(rows) {
+  return rows.map(function (b) { return b.id; }).filter(function (x) { return x; }).join('、');
+}
+
+/** いちばん遅い満了日（なければ ''）。 */
+function billingMaxEnd_(rows) {
+  return rows.reduce(function (acc, b) { return b.end && b.end > acc ? b.end : acc; }, '');
+}
+
+/**
  * 受注シートへの反映漏れを出す。
  * @param {Object} input {
  *   threads: データ_振り分けの行 {threadId, subject, route, company, lastDate, firstDate},
  *   csMails: CS が送ったメール {threadId, date, excerpt}（会社はスレッドの会社を使う）,
  *   orders: データ_受注の行 {row, date, key, company, end},
- *   contracts: 会社の照合キー → データ_契約の {billingIds, billingEnd}（orders にない会社の請求の状態を出すため） }
+ *   billing: データ_請求の行 {id, mark, key, end, raw}（orders にない会社の解約が、請求シートに反映されたかを見るため） }
  * @param {Object} ctx {cancelWords: 解約申請の件名の言葉, applyWords: 受注シートに載るはずの申込の件名の言葉,
  *   applyDays: 申込から受注シートに載るまでの営業日数, today, holidays}
  * @return {Array<Object>} {type, key, company, date, detail, threadId, orderRow}
@@ -88,8 +129,13 @@ function checkOrdersReflection(input, ctx) {
   (input.orders || []).forEach(function (o) {
     if (o.key) (ordersByKey[o.key] = ordersByKey[o.key] || []).push(o);
   });
-  var companyOf = {};
-  (input.threads || []).forEach(function (t) { companyOf[t.threadId] = t.company; });
+  var companyOf = {}, cancelDay = {};
+  (input.threads || []).forEach(function (t) {
+    companyOf[t.threadId] = t.company;
+    var k = nameKey(t.company || ''), d = String(t.firstDate || t.lastDate || '').slice(0, 10);
+    if (k && d && firstHit_(t.subject, ctx.cancelWords || []) && (!cancelDay[k] || d > cancelDay[k])) cancelDay[k] = d;
+  });
+  var billOf = billingRowsBy(input.billing);
   var out = [];
 
   (input.threads || []).forEach(function (t) {
@@ -104,10 +150,16 @@ function checkOrdersReflection(input, ctx) {
       var stop = stops.sort().pop();
       var rows = ordersByKey[key] || [];
       if (!rows.length) {
-        // orders を使い始める前からのお客様は、請求シートで管理されている。請求の状態も出す（請求の止め忘れを防ぐ）
-        var c = (input.contracts || {})[key];
-        var bill = !c || !c.billingIds ? '請求シートにもない'
-          : '請求シート ' + c.billingIds + (c.billingEnd ? ' の満了日 ' + c.billingEnd + (c.billingEnd > stop ? '（停止日より後）' : '') : ' に満了日の記載なし');
+        // orders を使い始める前からのお客様は、請求シートで管理されている。請求シートで止まっていれば反映済み
+        var brs = billOf(key);
+        var active = brs.filter(function (b) { return b.mark === '✔'; });
+        if (brs.length && !active.length) return; // 契約中の印が外れている（△ 終了予定・- 終了）
+        // 契約中の印のまま：満了日が停止日より後・満了日がない・自動更新（満了日のあとも続く）なら、止め忘れ
+        var open = active.filter(function (b) { return !b.end || b.end > stop || billingRenewOf(b.raw) === true; });
+        if (active.length && !open.length) return;
+        var e = billingMaxEnd_(open);
+        var bill = !brs.length ? '請求シートにもない'
+          : '請求シート ' + billingIds_(open) + (!e ? ' に満了日の記載なし' : ' の満了日 ' + e + (e > stop ? '（停止日より後）' : '（自動更新のまま）'));
         out.push({ type: ORDERS_CHECK_TYPE.CANCEL, key: 'orders:cancel|' + key + '|' + stop, company: t.company, date: day,
                    detail: '停止日 ' + stop + '。受注シートにこの会社の行がない。' + bill, threadId: t.threadId, orderRow: '' });
         return;
@@ -125,6 +177,7 @@ function checkOrdersReflection(input, ctx) {
     if (firstHit_(t.subject, ctx.applyWords || [])) {
       var due = addBusinessDays(day, ctx.applyDays || 2, ctx.holidays || []);
       if (ctx.today < due) return; // まだ記入を待つ
+      if (cancelDay[key] && cancelDay[key] >= day) return; // そのあと休止・解約申請が来ている（書く申込ではない。解約のほうで確かめる）
       var from = addDays_(day, -14);
       var found = (ordersByKey[key] || []).some(function (o) { return !o.date || o.date >= from; });
       if (!found) {
@@ -157,10 +210,11 @@ function changedPeriodInText(text, refYear) {
  * チャットの変更の連絡が、受注シート（なければ請求シート）に反映されたか。
  * @param {Array<Object>} msgs データ_チャットの行 {room, messageId, threadId, created, text}
  * @param {Array<Object>} orders データ_受注の行 {row, key, start, end}
- * @param {Object<string,Object>} contracts 会社の照合キー → {billingIds, billingEnd}
+ * @param {Array<Object>} billing データ_請求の行 {id, mark, key, end, raw}
  * @param {Object} ctx {changeWords, companies, since, today, applyDays, holidays}
  */
-function checkChatChanges(msgs, orders, contracts, ctx) {
+function checkChatChanges(msgs, orders, billing, ctx) {
+  var billOf = billingRowsBy(billing);
   var byKey = {};
   orders.forEach(function (o) { if (o.key) (byKey[o.key] = byKey[o.key] || []).push(o); });
   var threadText = {};
@@ -179,8 +233,8 @@ function checkChatChanges(msgs, orders, contracts, ctx) {
     var key = nameKey(co.name);
     var rows = byKey[key] || [];
     if (rows.some(function (o) { return near(o.end, p.end); })) return;
-    var c = contracts[key];
-    if (c && near(c.billingEnd, p.end)) return; // 受注シートに書かない変更（請求シートだけ直すもの）
+    // 受注シートに書かない変更（請求シートだけ直すもの）：請求シートのこの会社の行に、変更後の終わりの日が書いてある
+    if (billOf(key).some(function (b) { return billingEndsOf_(b).some(function (e) { return near(e, p.end); }); })) return;
     var id = 'orders:change|' + key + '|' + p.end;
     if (seen[id]) return;
     seen[id] = true;
@@ -195,13 +249,17 @@ function checkChatChanges(msgs, orders, contracts, ctx) {
 
 /**
  * 受注シートと請求シートのずれ（今の契約だけ。orders の終了日が今日以降）。
+ * その受注と同じ終わりの日の期間が請求シートのその会社の行に書いてあれば、反映済みとする
+ * （請求シートには、ほかの媒体の長い契約や先の月の分も書いてあるので、会社でいちばん遅い満了日とは比べない）。
  * @param {Array<Object>} orders データ_受注の行 {row, key, company, start, end, autoRenew}
- * @param {Object<string,Object>} contracts 会社の照合キー → {billingIds, billingEnd}
+ * @param {Array<Object>} billing データ_請求の行 {id, mark: 契約中の印, key, end: 満了日, raw: 会社名欄}
  * @param {Object} ctx {today, gapDays: 満了日のずれを挙げる日数, waitDays: 始まる前の受注を請求シートに載るまで待つ日数}
  */
-function checkOrdersBilling(orders, contracts, ctx) {
+function checkOrdersBilling(orders, billing, ctx) {
   // 0 も使える（0 = 開始日になるまで待つ）
   var waitDays = ctx.waitDays === 0 || ctx.waitDays ? ctx.waitDays : 7;
+  var gap = ctx.gapDays || 7;
+  var billOf = billingRowsBy(billing);
   var latestByKey = {};
   orders.forEach(function (o) {
     if (!o.key || !o.end) return;
@@ -211,25 +269,33 @@ function checkOrdersBilling(orders, contracts, ctx) {
   Object.keys(latestByKey).forEach(function (key) {
     var o = latestByKey[key];
     if (o.end < ctx.today) return;
-    var c = contracts[key];
+    var rows = billOf(key);
+    // 同じ終わりの日の期間が請求シートにある → 反映済み
+    if (rows.some(function (b) { return billingEndsOf_(b).some(function (e) { return Math.abs(daysBetween(o.end, e)) <= gap; }); })) return;
     var where = '受注シート ' + (o.start || '') + '〜' + o.end + '（' + o.row + '行目）';
-    if (!c || !c.billingIds) {
-      if (o.start && o.start > addDays_(ctx.today, waitDays)) return; // まだ先の受注は、請求シートに載るのを待つ
+    var notYet = o.start && o.start > addDays_(ctx.today, waitDays); // まだ先の受注は、請求シートに載るのを待つ
+    var active = rows.filter(function (b) { return b.mark === '✔'; });
+    if (!active.length) {
+      if (notYet) return;
       out.push({ type: ORDERS_CHECK_TYPE.NO_BILLING, key: 'orders:nobill|' + key + '|' + o.end, company: o.company, date: o.start || '',
-                 detail: where + '。請求シートにこの会社がない', threadId: '', orderRow: o.row });
+                 detail: where + '。' + (rows.length ? '請求シートのこの会社の行（' + billingIds_(rows) + '）に契約中の印がない' : '請求シートにこの会社がない'),
+                 threadId: '', orderRow: o.row });
       return;
     }
-    if (!c.billingEnd) return;
-    var diff = daysBetween(o.end, c.billingEnd);
-    if (diff > (ctx.gapDays || 7) && !o.autoRenew) {
-      out.push({ type: ORDERS_CHECK_TYPE.BILL_LATER, key: 'orders:billlater|' + key + '|' + o.end + '|' + c.billingEnd, company: o.company,
-                 date: o.end, detail: where + '／請求シート ' + c.billingIds + ' の満了日 ' + c.billingEnd +
-                   '（請求が続く、または継続の受注が受注シートにない）', threadId: '', orderRow: o.row });
-    } else if (diff < -(ctx.gapDays || 7)) {
+    var billingEnd = billingMaxEnd_(active), ids = billingIds_(active);
+    if (!billingEnd) return;
+    var diff = daysBetween(o.end, billingEnd);
+    if (diff > gap && !o.autoRenew) {
+      out.push({ type: ORDERS_CHECK_TYPE.BILL_LATER, key: 'orders:billlater|' + key + '|' + o.end + '|' + billingEnd, company: o.company,
+                 date: o.end, detail: where + '／請求シート ' + ids + ' の満了日 ' + billingEnd +
+                   '（同じ期間が請求シートにない。請求が長く続くか、継続の受注が受注シートにない）', threadId: '', orderRow: o.row });
+    } else if (diff < -gap) {
       // 次の期間（継続）がまだ始まっていなければ、請求シートに載るのを待つ
-      if (o.start && o.start > addDays_(ctx.today, waitDays)) return;
-      out.push({ type: ORDERS_CHECK_TYPE.BILL_EARLIER, key: 'orders:billearly|' + key + '|' + o.end + '|' + c.billingEnd, company: o.company,
-                 date: c.billingEnd, detail: where + '／請求シート ' + c.billingIds + ' の満了日 ' + c.billingEnd + '（請求の更新漏れ）', threadId: '', orderRow: o.row });
+      if (notYet) return;
+      // 請求シートが自動更新なら、満了日が古いままでも請求は続く
+      if (active.some(function (b) { return billingRenewOf(b.raw) === true; })) return;
+      out.push({ type: ORDERS_CHECK_TYPE.BILL_EARLIER, key: 'orders:billearly|' + key + '|' + o.end + '|' + billingEnd, company: o.company,
+                 date: billingEnd, detail: where + '／請求シート ' + ids + ' の満了日 ' + billingEnd + '（請求の更新漏れ）', threadId: '', orderRow: o.row });
     }
   });
   return out;
