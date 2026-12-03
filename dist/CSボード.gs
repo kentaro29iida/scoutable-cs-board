@@ -2701,16 +2701,18 @@ function mailRow_(msg, ctx, rules, excerptLen, tz) {
   });
   var body = excluded ? { text: '', attachments: 0 } : bodyOf_(msg.payload);
   var date = Utilities.formatDate(new Date(Number(msg.internalDate)), tz, 'yyyy-MM-dd HH:mm');
+  // 自動の通知（フォームの通知など）に署名はないので、罫線の下も本文として残す
+  var auto = kind === SENDER_KIND.AUTO;
   return [
     msg.id, msg.threadId, date, from.email, from.name, kind,
     rcpt.map(function (a) { return a.email; }).join('、'), Object.keys(external).join('、'),
     groups.join('、'), subject, excluded, body.attachments || '',
-    excluded ? '' : makeExcerpt(body.text, excerptLen), header_(headers, 'Message-ID'),
+    excluded ? '' : makeExcerpt(body.text, excerptLen, auto), header_(headers, 'Message-ID'),
     // 署名・フォームの「会社名」欄などから拾った会社名（自分の書いた部分が先、引用・転送の部分が後。抜粋は署名を落とすので別に残す）
     excluded ? '' : bodyCompanyHints(body.text, 8).join('、'),
     // こちらから送ったメールだけ、署名のあたりを残す（グループのアドレスから送った CS の名前を読むため）
     (!excluded && (kind === SENDER_KIND.CS || kind === SENDER_KIND.SALES)) ? signatureText(body.text, 160) : '',
-    excluded ? '' : makeExcerpt(body.text, OWN_TEXT_LEN_)
+    excluded ? '' : makeExcerpt(body.text, OWN_TEXT_LEN_, auto)
   ];
 }
 
@@ -3174,10 +3176,14 @@ function maskSecrets(text) {
   });
 }
 
-/** 抜粋：最新部分を1行にまとめ、秘密の値を伏せてから先頭 n 文字。 */
-function makeExcerpt(body, n) {
+/**
+ * 抜粋：最新部分を1行にまとめ、秘密の値を伏せてから先頭 n 文字。
+ * keepBelowRule が true なら、罫線の下を署名とみなさない（引用だけ落とす）。
+ * フォームの通知は「-----」の下に会社名・電話の欄が並ぶので、署名とみなすと中身がすべて落ちてしまう。
+ */
+function makeExcerpt(body, n, keepBelowRule) {
   // 長い URL（クリック計測のリンクなど）は抜粋の枠を食うので「(URL)」にする
-  var t = maskSecrets(cleanText(latestText(body).replace(/\n+/g, ' ')))
+  var t = maskSecrets(cleanText((keepBelowRule ? ownText(body) : latestText(body)).replace(/\n+/g, ' ')))
     .replace(/[(（<]?\s*https?:\/\/\S{30,}\s*[)）>]?/g, '(URL)');
   return t.length > n ? t.slice(0, n).trim() + '…' : t;
 }
@@ -4937,7 +4943,7 @@ function webCache_(key, seconds, fn) {
  *   CS / セールス     … 対応一覧のそれぞれの列へ
  *   申込受付          … 申込のメール（代理店の【利用申込書送付】、社内の【新規申込】など）
  *   要確認            … どちらか決められない、CS とセールスの話題が混ざっている、会社が特定できない
- *   対応不要          … 自動の通知（アカウント発行の控えなど）、社内だけのやり取り
+ *   対応不要          … 自動の通知（アカウント発行の控えなど）、社内だけのやり取り、フォームから届いた営業メール
  * こちら（MAP）から送ったまま先方の返事がないスレッドは、始めた側（CS／セールス）に置き、
  * 理由に「先方の返信待ち」と書く（状態の自動更新は手順7）。
  *
@@ -5084,7 +5090,7 @@ function findCompanyInText(text, dict) {
  * スレッドを振り分ける。
  * @param {Array<Object>} threads buildThreads の結果（除外されたスレッドは振り分けない）
  * @param {Array<Object>} msgs データ_メールの各行 {threadId, date, fromEmail, fromName, fromKind, subject,
- *   toCc, externalDomains, groups, excluded, excerpt}
+ *   toCc, externalDomains, groups, excluded, excerpt, ownText}
  * @param {Object} ctx {
  *   rules: routeRulesFrom の結果,
  *   csGroups, salesGroups: string[],
@@ -5094,6 +5100,36 @@ function findCompanyInText(text, dict) {
  * @return {Array<Object>} {threadId, lastDate, subject, route, reason, company, companyBy, agency, owner,
  *   lastKind, externalWrote, excerpt, groups}
  */
+/**
+ * フォームの通知（LP・お問い合わせ）が、問い合わせではなく営業メール（売り込み・協賛や相互リンクの持ちかけ）か。
+ * フォームの文面（自分の書いた部分、なければ抜粋）に「営業メールの言葉」があり、「営業メールにしない言葉」
+ * （利用を検討中のチェック・取り扱いたいという相談など）がなければ、当たった言葉を返す。
+ *   - こちらがそのスレッドで返信していれば、営業メールにしない（やり取りが始まっている）
+ *   - 1つのスレッドにフォームの通知が複数あれば、すべてが営業メールのときだけ
+ * @param {Array<Object>} list スレッドのメッセージ {fromEmail, fromKind, ownText, excerpt}
+ * @param {Object} R 振り分けのルール（routeRulesFrom の結果）
+ * @return {string} 当たった「営業メールの言葉」（営業メールでなければ ''）
+ */
+function salesPitchWord(list, R) {
+  var words = R['営業メールの言葉'] || [];
+  if (!words.length) return '';
+  var ours = (list || []).some(function (m) {
+    return m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES || m.fromKind === SENDER_KIND.INTERNAL;
+  });
+  if (ours) return '';
+  var senders = (R['CSへ（送信元）'] || []).concat(R['セールスへ（送信元）'] || []);
+  var forms = (list || []).filter(function (m) { return addressIn_(m.fromEmail, senders); });
+  var hit = '';
+  for (var i = 0; i < forms.length; i++) {
+    var text = forms[i].ownText || forms[i].excerpt || '';
+    if (firstHit_(text, R['営業メールにしない言葉'])) return '';
+    var w = firstHit_(text, words);
+    if (!w) return '';
+    hit = hit || w;
+  }
+  return hit;
+}
+
 /** こちら（CS・セールス・社内）が送ったあとに、外部の人が返信しているか。 */
 function customerRepliedToUs_(list) {
   var ours = false;
@@ -5216,10 +5252,15 @@ function routeThreads(threads, msgs, ctx) {
       return m.fromKind === SENDER_KIND.AUTO || addressIn_(m.fromEmail, R['対応不要（送信元）']);
     });
 
+    // フォームから届いた営業メール（売り込みなど）は、やることにしない
+    var pitch = (csSender || salesSender) ? salesPitchWord(list, R) : '';
+
     if (noReply) {
       route = ROUTE.NONE; reason = '件名に「' + noReply + '」（先方に返信しないもの。記録として残す）';
     } else if (apply) {
       route = ROUTE.APPLY; reason = '件名に「' + apply + '」';
+    } else if (pitch) {
+      route = ROUTE.NONE; reason = 'フォームからの営業メール（「' + pitch + '」）。問い合わせではないので、やることにしない';
     } else if (csSender) {
       route = ROUTE.CS; reason = '送信元 ' + csSender.fromEmail + '（お問い合わせフォーム）';
     } else if (salesSender) {
@@ -5767,7 +5808,7 @@ function buildRouteTab() {
         threadId: r[M('thread_id')], date: normalizeDateTime(r[M('date')]), fromEmail: r[M('from_email')],
         fromName: r[M('from_name')], fromKind: r[M('from_kind')], subject: r[M('subject')],
         externalDomains: r[M('external_domains')], groups: r[M('groups')], excluded: r[M('excluded')], excerpt: r[M('excerpt')],
-        companyHints: r[M('company_hints')], signature: r[M('signature')]
+        companyHints: r[M('company_hints')], signature: r[M('signature')], ownText: r[M('own_text')]
       };
     });
 
@@ -5780,6 +5821,8 @@ function buildRouteTab() {
     routed.forEach(function (x) { count[x.route] = (count[x.route] || 0) + 1; });
     var parts = Object.keys(ROUTE).map(function (k) { return ROUTE[k] + ' ' + (count[ROUTE[k]] || 0); });
     var msg = '振り分け ' + rows.length + 'スレッド（' + parts.join('、') + '）';
+    var pitches = routed.filter(function (x) { return /^フォームからの営業メール/.test(x.reason); }).length;
+    if (pitches) msg += '。うちフォームからの営業メール ' + pitches + '件は対応不要にした';
     log_('振り分け', 'OK', rows.length, msg);
     return msg;
   });

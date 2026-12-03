@@ -149,7 +149,7 @@ function buildRouteTab() {
         threadId: r[M('thread_id')], date: normalizeDateTime(r[M('date')]), fromEmail: r[M('from_email')],
         fromName: r[M('from_name')], fromKind: r[M('from_kind')], subject: r[M('subject')],
         externalDomains: r[M('external_domains')], groups: r[M('groups')], excluded: r[M('excluded')], excerpt: r[M('excerpt')],
-        companyHints: r[M('company_hints')], signature: r[M('signature')]
+        companyHints: r[M('company_hints')], signature: r[M('signature')], ownText: r[M('own_text')]
       };
     });
 
@@ -162,6 +162,8 @@ function buildRouteTab() {
     routed.forEach(function (x) { count[x.route] = (count[x.route] || 0) + 1; });
     var parts = Object.keys(ROUTE).map(function (k) { return ROUTE[k] + ' ' + (count[ROUTE[k]] || 0); });
     var msg = '振り分け ' + rows.length + 'スレッド（' + parts.join('、') + '）';
+    var pitches = routed.filter(function (x) { return /^フォームからの営業メール/.test(x.reason); }).length;
+    if (pitches) msg += '。うちフォームからの営業メール ' + pitches + '件は対応不要にした';
     log_('振り分け', 'OK', rows.length, msg);
     return msg;
   });

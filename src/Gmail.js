@@ -134,16 +134,18 @@ function mailRow_(msg, ctx, rules, excerptLen, tz) {
   });
   var body = excluded ? { text: '', attachments: 0 } : bodyOf_(msg.payload);
   var date = Utilities.formatDate(new Date(Number(msg.internalDate)), tz, 'yyyy-MM-dd HH:mm');
+  // 自動の通知（フォームの通知など）に署名はないので、罫線の下も本文として残す
+  var auto = kind === SENDER_KIND.AUTO;
   return [
     msg.id, msg.threadId, date, from.email, from.name, kind,
     rcpt.map(function (a) { return a.email; }).join('、'), Object.keys(external).join('、'),
     groups.join('、'), subject, excluded, body.attachments || '',
-    excluded ? '' : makeExcerpt(body.text, excerptLen), header_(headers, 'Message-ID'),
+    excluded ? '' : makeExcerpt(body.text, excerptLen, auto), header_(headers, 'Message-ID'),
     // 署名・フォームの「会社名」欄などから拾った会社名（自分の書いた部分が先、引用・転送の部分が後。抜粋は署名を落とすので別に残す）
     excluded ? '' : bodyCompanyHints(body.text, 8).join('、'),
     // こちらから送ったメールだけ、署名のあたりを残す（グループのアドレスから送った CS の名前を読むため）
     (!excluded && (kind === SENDER_KIND.CS || kind === SENDER_KIND.SALES)) ? signatureText(body.text, 160) : '',
-    excluded ? '' : makeExcerpt(body.text, OWN_TEXT_LEN_)
+    excluded ? '' : makeExcerpt(body.text, OWN_TEXT_LEN_, auto)
   ];
 }
 

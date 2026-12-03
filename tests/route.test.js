@@ -497,3 +497,55 @@ test('CS とセールスの話題が混ざっていても、こちらがもう�
   assert.strictEqual(r[a.threadId].route, 'CS');
   assert.match(r[a.threadId].reason, /混ざっている。最後に返信した CS へ/);
 });
+
+test('フォームからの営業メール：言葉があれば対応不要。検討中のチェック・取り扱いの相談・返信済みは残す', () => {
+  const rules2 = g.routeRulesFrom([
+    ['CSへ（送信元）', 'info@form.example'], ['セールスへ（送信元）', 'lp.example'], ['セールスへ', '見積'],
+    ['営業メールの言葉', '突然のご連絡'], ['営業メールの言葉', '相互リンク'],
+    ['営業メールにしない言葉', '検討中'], ['営業メールにしない言葉', '取り扱'],
+  ]);
+  const ctx2 = Object.assign({}, ctx, { rules: rules2 });
+  const run = (threads, msgs) => Object.fromEntries(g.routeThreads(threads, msgs, ctx2).map((r) => [r.threadId, J(r)]));
+  const lp = (text, o) => {
+    const t = T({ subject: '問い合わせがありました #' + (n + 1), starterKind: '自動' });
+    return { t, m: M(Object.assign({ threadId: t.threadId, date: '2026-12-01 09:00', fromEmail: 'noreply@lp.example', fromKind: '自動',
+      excerpt: 'New response', ownText: 'New response form1 of サンプルLP. company 架空広告株式会社 Name 架空 次郎 ' + text }, o)) };
+  };
+  const pitch = lp('Checkbox その他 Message 突然のご連絡失礼いたします。弊社は広告運用の会社です。');
+  const considering = lp('Checkbox 新卒採用で検討中 Message 突然のご連絡失礼いたします。料金を知りたいです。');
+  const partner = lp('Checkbox その他 Message 突然のご連絡失礼いたします。弊社でも取り扱えないかのご相談です。');
+  const plain = lp('Checkbox その他 Message サービスの詳細を伺いたいです。');
+  // 自分の書いた部分がない行（前に取り込んだメール）は、抜粋で見る
+  const old = lp('', { ownText: '', excerpt: 'New response Checkbox その他 Message 相互リンクのお願いです' });
+  // セールスがそのスレッドで返信していれば、やり取りが始まっているので残す
+  const replied = lp('Checkbox その他 Message 突然のご連絡失礼いたします。');
+  const reply = M({ threadId: replied.t.threadId, date: '2026-12-01 10:00', fromEmail: 'sales1@ourco.jp', fromKind: 'セールス', excerpt: 'ご連絡ありがとうございます' });
+  const all = [pitch, considering, partner, plain, old, replied];
+  const r = run(all.map((x) => x.t), all.map((x) => x.m).concat([reply]));
+  assert.strictEqual(r[pitch.t.threadId].route, '対応不要');
+  assert.match(r[pitch.t.threadId].reason, /^フォームからの営業メール（「突然のご連絡」）/);
+  assert.strictEqual(r[considering.t.threadId].route, 'セールス');
+  assert.strictEqual(r[partner.t.threadId].route, 'セールス');
+  assert.strictEqual(r[plain.t.threadId].route, 'セールス');
+  assert.strictEqual(r[old.t.threadId].route, '対応不要');
+  assert.match(r[old.t.threadId].reason, /相互リンク/);
+  assert.strictEqual(r[replied.t.threadId].route, 'セールス');
+
+  // 1つのスレッドにフォームの通知が2通：片方がふつうの問い合わせなら残す。両方とも営業メールなら対応不要
+  const cs = (id, text) => M({ threadId: id, date: '2026-12-01 09:00', fromEmail: 'info@form.example', fromKind: '外部', excerpt: text, ownText: text });
+  const mixed = T({ subject: 'お問い合わせがありました', starterKind: '外部', groups: 'cs-team@ourco.jp' });
+  const both = T({ subject: 'お問い合わせがありました', starterKind: '外部', groups: 'cs-team@ourco.jp' });
+  const r2 = run([mixed, both], [
+    cs(mixed.threadId, '会社名 架空広告株式会社 お問い合せ内容 突然のご連絡失礼いたします。'), cs(mixed.threadId, '会社名 株式会社ミナト商事 お問い合せ内容 ログインできません'),
+    cs(both.threadId, '会社名 架空広告株式会社 お問い合せ内容 突然のご連絡失礼いたします。'), cs(both.threadId, '会社名 架空制作株式会社 お問い合せ内容 相互リンクのお願い'),
+  ]);
+  assert.strictEqual(r2[mixed.threadId].route, 'CS');
+  assert.strictEqual(r2[both.threadId].route, '対応不要');
+
+  // フォームではないメールは、同じ言葉があっても変わらない。「営業メールの言葉」の設定がなければ、これまでどおり
+  const direct = T({ subject: 'お見積りのお願い', starterKind: '外部', externalDomains: 'client.example' });
+  const dm = M({ threadId: direct.threadId, date: '2026-12-01 09:00', fromEmail: 'a@client.example', fromKind: '外部', excerpt: '突然のご連絡失礼いたします。見積をお願いします' });
+  assert.strictEqual(run([direct], [dm])[direct.threadId].route, 'セールス');
+  assert.strictEqual(route([pitch.t], [pitch.m])[pitch.t.threadId].route, 'セールス');
+  assert.strictEqual(g.salesPitchWord([pitch.m], rules), '');
+});

@@ -5,7 +5,7 @@
  *   CS / セールス     … 対応一覧のそれぞれの列へ
  *   申込受付          … 申込のメール（代理店の【利用申込書送付】、社内の【新規申込】など）
  *   要確認            … どちらか決められない、CS とセールスの話題が混ざっている、会社が特定できない
- *   対応不要          … 自動の通知（アカウント発行の控えなど）、社内だけのやり取り
+ *   対応不要          … 自動の通知（アカウント発行の控えなど）、社内だけのやり取り、フォームから届いた営業メール
  * こちら（MAP）から送ったまま先方の返事がないスレッドは、始めた側（CS／セールス）に置き、
  * 理由に「先方の返信待ち」と書く（状態の自動更新は手順7）。
  *
@@ -152,7 +152,7 @@ function findCompanyInText(text, dict) {
  * スレッドを振り分ける。
  * @param {Array<Object>} threads buildThreads の結果（除外されたスレッドは振り分けない）
  * @param {Array<Object>} msgs データ_メールの各行 {threadId, date, fromEmail, fromName, fromKind, subject,
- *   toCc, externalDomains, groups, excluded, excerpt}
+ *   toCc, externalDomains, groups, excluded, excerpt, ownText}
  * @param {Object} ctx {
  *   rules: routeRulesFrom の結果,
  *   csGroups, salesGroups: string[],
@@ -162,6 +162,36 @@ function findCompanyInText(text, dict) {
  * @return {Array<Object>} {threadId, lastDate, subject, route, reason, company, companyBy, agency, owner,
  *   lastKind, externalWrote, excerpt, groups}
  */
+/**
+ * フォームの通知（LP・お問い合わせ）が、問い合わせではなく営業メール（売り込み・協賛や相互リンクの持ちかけ）か。
+ * フォームの文面（自分の書いた部分、なければ抜粋）に「営業メールの言葉」があり、「営業メールにしない言葉」
+ * （利用を検討中のチェック・取り扱いたいという相談など）がなければ、当たった言葉を返す。
+ *   - こちらがそのスレッドで返信していれば、営業メールにしない（やり取りが始まっている）
+ *   - 1つのスレッドにフォームの通知が複数あれば、すべてが営業メールのときだけ
+ * @param {Array<Object>} list スレッドのメッセージ {fromEmail, fromKind, ownText, excerpt}
+ * @param {Object} R 振り分けのルール（routeRulesFrom の結果）
+ * @return {string} 当たった「営業メールの言葉」（営業メールでなければ ''）
+ */
+function salesPitchWord(list, R) {
+  var words = R['営業メールの言葉'] || [];
+  if (!words.length) return '';
+  var ours = (list || []).some(function (m) {
+    return m.fromKind === SENDER_KIND.CS || m.fromKind === SENDER_KIND.SALES || m.fromKind === SENDER_KIND.INTERNAL;
+  });
+  if (ours) return '';
+  var senders = (R['CSへ（送信元）'] || []).concat(R['セールスへ（送信元）'] || []);
+  var forms = (list || []).filter(function (m) { return addressIn_(m.fromEmail, senders); });
+  var hit = '';
+  for (var i = 0; i < forms.length; i++) {
+    var text = forms[i].ownText || forms[i].excerpt || '';
+    if (firstHit_(text, R['営業メールにしない言葉'])) return '';
+    var w = firstHit_(text, words);
+    if (!w) return '';
+    hit = hit || w;
+  }
+  return hit;
+}
+
 /** こちら（CS・セールス・社内）が送ったあとに、外部の人が返信しているか。 */
 function customerRepliedToUs_(list) {
   var ours = false;
@@ -284,10 +314,15 @@ function routeThreads(threads, msgs, ctx) {
       return m.fromKind === SENDER_KIND.AUTO || addressIn_(m.fromEmail, R['対応不要（送信元）']);
     });
 
+    // フォームから届いた営業メール（売り込みなど）は、やることにしない
+    var pitch = (csSender || salesSender) ? salesPitchWord(list, R) : '';
+
     if (noReply) {
       route = ROUTE.NONE; reason = '件名に「' + noReply + '」（先方に返信しないもの。記録として残す）';
     } else if (apply) {
       route = ROUTE.APPLY; reason = '件名に「' + apply + '」';
+    } else if (pitch) {
+      route = ROUTE.NONE; reason = 'フォームからの営業メール（「' + pitch + '」）。問い合わせではないので、やることにしない';
     } else if (csSender) {
       route = ROUTE.CS; reason = '送信元 ' + csSender.fromEmail + '（お問い合わせフォーム）';
     } else if (salesSender) {

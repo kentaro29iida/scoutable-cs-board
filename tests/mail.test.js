@@ -63,6 +63,12 @@ test('最新部分の取り出し：引用・署名を落とす', () => {
 test('抜粋：1行にして先頭 n 文字', () => {
   assert.strictEqual(g.makeExcerpt('あいう\nえお\n> 引用', 4), 'あいう…');
   assert.strictEqual(g.makeExcerpt('短い', 10), '短い');
+  // フォームの通知：罫線の下に会社名・電話の欄が並ぶ。ふつうは署名とみなして落とすが、自動の通知（keepBelowRule）では残す
+  const form = 'New response\n--------------------------\n\nform1 of サンプルLP.\n\ncompany\n\n株式会社ミナト商事\n\nName\n\n架空 太郎\n\n' +
+    'TEL\n\n03-0000-0000\n\nCheckbox\n\nその他\n\nMessage\n\n突然のご連絡失礼いたします。\n> 引用';
+  assert.strictEqual(g.makeExcerpt(form, 400), 'New response');
+  assert.strictEqual(g.makeExcerpt(form, 400, true),
+    'New response -------------------------- form1 of サンプルLP. company 株式会社ミナト商事 Name 架空 太郎 TEL 03-0000-0000 Checkbox その他 Message 突然のご連絡失礼いたします。');
   assert.strictEqual(g.htmlToText('<div>一行目<br>二行目</div><blockquote>引用</blockquote>&amp;'), '一行目\n二行目\n\n&');
 });
 
