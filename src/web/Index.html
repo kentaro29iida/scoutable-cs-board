@@ -11,8 +11,8 @@
 body{margin:0;background:var(--bg);color:var(--text);font:12px/1.5 "Hiragino Sans","Noto Sans JP","Yu Gothic UI",sans-serif}
 header{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:10px 20px;background:#1F2A44;color:#fff}
 header .logo{font-weight:700;font-size:15px}
-header nav{display:flex;gap:4px}
-header nav a{color:#C9D2E8;text-decoration:none;padding:6px 10px;border-radius:7px;font-size:13px}
+header nav{display:flex;gap:4px;flex-wrap:wrap}
+header nav a{color:#C9D2E8;text-decoration:none;padding:6px 10px;border-radius:7px;font-size:13px;white-space:nowrap}
 header nav a.on{background:rgba(255,255,255,.14);color:#fff}
 header nav a.soon{opacity:.55;pointer-events:none}
 header .me{font-size:12px;color:#C9D2E8}
@@ -159,6 +159,21 @@ h1{margin:0;font-size:20px}
 .kc .fl{color:var(--hot);font-size:11px;margin-top:auto}
 .kc.flag{border-left:3px solid var(--hot)}
 .kmore{border:0;background:none;color:var(--cs);font:inherit;font-size:12px;cursor:pointer;padding:4px}
+/* 接点（CS ごと・週ごとの件数） */
+#contactView{padding:14px 20px 28px}
+.ctab{overflow-x:auto;padding:0}
+.ctab table{border-collapse:collapse;width:100%;font-size:13px}
+.ctab th,.ctab td{padding:9px 14px;border-top:1px solid #F0EEE9;text-align:right;white-space:nowrap;vertical-align:top}
+.ctab thead th{border-top:0;color:var(--mut);font-weight:400;font-size:12px}
+.ctab thead th.cur{color:var(--text);font-weight:700}
+.ctab th:first-child,.ctab td:first-child{text-align:left;position:sticky;left:0;background:#fff}
+.ctab td b{font-size:16px;font-variant-numeric:tabular-nums}
+.ctab td .s{display:block;color:var(--mut);font-size:11px;font-variant-numeric:tabular-nums}
+.ctab tr.unk td{color:var(--mut)}
+.ctab tfoot td,.ctab tfoot td:first-child{border-top:2px solid var(--line);background:#FAF9F6}
+.cleg{margin-top:8px;max-width:920px;font-size:12px}
+#cSeg{flex-wrap:wrap}
+#cSeg button{white-space:nowrap}
 @media (max-width:760px){.it{grid-template-columns:52px 30px 1fr 56px 14px}.it .c3,.it .c4{display:none}
   .panel .row,.panel.rev .row{grid-template-columns:52px 1fr 14px}.panel .row .st,.panel .row .dt,.panel .row .who,.panel .row .cell{grid-column:2}}
 </style>
@@ -167,7 +182,7 @@ h1{margin:0;font-size:20px}
 <!--BOOT_DATA-->
 <header>
   <span class="logo">CSボード</span>
-  <nav aria-label="メインメニュー"><a class="on" href="#" data-view="todo">対応一覧</a><a href="#" data-view="yomi">ヨミ</a><a href="#" data-view="contracts">契約中</a><a href="#" data-view="past">過去クライアント</a></nav>
+  <nav aria-label="メインメニュー"><a class="on" href="#" data-view="todo">対応一覧</a><a href="#" data-view="yomi">ヨミ</a><a href="#" data-view="contracts">契約中</a><a href="#" data-view="past">過去クライアント</a><a href="#" data-view="contact" id="navContact" hidden>接点</a></nav>
   <span class="fresh" id="fresh" aria-label="データの最終読み込み"></span>
   <span class="me" id="me"></span>
 </header>
@@ -206,6 +221,16 @@ h1{margin:0;font-size:20px}
     </div>
   </div>
   <div class="kanban" id="kanban"></div>
+</section>
+<section id="contactView" hidden>
+  <div class="phead">
+    <h1>接点</h1><span class="mut" id="cNote"></span>
+    <div class="seg" role="group" aria-label="数えるもの" id="cSeg">
+      <button data-m="sent" class="on">送ったメール</button><button data-m="received">届いたメール</button><button data-m="companies">やり取りした会社</button><button data-m="chat">社内チャット</button>
+    </div>
+  </div>
+  <div class="panel ctab" id="cTable"></div>
+  <div class="mut cleg" id="cLegend"></div>
 </section>
 <div class="drawer" id="drawer" role="dialog" aria-modal="false" aria-labelledby="dTitle"></div>
 <datalist id="companyList"></datalist>
@@ -253,6 +278,8 @@ function renderFresh() {
   fr.append(el('span', 'now', '画面 ' + d.generatedAt.slice(11, 16)));
 }
 function render() {
+  // 接点の画面は、見られる立場の人にだけメニューを出す（設定_全般「接点の画面を見られる立場」）
+  document.getElementById('navContact').hidden = !(DATA && DATA.canContacts);
   var d = DATA; if (!d) return;
   document.getElementById('me').textContent = d.me.name + '（' + d.me.role + '）';
   renderFresh();
@@ -761,10 +788,94 @@ function setView(v) {
   VIEW = v;
   document.querySelectorAll('header nav a').forEach(function (a) { a.classList.toggle('on', a.dataset.view === v); });
   document.getElementById('todoView').hidden = v !== 'todo';
-  document.getElementById('pipeView').hidden = v === 'todo';
+  document.getElementById('contactView').hidden = v !== 'contact';
+  document.getElementById('pipeView').hidden = v === 'todo' || v === 'contact';
   closeDetail();
-  if (v !== 'todo') { renderPipe(); loadPipe(!PIPE); }
+  if (v === 'contact') { renderContact(); loadContact(!CONTACT); }
+  else if (v !== 'todo') { renderPipe(); loadPipe(!PIPE); }
 }
+// ---- 接点：CS ごと・週ごとの件数（データ_接点を読むだけ） ----
+var CONTACT = null, CONTACT_VERSION = '', CMETRIC = 'sent';
+var CLEGEND = {
+  sent: 'CS のメンバーが、お客様・代理店あてに送ったメールの数です。下の小さい数字は、そのうちの一斉のお知らせ・控え（行き先が「対応不要」のスレッド）。CS のグループアドレスから送ったものは、本文の名乗りかスレッドの担当で人を決めています。',
+  received: '担当がその人のスレッドに、お客様・代理店から届いたメールの数です（セールスのスレッドは数えません）。',
+  companies: 'その週にメールを送った・届いた会社の数です（会社がわからないスレッドは、相手のドメインで数えます）。下の小さい数字はスレッドの数。人をまたいだ合計は、同じ会社を重ねて数えてしまうので出していません。',
+  chat: '社内のチャット（設定_チャットのルーム）への投稿の数です。お客様とのやり取りではなく、社内の連携の数として見てください。'
+};
+function loadContact(force) {
+  google.script.run.withSuccessHandler(function (d) {
+    if (!d.same) CONTACT = d;
+    CONTACT_VERSION = d.version || '';
+    renderContact();
+  }).withFailureHandler(function (e) { toast('読み込めませんでした：' + e.message); }).getContactData(force ? '' : CONTACT_VERSION);
+}
+function renderContact() {
+  if (VIEW !== 'contact') return;
+  var box = document.getElementById('cTable'); box.textContent = '';
+  document.getElementById('cLegend').textContent = CLEGEND[CMETRIC];
+  document.querySelectorAll('#cSeg button').forEach(function (b) { b.classList.toggle('on', b.dataset.m === CMETRIC); });
+  if (!CONTACT) { box.append(el('div', 'empty', '読み込み中…')); return; }
+  document.getElementById('cNote').textContent = '月曜〜日曜で数えます。1時間おきに数え直し' +
+    (CONTACT.firstWeek ? '。メールは ' + md(CONTACT.firstWeek) + ' の週から（受け取り開始が ' + md(CONTACT.mailStart) + '）' : '');
+  var weeks = CONTACT.weeks || [], people = CONTACT.people || [];
+  if (!weeks.length) {
+    box.append(el('div', 'empty', 'まだ数えた週がありません。次の自動実行（1時間おき）で入ります'));
+    return;
+  }
+  var num = function (c) { return CMETRIC === 'sent' ? c.sent : CMETRIC === 'received' ? c.received : CMETRIC === 'companies' ? c.companies : c.chat; };
+  var sub = function (c) {
+    if (CMETRIC === 'sent') return c.notice ? 'うちお知らせ ' + c.notice : '';
+    if (CMETRIC === 'companies') return c.threads ? 'スレッド ' + c.threads : '';
+    return '';
+  };
+  var table = el('table'), thead = el('thead'), hr = el('tr');
+  hr.append(el('th', null, '人'));
+  weeks.forEach(function (w) {
+    hr.append(el('th', w.current ? 'cur' : null, w.current ? '今週（' + md(w.start) + '〜）' : md(w.start) + '〜' + md(w.end)));
+  });
+  thead.append(hr); table.append(thead);
+  var tbody = el('tbody'), total = {};
+  people.forEach(function (p) {
+    var unknown = p.name.charAt(0) === '（';
+    // 社内チャットは人ごとの数だけ（「担当がわからない」の行は、メールのときだけ）
+    if (unknown && CMETRIC === 'chat') return;
+    var tr = el('tr', unknown ? 'unk' : null);
+    tr.append(el('td', null, p.name));
+    weeks.forEach(function (w) {
+      var c = p.cells[w.start], td = el('td');
+      if (!c) { td.append(el('span', 'mut', '—')); }
+      else {
+        td.append(el('b', null, String(num(c))));
+        var s2 = sub(c); if (s2) td.append(el('span', 's', s2));
+        var t = total[w.start] || (total[w.start] = { n: 0, notice: 0 });
+        t.n += num(c); t.notice += c.notice || 0;
+      }
+      tr.append(td);
+    });
+    tbody.append(tr);
+  });
+  table.append(tbody);
+  if (CMETRIC !== 'companies') {
+    var tfoot = el('tfoot'), fr = el('tr');
+    fr.append(el('td', null, 'CS 合計'));
+    weeks.forEach(function (w) {
+      var t = total[w.start], td = el('td');
+      if (!t) td.append(el('span', 'mut', '—'));
+      else {
+        td.append(el('b', null, String(t.n)));
+        if (CMETRIC === 'sent' && t.notice) td.append(el('span', 's', 'うちお知らせ ' + t.notice));
+      }
+      fr.append(td);
+    });
+    tfoot.append(fr); table.append(tfoot);
+  }
+  box.append(table);
+  // 幅がせまくて横に流れるときは、今週（右端）が見えるようにする
+  box.scrollLeft = box.scrollWidth;
+}
+document.querySelectorAll('#cSeg button').forEach(function (b) {
+  b.onclick = function () { CMETRIC = b.dataset.m; renderContact(); };
+});
 function loadPipe(force) {
   google.script.run.withSuccessHandler(function (d) {
     if (!d.same) PIPE = d;
@@ -788,7 +899,7 @@ function fillSelect(id, values, cur) {
   values.forEach(function (v) { var o = el('option', null, v); o.value = v; o.selected = v === keep; sel.append(o); });
 }
 function renderPipe() {
-  if (VIEW === 'todo') return;
+  if (VIEW === 'todo' || VIEW === 'contact') return;
   document.getElementById('pTitle').textContent = VIEW === 'yomi' ? 'ヨミ' : VIEW === 'past' ? '過去クライアント' : '契約中';
   document.getElementById('pNote').textContent = VIEW === 'yomi'
     ? '見積もり・トライアルのお客様。トライアルが入ると右の列へ、本契約になったら「契約中」に移ります'
@@ -967,8 +1078,8 @@ function undo(no) {
   google.script.run.withSuccessHandler(function (r) { toast(r.message); load(true); })
     .withFailureHandler(function (e) { toast('元に戻せませんでした：' + e.message); }).undoFromWeb(no);
 }
-document.querySelectorAll('.seg button').forEach(function (b) {
-  b.onclick = function () { FILTER = b.dataset.f; document.querySelectorAll('.seg button').forEach(function (x) { x.classList.toggle('on', x === b); }); render(); };
+document.querySelectorAll('#todoView .seg button').forEach(function (b) {
+  b.onclick = function () { FILTER = b.dataset.f; document.querySelectorAll('#todoView .seg button').forEach(function (x) { x.classList.toggle('on', x === b); }); render(); };
 });
 document.getElementById('waitBtn').onclick = function () { var p = document.getElementById('waitPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '一覧を開く' : '閉じる'; };
 document.getElementById('revBtn').onclick = function () { var p = document.getElementById('revPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '中身を見る' : '閉じる'; };
@@ -990,7 +1101,8 @@ document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && (O
 setInterval(function () {
   if (busy || document.visibilityState !== 'visible') return;
   load(false);
-  if (VIEW !== 'todo') loadPipe(false);
+  if (VIEW === 'contact') loadContact(false);
+  else if (VIEW !== 'todo') loadPipe(false);
 }, 60000);
 // 別のタブから戻ってきたときは、すぐ確かめる
 document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && !busy) load(false); });

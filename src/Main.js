@@ -21,7 +21,8 @@ function runAll() {
     runStep_('決定報告の照合', buildDecisionMatchTab),
     runStep_('受注シートへの反映', buildOrdersCheckTab),
     runStep_('チャットの読み取り', importChatRequests),
-    runStep_('やることの更新（チャットの依頼を含む）', buildTodoTab)
+    runStep_('やることの更新（チャットの依頼を含む）', buildTodoTab),
+    runStep_('接点の件数', buildContactsTab)
   ].map(function (r) { console.log(r.message); return r.message; });
 }
 
@@ -47,6 +48,7 @@ function onOpen() {
     .addItem('自動の変更を元に戻す（番号を入力）', 'menuUndoAutoChange')
     .addItem('決定報告を読み取って照合する', 'menuImportDecisionChat')
     .addItem('チャットの依頼を読み取る', 'menuImportChatRequests')
+    .addItem('接点の件数を数え直す', 'menuBuildContacts')
     .addSeparator()
     .addItem('自動実行を設定する（設定_全般の間隔で）', 'menuInstallSchedules')
     .addItem('自動実行を止める', 'menuRemoveSchedules')
@@ -54,6 +56,10 @@ function onOpen() {
     .addSeparator()
     .addItem('ぜんぶ読み直す', 'menuRunAll')
     .addToUi();
+}
+
+function menuBuildContacts() {
+  SpreadsheetApp.getUi().alert(runStep_('接点の件数', buildContactsTab).message);
 }
 
 function menuImportOrders() {

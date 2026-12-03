@@ -102,6 +102,8 @@ function scheduledSheets() {
       todo += ' ／ ' + runStep_('見積・検討中のまとめ', buildQuoteTab).message;
       // シートは同じでも、決定報告が増えていれば照合し直す
       if (!decisionsElsewhere && todo.indexOf(DECISION_UNCHANGED_MSG_) < 0) todo += ' ／ ' + runStep_('決定報告の照合', buildDecisionMatchTab).message;
+      // 接点の件数（メールとチャットは増えていくので、シートが同じでも数え直す。シートが変わった回は runAll の中で数える）
+      todo += ' ／ ' + runStep_('接点の件数', buildContactsTab).message;
       return todo + ' ／ シートは前回から変更がないので見送り';
     }
     var result = runAll();

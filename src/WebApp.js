@@ -101,8 +101,44 @@ function getBoardData(clientVersion) {
   // 立場で変わるのは、押せるかどうかだけ（データは全員で同じものを使い回す。押したときの確かめはサーバーでする）
   return Object.assign(payload, head, {
     same: false, me: { name: me.name, role: me.role, email: me.email },
-    canUndo: me.role === '管理者' || me.role === 'CS', canResolve: canResolveReview_(me.role)
+    canUndo: me.role === '管理者' || me.role === 'CS', canResolve: canResolveReview_(me.role),
+    canContacts: canSeeContacts(me.role, settings)
   });
+}
+
+/**
+ * 接点の画面（CS ごとの件数）を見られる立場か。設定_全般「接点の画面を見られる立場」に書いた立場だけ（「管理者、CS」のように書く）。
+ * 設定が空なら、だれにも出さない。
+ */
+function canSeeContacts(role, settings) {
+  var roles = String((settings || {})['接点の画面を見られる立場'] || '').split(/[、,]/)
+    .map(function (x) { return x.trim(); }).filter(function (x) { return x; });
+  return !!role && roles.indexOf(role) >= 0;
+}
+
+/**
+ * 接点の画面のデータ（google.script.run から呼ぶ）。データ_接点を読むだけ。印が同じならデータは読まない。
+ * 見られる立場でなければ返さない。
+ * @param {string=} clientVersion
+ */
+function getContactData(clientVersion) {
+  var me = currentViewer_();
+  if (!me.allowed) throw new Error('見る権限がありません');
+  var settings = webSettings_();
+  if (!canSeeContacts(me.role, settings)) throw new Error('接点の画面を見る権限がありません');
+  var tz = boardTimeZone_(settings);
+  var today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  var weeksShown = Number(settings['接点の画面に出す週の数'] || 8);
+  var version = tabsVersion(PropertiesService.getScriptProperties().getProperties(), [SHEETS.CONTACTS]) + '|' + today + '|' + weeksShown;
+  if (clientVersion && clientVersion === version) return { same: true, version: version };
+  var payload = webCache_('contacts|' + version, 21600, function () {
+    var order = webMembers_().filter(function (m) { return m.role === 'CS'; }).map(function (m) { return m.name; });
+    return contactView(contactRows_(), order, weeksShown, today);
+  });
+  // メールを数え始めた週（取り込み開始日のあとの最初の月曜）。画面の注記に使う
+  var mailStart = normalizeDateCell(settings['メールの取り込み開始日'], tz);
+  return Object.assign(payload, { same: false, version: version, today: today,
+    mailStart: mailStart, firstWeek: mailStart ? mondayOnOrAfter(mailStart) : '' });
 }
 
 /** 設定_全般の休業日（'yyyy-MM-dd' の並び）。 */

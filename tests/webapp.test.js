@@ -63,6 +63,7 @@ test('「完了」：やることのタブは書き直さず、入力_状態に1
   const { g, mock, calls } = setup();
   const d1 = JSON.parse(JSON.stringify(g.getBoardData('')));
   assert.deepStrictEqual(ids(d1.board.waiting), ['a']);
+  assert.strictEqual(d1.canContacts, false); // 設定「接点の画面を見られる立場」が空なら、接点のメニューはだれにも出さない
   assert.strictEqual(d1.reviews.length, 3);
   assert.deepStrictEqual(calls, { todos: 1, reviews: 1 });
 

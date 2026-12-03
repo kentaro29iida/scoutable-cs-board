@@ -33,7 +33,8 @@ var SHEETS = {
   ORDERS_CHECK: 'データ_受注シートへの反映',
   MEDIA: '設定_媒体',
   QUOTE_MAILS: 'データ_見積メール',
-  QUOTES: 'データ_見積'
+  QUOTES: 'データ_見積',
+  CONTACTS: 'データ_接点'
 };
 
 /** 設定_全般を {項目: 値} で返す。 */
