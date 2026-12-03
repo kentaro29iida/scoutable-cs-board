@@ -253,3 +253,75 @@ test('契約の返事待ちは、そのあと申込・解約申請が届いた�
   assert.match(by2.f.reason, /^そのあと受注シートに受注が入った（2026-12-03）/);
   assert.strictEqual(by2.c.state, '完了');
 });
+
+test('日程調整のお願いは、返事が来るまで先方待ちに出すが、追いかけにはしない。契約に関わる言葉があれば、そちらを優先する', () => {
+  const rows = [
+    ['先方へのお願いの言葉', 'いただけますと幸'], ['先方へのお願いの言葉', 'いただけますでしょうか'],
+    ['契約に関わる言葉（見積・申込）', '見積'],
+    ['返事を待つだけの言葉（日程調整）', '候補日'], ['返事を待つだけの言葉（日程調整）', 'ご都合のよろしい日'],
+  ];
+  const c = (today) => ({ rules: g.routeRulesFrom(rows), members, followDays: 2, holidays: [], today });
+  const ours = (text) => [Object.assign(M('2026-12-01 10:00', 'cs1@ourco.jp', 'CS', ''), { externalDomains: 'minato.example', ownText: text })];
+  const ask = ours('初期設定のお打ち合わせにつきまして、ご都合のよろしい日時をご選択いただけますと幸いです');
+  const w = J(g.ruleState(ask, c('2026-12-01')));
+  assert.strictEqual(w.state, '先方待ち');
+  assert.strictEqual(w.followOn, '');
+  assert.strictEqual(w.owner, '山川花子');
+  assert.strictEqual(w.reason, '「日程調整」の返事待ち（「ご都合のよろしい日」。2026-12-01 10:00 に連絡）。追いかけにはしない');
+  // 何日たっても追いかけにはならない
+  assert.strictEqual(J(g.ruleState(ask, c('2026-12-25'))).state, '先方待ち');
+  // 先方が返事をしたら、ふつうどおり対応中
+  const replied = ask.concat([Object.assign(M('2026-12-02 09:00', 'x@minato.example', '外部', '12/8 の午後でお願いできますか？'), { externalDomains: 'minato.example' })]);
+  assert.strictEqual(J(g.ruleState(replied, c('2026-12-02'))).state, '対応中');
+  // 契約に関わる言葉もあれば、契約の返事待ち（日数がたてば追いかけ）
+  const both = ours('見積書をお送りします。あわせて、お打ち合わせの候補日をいただけますでしょうか');
+  assert.strictEqual(J(g.ruleState(both, c('2026-12-03'))).state, '追いかけ');
+  // お願いの言葉がなければ、日程の言葉があっても完了（「下記の候補日で承りました」など）
+  assert.strictEqual(J(g.ruleState(ours('候補日のうち、12/8 で承りました'), c('2026-12-03'))).state, '完了');
+  // どちらの言葉にも当たらないお願いは、これまでどおり待たずに完了
+  assert.strictEqual(J(g.ruleState(ours('検索条件を見直していただけますと幸いです'), c('2026-12-03'))).state, '完了');
+  // 「返事を待つだけの言葉」の設定がなければ、日程のお願いも待たない（前の動き）
+  const c0 = { rules: g.routeRulesFrom(rows.slice(0, 3)), members, followDays: 2, holidays: [], today: '2026-12-03' };
+  assert.strictEqual(J(g.ruleState(ask, c0)).state, '完了');
+});
+
+test('日程調整の返事待ちは、同じ会社の予約の通知が届いたら完了。受注や申込では完了にしない', () => {
+  const rows = [
+    ['先方へのお願いの言葉', 'いただけますと幸'], ['契約に関わる言葉（見積・申込）', '見積'],
+    ['返事を待つだけの言葉（日程調整）', 'ご都合のよろしい日'],
+    ['日程の予約の通知（送信元）', 'booking.example'], ['対応不要（送信元）', 'booking.example'],
+  ];
+  const c = { rules: g.routeRulesFrom(rows), members, followDays: 2, holidays: [], today: '2026-12-10' };
+  const ask = (dom) => [Object.assign(M('2026-12-01 10:00', 'cs1@ourco.jp', 'CS', ''), { externalDomains: dom,
+    ownText: 'ご都合のよろしい日時をご選択いただけますと幸いです' })];
+  const notice = (date) => [M(date, 'notifications@booking.example', '自動', '予定が追加されました')];
+  const routed = [
+    { threadId: 'a', route: 'CS', subject: '初期設定のご案内', company: 'ミナト株式会社', lastDate: '2026-12-01 10:00' },
+    { threadId: 'a2', route: '対応不要', subject: '山田さんが新しい予定を追加しました', company: 'ミナト株式会社', lastDate: '2026-12-02 15:00' },
+    { threadId: 'b', route: 'CS', subject: '初期設定のご案内', company: 'カワベ株式会社', lastDate: '2026-12-01 10:00' },
+    { threadId: 'b2', route: '対応不要', subject: '川辺さんが新しい予定を追加しました', company: 'カワベ株式会社', lastDate: '2026-11-30 09:00' },
+    { threadId: 'c', route: 'CS', subject: '初期設定のご案内', company: 'ソラ株式会社', lastDate: '2026-12-01 10:00' },
+    { threadId: 'c2', route: '申込受付', subject: '【新規申込】ソラ株式会社様', company: 'ソラ株式会社', lastDate: '2026-12-02 17:00' },
+    { threadId: 'd', route: 'セールス', subject: 'お問合せいただきありがとうございます', company: 'ハヤテ電力株式会社', lastDate: '2026-12-01 10:00' },
+    { threadId: 'd2', route: '対応不要', subject: '早手さんが新しい予定を追加しました', company: '予約ツール株式会社', lastDate: '2026-12-02 11:00' },
+  ];
+  const msgs = { a: ask('minato.example'), a2: notice('2026-12-02 15:00'), b: ask('kawabe.example'), b2: notice('2026-11-30 09:00'),
+    c: ask('sora.example'), d: ask('hayate.example'),
+    // 通知の「会社名」欄が法人格なしで、振り分けの会社が予約ツールの運営会社になっていても、文面の会社名で結び付ける
+    d2: [Object.assign(notice('2026-12-02 11:00')[0], { companyHints: '株式会社OURCO、ハヤテ電力、予約ツール株式会社' })] };
+  const c2 = Object.assign({}, c, { orderDates: { [g.nameKey('ソラ株式会社')]: ['2026-12-02'] } });
+  const by = Object.fromEntries(J(g.buildTodos(routed, msgs, {}, {}, c2)).todos.map((t) => [t.threadId, t]));
+  // お願いのあとに、同じ会社の予約の通知が届いた → 完了
+  assert.strictEqual(by.a.state, '完了');
+  assert.strictEqual(by.a.reason, 'そのあと日程の予約の通知が届いた（2026-12-02 15:00「山田さんが新しい予定を追加しました」）');
+  // お願いより前の予約の通知は数えない。日数がたっても先方待ちのまま
+  assert.strictEqual(by.b.state, '先方待ち');
+  assert.strictEqual(by.b.followOn, '');
+  // 受注や申込が入っても、日程の返事待ちは完了にしない
+  assert.strictEqual(by.c.state, '先方待ち');
+  // 通知の文面の会社名（会社名の手がかり）でも結び付く
+  assert.strictEqual(by.d.state, '完了');
+  assert.match(by.d.reason, /^そのあと日程の予約の通知が届いた（2026-12-02 11:00「早手さん/);
+  // 予約の通知そのものは、やることに出ない
+  assert.strictEqual(by.a2, undefined);
+});

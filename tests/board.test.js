@@ -224,4 +224,9 @@ test('やることの文言：「何をするまで残るか」と「なぜ要�
   const w = J(g.buildBoardList([T({ threadId: 'w', state: '先方待ち', since: '2026-12-03 10:00', followOn: '2026-12-07',
     reason: '契約に関わる連絡（見積・申込：「見積」）の返事待ち（2026-12-03 10:00 に連絡）。2026-12-07 まで返事がなければ追いかけ' })], '2026-12-03', rules));
   assert.strictEqual(w.waiting[0].need, '契約に関わる（見積・申込）ので、返事を待つ');
+  // 返事を待つだけの先方待ち（日程調整）：追いかけの日はなく、帯には「追いかけにはしない」と出す
+  const w2 = J(g.buildBoardList([T({ threadId: 'w2', state: '先方待ち', since: '2026-12-03 10:00', followOn: '',
+    reason: '「日程調整」の返事待ち（「候補日」。2026-12-03 10:00 に連絡）。追いかけにはしない' })], '2026-12-20', rules));
+  assert.strictEqual(w2.waiting.length, 1);
+  assert.strictEqual(w2.waiting[0].need, '「日程調整」の返事か予約を待つ（追いかけにはしない。済んでいれば「完了」を押す）');
 });

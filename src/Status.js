@@ -3,6 +3,8 @@
  *
  *   こちらが返信し、契約に関わるお願い・質問がある   → 先方待ち（担当は返信した人）
  *     （見積・申込・継続・解約・請求など。設定_振り分けの「契約に関わる言葉（区分）」。contractHitOf）
+ *   こちらが返信し、返事を待つだけのお願いがある     → 先方待ち（追いかけにはしない。日程調整など。
+ *     設定_振り分けの「返事を待つだけの言葉（区分）」。waitOnlyHitOf）
  *   こちらが返信し、契約に関わらないお願いがある     → 完了（返事は待たない。返事が来たら、また対応中として出る）
  *   こちらが返信し、お願い・質問がない（承知・御礼）  → 完了
  *   「調査いたします」などと返信した                 → 社内待ち
@@ -104,11 +106,30 @@ function contractHitOf(m, R, ask) {
 }
 
 /**
+ * こちらのメールが、返事を待つだけの連絡か（日程調整のお願いなど）。契約には関わらないが、返事が来るまで先方待ちに出す。
+ * 日数がたっても追いかけにはしない。
+ * 設定_振り分けの「返事を待つだけの言葉（日程調整）」のように、種類の名前の（ ）に区分の呼び名を書く。行を消せば待たなくなる。
+ * @param {Object} m こちらのメッセージ {ownText, excerpt}
+ * @param {Object<string,string[]>} R routeRulesFrom の結果
+ * @return {?{word:string, label:string}} 当たらなければ null
+ */
+function waitOnlyHitOf(m, R) {
+  var kinds = Object.keys(R || {}).filter(function (k) { return k.indexOf('返事を待つだけの言葉') === 0; });
+  var text = String(m.ownText || m.excerpt || '');
+  for (var i = 0; i < kinds.length; i++) {
+    var hit = firstHit_(text, R[kinds[i]]);
+    if (hit) return { word: hit, label: (/（(.+)）\s*$/.exec(kinds[i]) || [])[1] || '' };
+  }
+  return null;
+}
+
+/**
  * スレッドのメッセージから、ルールで決まる状態を出す。
  * @param {Array<Object>} list スレッドのメッセージ（除外したものを除く、古い順）{date, fromEmail, fromKind, excerpt, ownText, externalDomains}
  * @param {Object} ctx {rules, members, followDays, holidays, today('yyyy-MM-dd'),
  *   oursSentAfter: function(日時):?{date, subject}（同じ会社にこちらから送ったメールのうち、その日時より後のもの）}
- * @return {{state:string, owner:string, since:string, reason:string, followOn:string}}
+ * @return {{state:string, owner:string, since:string, reason:string, followOn:string, waitOnly:(boolean|undefined)}}
+ *   waitOnly：返事を待つだけの先方待ち（追いかけにしない。followOn は ''）
  */
 function ruleState(list, ctx) {
   var R = ctx.rules;
@@ -144,6 +165,13 @@ function ruleState(list, ctx) {
     // 返事を待って追いかけるのは、契約に関わるお願いだけ。ほかのお願いは待たない（返事が来たら、また対応中として出る）
     var contract = contractHitOf(last, R, ask);
     if (!contract) {
+      // 日程調整のお願いなど：返事が来るまで先方待ちに出すが、追いかけにはしない
+      var waitOnly = waitOnlyHitOf(last, R);
+      if (waitOnly) {
+        return { state: TODO_STATE.WAIT_CLIENT, owner: owner, since: last.date, followOn: '', waitOnly: true,
+                 reason: (waitOnly.label ? '「' + waitOnly.label + '」' : 'お願い') + 'の返事待ち（「' + waitOnly.word + '」。' +
+                   last.date + ' に連絡）。追いかけにはしない' };
+      }
       return { state: TODO_STATE.DONE, owner: owner, since: last.date, followOn: '',
                reason: 'こちらが連絡（お願いは「' + ask + '」。' + last.date + '）。契約に関わらないので、返事は待たない' };
     }
@@ -255,7 +283,8 @@ function applyManualStates(todos, manual, ctx) {
 /**
  * やることの一覧を作り、前回から自動で変わったものを記録用に返す。
  * @param {Array<Object>} routed データ_振り分けの行 {threadId, subject, route, company, owner, lastDate, excerpt, fixed}
- * @param {Object<string,Array<Object>>} msgsByThread スレッドID → メッセージ（古い順、除外なし）
+ * @param {Object<string,Array<Object>>} msgsByThread スレッドID → メッセージ（古い順、除外なし）。
+ *   companyHints（会社名の手がかり。「、」区切り）があれば、日程の予約の通知がどの会社のものかを見るのに使う
  * @param {Object<string,Object>} prev 前回のやること（スレッドID → {state}）
  * @param {Object<string,Object>} manual スレッドID → いちばん新しい人の操作 {state, at, by}
  * @param {Object} ctx ruleState の ctx と同じ（oursSentAfter はここで作る）。
@@ -298,6 +327,23 @@ function buildTodos(routed, msgsByThread, prev, manual, ctx) {
     var kind = r.route === ROUTE.APPLY ? '申込' : firstHit_(r.subject, (ctx.rules || {})['解約申請の件名'] || []) ? '休止・解約の申請' : '';
     if (kind) (settledByCompany[key] = settledByCompany[key] || []).push({ threadId: r.threadId, date: r.lastDate, subject: r.subject, kind: kind });
   });
+  // 会社ごとの、日程の予約の通知（予約ツールからの知らせ。設定_振り分けの「日程の予約の通知（送信元）」）。
+  // 日程調整の返事待ちは、お客様が予約ツールで予約すると返信が来ないので、この通知が届いたら決着にする
+  // どの会社の予約かは、通知の文面の会社名（会社名の手がかり。法人格のない書き方や代理店の名前も含む）と、振り分けの会社で見る
+  var bookedByCompany = {};
+  var bookingFrom = (ctx.rules || {})['日程の予約の通知（送信元）'] || [];
+  if (bookingFrom.length) {
+    routed.forEach(function (r) {
+      (msgsByThread[r.threadId] || []).forEach(function (m) {
+        if (!addressIn_(m.fromEmail, bookingFrom)) return;
+        var keys = {};
+        [r.company].concat(String(m.companyHints || '').split('、')).forEach(function (n) { var k = nameKey(n || ''); if (k) keys[k] = true; });
+        Object.keys(keys).forEach(function (k) {
+          (bookedByCompany[k] = bookedByCompany[k] || []).push({ threadId: r.threadId, date: m.date, subject: m.subject || r.subject });
+        });
+      });
+    });
+  }
   routed.forEach(function (r) {
     if (skip.indexOf(r.route) >= 0) return;
     var list = msgsByThread[r.threadId] || [];
@@ -311,7 +357,16 @@ function buildTodos(routed, msgsByThread, prev, manual, ctx) {
     // 先方待ち・追いかけでも、同じ会社と同じ行き先（CS 同士・セールス同士）の別のスレッドで、あとからやり取りがあれば完了
     // （見積書の送り直し、別のスレッドでの先方の返事など。話はそちらで続いている）
     // 契約の返事待ちと、LP のフォームの申込・問い合わせは、そのあと受注シートに受注（トライアルを含む）が入っていれば決着
-    var waitingReply = rule.state === TODO_STATE.WAIT_CLIENT || rule.state === TODO_STATE.FOLLOW;
+    // 返事を待つだけの先方待ち（日程調整など）は、受注や申込では決着にしない（日程は別の話）。予約の通知が届いたら決着
+    var waitOnly = !!rule.waitOnly;
+    if (key && waitOnly) {
+      var booked = laterTalk_(bookedByCompany[key], r.threadId, rule.since);
+      if (booked) {
+        rule = { state: TODO_STATE.DONE, owner: rule.owner, since: booked.date, followOn: '',
+                 reason: 'そのあと日程の予約の通知が届いた（' + booked.date + '「' + String(booked.subject).slice(0, 40) + '」）' };
+      }
+    }
+    var waitingReply = !waitOnly && (rule.state === TODO_STATE.WAIT_CLIENT || rule.state === TODO_STATE.FOLLOW);
     if (key && (waitingReply || /^フォームから申込・問い合わせ/.test(rule.reason))) {
       var sinceDay = String(rule.since).slice(0, 10);
       var ordered = ((ctx.orderDates || {})[key] || []).filter(function (d) { return d && d >= sinceDay; }).sort()[0];
@@ -321,7 +376,7 @@ function buildTodos(routed, msgsByThread, prev, manual, ctx) {
       }
     }
     if (key && (rule.state === TODO_STATE.WAIT_CLIENT || rule.state === TODO_STATE.FOLLOW)) {
-      var settled = laterTalk_(settledByCompany[key], r.threadId, rule.since);
+      var settled = waitOnly ? null : laterTalk_(settledByCompany[key], r.threadId, rule.since);
       var later = laterTalk_(talkByCompanyRoute[key + '|' + r.route], r.threadId, rule.since);
       if (settled) {
         rule = { state: TODO_STATE.DONE, owner: rule.owner, since: settled.date, followOn: '',
