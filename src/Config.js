@@ -24,6 +24,7 @@ var SHEETS = {
   ROUTE_FIXES: '入力_振り分けの修正',
   DOMAIN_COMPANIES: '入力_ドメインの会社',
   REVIEW_DONE: '入力_要確認の対応',
+  HAND_TODOS: '入力_手で追加',
   DECISIONS: 'データ_決定報告',
   DECISION_MATCH: 'データ_決定報告の照合',
   HEADINGS: '設定_見出し',

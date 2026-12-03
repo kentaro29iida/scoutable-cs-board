@@ -5,7 +5,7 @@
  *   緊急度 A：先方（お客様・代理店）からの依頼の既定
  *   緊急度 B：社内からの連絡、追いかけ
  *   緊急度 C：完了の候補（完了にしてよいかの確認だけ）
- *   期限：依頼は受けた日（即日回答）、追いかけは追いかけの日、完了の候補は返信の日
+ *   期限：依頼は受けた日（即日回答）、追いかけは追いかけの日、完了の候補は返信の日。手で足したものは、足すときに決めた日
  * 先方待ち・社内待ちは一覧に入れず、上の帯にまとめる。
  */
 
@@ -32,6 +32,7 @@ function decorateTodo(t, rules) {
   var when = mdTime_(t.since);
   var fromInternal = /社内から連絡/.test(reason);
   var fromChat = String(t.threadId || '').indexOf('chat:') === 0;
+  var fromHand = String(t.threadId || '').indexOf(HAND_TODO_PREFIX) === 0;
   var hot = firstHit_(t.subject + ' ' + t.excerpt, rules['緊急度S']);
   var about = hot ? '「' + hot + '」の件' : '';
   var cm = /契約に関わる連絡（(?:([^「」]+?)：)?「(.+?)」）/.exec(reason); // [1] 区分の呼び名、[2] 当たった言葉
@@ -58,11 +59,17 @@ function decorateTodo(t, rules) {
     }
   } else {
     urgency = hot ? 'S' : (fromInternal ? 'B' : 'A');
-    due = day;
+    // 手で足したものは、足すときに決めた期限。ほかは受けた日
+    due = t.due || day;
     var doing = t.state === '対応中';
     if (manual) {
       todo = (about || 'この件') + 'を済ませて「完了」を押すまで';
       need = manual[1] + ' さんが「' + manual[2] + '」にしました' + at + '。済むまで残しています';
+    } else if (fromHand) {
+      var hm = /^(.+?) が手で追加（(.+?)。/.exec(reason) || [];
+      // 「Slack で受けた依頼」「電話で受けた依頼」（英字で終わる経路は、あとに空白を入れる）
+      todo = (about || (hm[2] ? hm[2] + (/[A-Za-z0-9]$/.test(hm[2]) ? ' ' : '') + 'で受けた依頼' : '手で足した依頼')) + 'を済ませて「完了」を押すまで';
+      need = (hm[1] ? hm[1] + ' さんが' : '') + '手で足しました' + at + '。自動では完了にならないので、済んだら「完了」を押す';
     } else if (fromChat) {
       var requester = (/^(.+?) から(?:の)?依頼/.exec(reason) || [])[1] || '';
       var ask = requester ? requester + ' さんの依頼' : 'チャットの依頼';

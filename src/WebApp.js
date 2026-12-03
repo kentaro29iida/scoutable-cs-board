@@ -102,7 +102,9 @@ function getBoardData(clientVersion) {
   return Object.assign(payload, head, {
     same: false, me: { name: me.name, role: me.role, email: me.email },
     canUndo: me.role === '管理者' || me.role === 'CS', canResolve: canResolveReview_(me.role),
-    canContacts: canSeeContacts(me.role, settings)
+    canContacts: canSeeContacts(me.role, settings),
+    // やることを手で足せるか（足せる立場で、設定に経路があるとき）と、選べる経路
+    canAdd: canAddTodo(me.role) && handChannels(settings).length > 0, addChannels: handChannels(settings)
   });
 }
 
@@ -157,7 +159,8 @@ function readTodosForBoard_() {
     return { threadId: r[T('thread_id')], route: r[T('route')], state: r[T('state')], owner: r[T('owner')],
              company: r[T('company')], subject: r[T('subject')], since: normalizeDateTime(r[T('since')]),
              followOn: r[T('follow_on')], reason: r[T('reason')], lastDate: normalizeDateTime(r[T('last_date')]),
-             excerpt: String(r[T('excerpt')]).slice(0, 120), manual: String(r[T('manual')]).toUpperCase() === 'TRUE' };
+             excerpt: String(r[T('excerpt')]).slice(0, 120), manual: String(r[T('manual')]).toUpperCase() === 'TRUE',
+             due: r[T('due')] || '' };
   });
 }
 
@@ -402,6 +405,7 @@ function getTodoDetail(threadId) {
   var me = currentViewer_();
   if (!me.allowed) throw new Error('見る権限がありません');
   if (String(threadId).indexOf(CHAT_TODO_PREFIX) === 0) return chatTodoDetail_(threadId, me);
+  if (String(threadId).indexOf(HAND_TODO_PREFIX) === 0) return handTodoDetail_(threadId, me);
   var props = PropertiesService.getScriptProperties().getProperties();
   // 見る人によらない中身（振り分け・メール・直しの記録）は、もとのタブが変わるまで覚えておく。
   // 定期実行のあとに、画面に出ているスレッドの分は先に作っておく（warmDetails_）ので、ふだんはシートを読まずに返せる
@@ -543,7 +547,10 @@ function warmDetails_(payload, props) {
   var sp = PropertiesService.getScriptProperties();
   if (sp.getProperty('DETAIL_WARM') === gen) return;
   var want = {};
-  var add = function (id) { if (id && String(id).indexOf(CHAT_TODO_PREFIX) !== 0) want[id] = true; };
+  // チャットの依頼と手で足したものは、開いたときに読む（メールのスレッドではないので、ここでは作らない）
+  var add = function (id) {
+    if (id && String(id).indexOf(CHAT_TODO_PREFIX) !== 0 && String(id).indexOf(HAND_TODO_PREFIX) !== 0) want[id] = true;
+  };
   (payload.board.groups || []).forEach(function (g) { g.items.forEach(function (t) { add(t.threadId); }); });
   (payload.board.waiting || []).forEach(function (t) { add(t.threadId); });
   (payload.reviews || []).forEach(function (x) { add(x.threadId); });

@@ -7,8 +7,14 @@
 var TODO_HEADER = [
   'スレッドID (thread_id)', '行き先 (route)', '状態 (state)', '担当 (owner)', '会社 (company)', '件名 (subject)',
   'いつから (since)', '追いかけの日 (follow_on)', '理由 (reason)', '最後 (last_date)', '最新の抜粋 (excerpt)',
-  '人が決めた (manual)'
+  '人が決めた (manual)', '期限 (due)'
 ];
+
+/** やること1件を、データ_やることの1行にする。期限は、手で足したものだけに入る（ほかは受けた日が期限）。 */
+function todoRow(t) {
+  return [t.threadId, t.route, t.state, t.owner, t.company, t.subject, t.since, t.followOn, t.reason, t.lastDate,
+    t.excerpt, t.manual, t.due || ''];
+}
 
 var AUTO_LOG_HEADER = [
   '番号 (no)', '日時 (at)', 'スレッドID (thread_id)', '会社 (company)', '件名 (subject)', '変更前 (before)',
@@ -89,10 +95,15 @@ function buildTodoTab() {
       res.todos = res.todos.concat(chat.todos);
       res.changes = res.changes.concat(chat.changes);
     }
-    replaceTextTab_(SHEETS.TODOS, TODO_HEADER, res.todos.map(function (t) {
-      return [t.threadId, t.route, t.state, t.owner, t.company, t.subject, t.since, t.followOn, t.reason, t.lastDate,
-        t.excerpt, t.manual];
-    }));
+    // 画面から手で足したやること（入力_手で追加）も混ぜる
+    var handRows = displayRows_(SHEETS.HAND_TODOS, HAND_HEADER.length);
+    if (handRows.length) {
+      var hand = buildHandTodos(handRows, prev, manual, { followDays: ctx.followDays, holidays: ctx.holidays, today: ctx.today,
+        keepDays: Number(settings['メールを保管に移す日数'] || 0) });
+      res.todos = res.todos.concat(hand.todos);
+      res.changes = res.changes.concat(hand.changes);
+    }
+    replaceTextTab_(SHEETS.TODOS, TODO_HEADER, res.todos.map(todoRow));
 
     // 自動で変わったものを記録する（初めて見るスレッドの「未着手」などは、変化ではないので記録しない）
     var logged = res.changes.filter(function (c) { return c.before; });
@@ -107,7 +118,8 @@ function buildTodoTab() {
     var count = {};
     res.todos.forEach(function (t) { count[t.state] = (count[t.state] || 0) + 1; });
     var parts = Object.keys(TODO_STATE).map(function (k) { return TODO_STATE[k] + ' ' + (count[TODO_STATE[k]] || 0); });
-    var msg = 'やること ' + res.todos.length + '件（' + parts.join('、') + '）。自動で状態を変えた ' + logged.length + '件';
+    var msg = 'やること ' + res.todos.length + '件（' + parts.join('、') + '）。自動で状態を変えた ' + logged.length + '件' +
+      (handRows.length ? '。手で足したのは、これまでに ' + handRows.length + '件（' + handChannelCounts(handRows) + '）' : '');
     log_('やることの更新', 'OK', res.todos.length, msg);
     return msg;
   });

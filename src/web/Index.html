@@ -59,6 +59,16 @@ h1{margin:0;font-size:20px}
 .it .c3{font-weight:700}
 .kd{display:inline-block;font-size:10px;padding:1px 6px;border-radius:4px;white-space:nowrap}
 .kd-mail{background:#EDE7F3;color:#5B2A70}.kd-ord{background:#FCEBDD;color:#8A3B00}.kd-chat{background:#E3F4EC;color:#1D6B2C}.kd-dec{background:#E6EEF8;color:#1F4E8C}
+.kd-hand{background:#FFF1D6;color:#7A4B00}
+/* やることを手で足すフォーム */
+.add{display:grid;grid-template-columns:1fr 1fr;gap:12px 10px;margin-top:12px}
+.add .full{grid-column:1/-1}
+.add label,.add .lb{display:block;color:var(--mut);margin-bottom:3px}
+.add .req{color:var(--hot);margin-left:4px}
+.add textarea,.add input,.add select{font:inherit;font-size:14px;padding:7px 9px;border:1px solid #CFCCC4;border-radius:7px;width:100%;background:#fff;color:var(--text)}
+.add textarea{min-height:96px;resize:vertical;line-height:1.6}
+.add .btns .btn{font-size:13px;padding:6px 12px}
+.add .go{justify-self:start;font-size:14px;padding:7px 22px}
 .cmp{width:100%;border-collapse:collapse;font-size:12px}
 .cmp th,.cmp td{border-top:1px solid #F0EEE9;padding:5px 6px;text-align:left;vertical-align:top}
 .cmp th{color:var(--mut);font-weight:400;width:64px}
@@ -192,6 +202,7 @@ h1{margin:0;font-size:20px}
       <h1>今日のやること</h1>
       <span class="mut" id="today"></span>
       <span id="counts"></span>
+      <button id="addBtn" class="btn pri" type="button" hidden>＋ やることを足す</button>
       <div class="seg" role="group" aria-label="表示する範囲">
         <button data-f="me">自分</button><button data-f="cs">CS</button><button data-f="sales">セールス</button><button data-f="all" class="on">すべて</button>
       </div>
@@ -280,6 +291,8 @@ function renderFresh() {
 function render() {
   // 接点の画面は、見られる立場の人にだけメニューを出す（設定_全般「接点の画面を見られる立場」）
   document.getElementById('navContact').hidden = !(DATA && DATA.canContacts);
+  // 「やることを足す」は、足せる立場の人にだけ出す
+  document.getElementById('addBtn').hidden = !(DATA && DATA.canAdd);
   var d = DATA; if (!d) return;
   document.getElementById('me').textContent = d.me.name + '（' + d.me.role + '）';
   renderFresh();
@@ -387,7 +400,11 @@ function render() {
       var dodiv = el('span', 'do' + (t.hot ? ' hot' : ''));
       var sub = el('span', 'sub');
       if (String(t.threadId).indexOf('chat:') === 0) sub.append(el('span', 'kd kd-chat', 'チャット'), document.createTextNode(' '));
-      sub.append(document.createTextNode(t.subject + '　' + (t.excerpt || '').slice(0, 80)));
+      var hand = String(t.threadId).indexOf('hand:') === 0;
+      if (hand) sub.append(el('span', 'kd kd-hand', '手で追加'), document.createTextNode(' '));
+      // 手で足したものの件名は、足した内容の1行目なので、経路の印のあとに内容を続けて出す（同じ文を2回出さない）
+      sub.append(document.createTextNode(hand ? (/^［[^］]*］/.exec(t.subject) || [''])[0] + (t.excerpt || '').slice(0, 110)
+        : t.subject + '　' + (t.excerpt || '').slice(0, 80)));
       // 1行目：何をするまで残るか。2行目：なぜ要るか。3行目：件名と抜粋
       dodiv.append(el('b', null, t.todo), el('span', 'need', t.need || ''), sub);
       dodiv.title = (t.need ? t.need + '\n' : '') + '判定：' + t.reason;
@@ -524,7 +541,7 @@ function boardItem(threadId) {
   return hit;
 }
 function openDetail(threadId) {
-  OPEN = threadId; DETAIL = null; render();
+  OPEN = threadId; DETAIL = null; ADDING = false; render();
   var dr = document.getElementById('drawer'); dr.textContent = ''; dr.classList.add('open');
   var x = el('button', 'x', '閉じる ×'); x.onclick = closeDetail; dr.append(x);
   // 分かっていることを先に出す（会社・件名・状態・理由・最新の抜粋）。メールと履歴は読み込み中
@@ -547,10 +564,71 @@ function openDetail(threadId) {
   });
 }
 function closeDetail() {
-  OPEN = null; OPEN_REV = null; DETAIL = null; document.getElementById('drawer').classList.remove('open'); render();
+  OPEN = null; OPEN_REV = null; DETAIL = null; ADDING = false; document.getElementById('drawer').classList.remove('open'); render();
+}
+// やることを手で足す（Slack・LINE WORKS・電話など、メールにも Google Chat にも残らない依頼）
+var ADDING = false;
+function openAdd() {
+  var d = DATA; if (!d || !d.canAdd) return;
+  OPEN = null; OPEN_REV = null; DETAIL = null; ADDING = true; render();
+  if (!COMPANIES) loadCompanies();
+  var dr = document.getElementById('drawer'); dr.textContent = ''; dr.classList.add('open');
+  var x = el('button', 'x', '閉じる ×'); x.onclick = closeDetail;
+  var h = el('h2', null, 'やることを足す'); h.id = 'dTitle';
+  dr.append(x, h, el('div', 'mut', 'Slack・LINE WORKS・電話など、メールにも Google Chat にも残らない依頼を、ここから足します。'));
+  var f = el('form', 'add'); f.noValidate = true;
+  var field = function (cls, label, id, node, required) {
+    var w = el('div', cls), l = el('label', null, label); l.htmlFor = id; node.id = id;
+    if (required) l.append(el('span', 'req', '必須'));
+    w.append(l, node); f.append(w); return node;
+  };
+  var ta = field('full', '頼まれたこと', 'aText', el('textarea'), true);
+  ta.maxLength = 1000; ta.placeholder = '要点を書くか、届いたメッセージをそのまま貼り付けます';
+  // どこで受けたか（押して選ぶ）
+  var ch = '', cw = el('div', 'full'), cl = el('span', 'lb', 'どこで受けたか'), cb = el('div', 'btns');
+  cl.id = 'aChL'; cl.append(el('span', 'req', '必須')); cb.setAttribute('role', 'group'); cb.setAttribute('aria-labelledby', 'aChL');
+  (d.addChannels || []).forEach(function (name) {
+    var b = el('button', 'btn', name); b.type = 'button'; b.setAttribute('aria-pressed', 'false');
+    b.onclick = function () {
+      ch = name;
+      Array.prototype.forEach.call(cb.children, function (o) { o.classList.toggle('on', o === b); o.setAttribute('aria-pressed', String(o === b)); });
+    };
+    cb.append(b);
+  });
+  cw.append(cl, cb); f.append(cw);
+  var ci = field('full', '会社（わかれば）', 'aCompany', el('input'));
+  ci.type = 'text'; ci.setAttribute('list', 'companyList'); ci.maxLength = 100; ci.placeholder = '候補から選ぶか入力';
+  var rs = field('', '行き先', 'aRoute', el('select'));
+  ['CS', 'セールス'].forEach(function (r) { var o = el('option', null, r); o.value = r; o.selected = (d.me.role === 'セールス') === (r === 'セールス'); rs.append(o); });
+  var os = field('', '担当', 'aOwner', el('select'));
+  var none = el('option', null, '（未割当）'); none.value = ''; os.append(none);
+  (d.members || []).forEach(function (m) {
+    var o = el('option', null, m.name + '（' + m.role + '）'); o.value = m.name; o.selected = m.name === d.me.name; os.append(o);
+  });
+  var du = field('', '期限', 'aDue', el('input')); du.type = 'date'; du.value = d.today; du.min = d.today;
+  var li = field('', 'リンク（あれば）', 'aLink', el('input')); li.type = 'url'; li.maxLength = 500; li.placeholder = 'https://…';
+  var go = el('button', 'btn pri go full', '足す'); go.type = 'submit';
+  f.append(go, el('div', 'hist full', '足したものは、期限の日のやることに「未着手」で出ます。自動では完了にならないので、済んだら「完了」を押します。' +
+    '「先方待ち」にすると、ほかと同じ日数で追いかけに戻ります。'));
+  f.onsubmit = function (e) {
+    e.preventDefault();
+    var text = ta.value.trim();
+    if (!text) { toast('頼まれたことを入れてください'); ta.focus(); return; }
+    if (!ch) { toast('どこで受けたかを選んでください'); cb.children[0] && cb.children[0].focus(); return; }
+    go.disabled = true; go.textContent = '足しています…';
+    var back = function (msg) { go.disabled = false; go.textContent = '足す'; toast(msg); };
+    google.script.run.withSuccessHandler(function (r) {
+      if (!r.ok) { back(r.message); return; }
+      if (ADDING) closeDetail();
+      toast(r.message); load(true);
+    }).withFailureHandler(function (e2) { back('足せませんでした：' + e2.message); })
+      .addTodoFromWeb({ text: text, channel: ch, route: rs.value, company: ci.value.trim(), owner: os.value, due: du.value, link: li.value.trim() });
+  };
+  dr.append(f);
+  ta.focus();
 }
 function openReview(key) {
-  OPEN = null; OPEN_REV = key; DETAIL = null; render();
+  OPEN = null; OPEN_REV = key; DETAIL = null; ADDING = false; render();
   var dr = document.getElementById('drawer'); dr.textContent = ''; dr.classList.add('open');
   var x = el('button', 'x', '閉じる ×'); x.onclick = closeDetail; dr.append(x, el('div', 'empty', '読み込み中…'));
   google.script.run.withSuccessHandler(function (d) {
@@ -677,6 +755,10 @@ function renderDetail() {
     var ca = el('a', 'btn pri', 'Google Chat で開く ↗'); ca.href = d.chatLink; ca.target = '_blank'; ca.rel = 'noopener';
     top.append(ca);
   }
+  if (d.link && /^https?:\/\//.test(d.link)) {
+    var la = el('a', 'btn pri', '貼ってあるリンクを開く ↗'); la.href = d.link; la.target = '_blank'; la.rel = 'noopener noreferrer';
+    top.append(la);
+  }
   dr.append(top);
   if (d.gmail) dr.append(el('div', 'hist', '自分の受信箱（グループのメール）で探します。届いていないアカウントでは見つかりません。'));
 
@@ -697,9 +779,12 @@ function renderDetail() {
   var w = el('dl', 'why');
   why(w, '状態', d.state || '—', d.stateReason + (d.followOn ? '（追いかけの日 ' + d.followOn + '）' : ''));
   why(w, '行き先', d.route, d.routeReason);
+  if (d.hand && d.due) why(w, '期限', md(d.due), '足すときに決めた日');
   why(w, '会社', d.company || '（会社未特定）', d.company ? '手がかり：' + (d.companyBy || '—') + (d.agency ? '　代理店：' + d.agency : '')
+    : d.hand ? '足すときに会社を入れていません。'
     : '件名・本文に登録済みの会社名がなく、送信元のドメインもまだ会社とつながっていません。下の「直す」で決められます。', !d.company);
   why(w, '担当', d.owner || '未割当', d.owner ? (d.ownerBy ? '手がかり：' + d.ownerBy : '') :
+    d.hand ? '足すときに担当を決めていません。' :
     (d.route === 'セールス' ? 'このスレッドでも同じ会社のほかのやり取りでもセールスのだれも送っておらず、Zoho 商談の担当も見つかりません。' :
     'このスレッドでも同じ会社のほかのやり取りでも CS のだれも返信していません（署名から名前を読み取れないときも）。') +
     '下の「直す」で決められます。', !d.owner);
@@ -734,7 +819,7 @@ function renderDetail() {
   }
 
   // メールの流れ
-  dr.append(el('h3', null, (d.chat ? 'チャットの投稿' : 'メール') + '（新しい順・' + d.mails.length + '件）'));
+  dr.append(el('h3', null, d.hand ? '足した内容' : (d.chat ? 'チャットの投稿' : 'メール') + '（新しい順・' + d.mails.length + '件）'));
   d.mails.forEach(function (m) {
     var c = el('div', 'mail'), hh = el('div', 'h');
     hh.append(el('b', null, m.fromName || m.fromEmail), el('span', 'k', m.fromKind), el('span', 'mut', m.date.slice(5, 16)));
@@ -1083,7 +1168,8 @@ document.querySelectorAll('#todoView .seg button').forEach(function (b) {
 });
 document.getElementById('waitBtn').onclick = function () { var p = document.getElementById('waitPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '一覧を開く' : '閉じる'; };
 document.getElementById('revBtn').onclick = function () { var p = document.getElementById('revPanel'); p.hidden = !p.hidden; this.textContent = p.hidden ? '中身を見る' : '閉じる'; };
-document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && (OPEN || OPEN_REV)) closeDetail(); });
+document.getElementById('addBtn').onclick = openAdd;
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && (OPEN || OPEN_REV || ADDING)) closeDetail(); });
 // 最初のデータはページに入って届く（サーバーが入れられなかったときだけ、読みに行く）
 (function () {
   var boot = window.BOOT_DATA; window.BOOT_DATA = null;
