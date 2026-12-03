@@ -177,7 +177,7 @@ function displayRows_(sheetName, width) {
   if (RUN_ROWS_[memoKey]) return RUN_ROWS_[memoKey].slice();
   var sh = board_().getSheetByName(sheetName);
   if (!sh || sh.getLastRow() < 2) return [];
-  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, width).getDisplayValues().filter(function (r) { return r[0]; });
+  var rows = displayBlock_(sh, 2, sh.getLastRow() - 1, width).filter(function (r) { return r[0]; });
   RUN_ROWS_[memoKey] = rows;
   return rows.slice();
 }

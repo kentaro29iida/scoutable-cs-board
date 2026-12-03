@@ -193,7 +193,7 @@ function rowsWhere_(sheetName, width, colIndex, value) {
   // 近くの行どうしはまとめて1回で読む（長いスレッドのメールが日をまたいで離れていても、読む回数を少なくする）
   var out = [];
   rowBlocks_(nums, 60).forEach(function (b) {
-    var block = sh.getRange(b.first, 1, b.last - b.first + 1, width).getDisplayValues();
+    var block = displayBlock_(sh, b.first, b.last - b.first + 1, width);
     b.rows.forEach(function (n) { out.push({ rowNo: n, values: block[n - b.first] }); });
   });
   return out;
@@ -218,7 +218,40 @@ function tailRows_(sheetName, width, n) {
   var sh = board_().getSheetByName(sheetName);
   if (!sh || sh.getLastRow() < 2) return [];
   var count = Math.min(n, sh.getLastRow() - 1);
-  return sh.getRange(sh.getLastRow() - count + 1, 1, count, width).getDisplayValues().filter(function (r) { return r[0]; });
+  return displayBlock_(sh, sh.getLastRow() - count + 1, count, width).filter(function (r) { return r[0]; });
+}
+
+/**
+ * タブの一部（1列目から width 列）を、見えている文字のまま読む。
+ * タブの列が width より少ないとき（使っていない列を消して軽くしたあとで、見出しに列を足したとき）は、ない列を '' として返す。
+ */
+function displayBlock_(sh, firstRow, rowCount, width) {
+  try {
+    return sh.getRange(firstRow, 1, rowCount, width).getDisplayValues();
+  } catch (e) {
+    var has = Math.min(width, sh.getMaxColumns());
+    if (has >= width) throw e;
+    return sh.getRange(firstRow, 1, rowCount, has).getDisplayValues().map(function (r) { return padRow(r, width); });
+  }
+}
+
+/** 行を width 列になるまで '' で埋める。 */
+function padRow(row, width) {
+  var out = row.slice();
+  while (out.length < width) out.push('');
+  return out;
+}
+
+/**
+ * タブの行と列が足りなければ足す（使っていない行・列を消して軽くしたタブに、下へ書き足すときのため）。
+ * @param {GoogleAppsScript.Spreadsheet.Sheet} sh
+ * @param {number} rows 要る行の数（見出しを含む）
+ * @param {number} cols 要る列の数
+ */
+function ensureGrid_(sh, rows, cols) {
+  var maxRows = sh.getMaxRows(), maxCols = sh.getMaxColumns();
+  if (rows > maxRows) sh.insertRowsAfter(maxRows, rows - maxRows);
+  if (cols > maxCols) sh.insertColumnsAfter(maxCols, cols - maxCols);
 }
 
 /**

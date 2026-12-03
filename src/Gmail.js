@@ -138,7 +138,8 @@ function mailRow_(msg, ctx, rules, excerptLen, tz) {
   var auto = kind === SENDER_KIND.AUTO;
   return [
     msg.id, msg.threadId, date, from.email, from.name, kind,
-    rcpt.map(function (a) { return a.email; }).join('、'), Object.keys(external).join('、'),
+    // 宛先の列は、どこからも読んでいないので書かない（タブを軽くするため。列は残す。外部のドメインと届いたグループは次の列にある）
+    '', Object.keys(external).join('、'),
     groups.join('、'), subject, excluded, body.attachments || '',
     excluded ? '' : makeExcerpt(body.text, excerptLen, auto), header_(headers, 'Message-ID'),
     // 署名・フォームの「会社名」欄などから拾った会社名（自分の書いた部分が先、引用・転送の部分が後。抜粋は署名を落とすので別に残す）
@@ -178,6 +179,8 @@ function appendDataRows_(sheetName, header, rows) {
     sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold');
   }
   if (!rows.length) return;
+  // タブの下に空きがなければ、先に行を足す（使っていない行を消して軽くしてあるため）
+  ensureGrid_(sh, sh.getLastRow() + rows.length, header.length);
   // 日時が勝手に日付型にならないよう、書式を文字にしてから書く
   var range = sh.getRange(sh.getLastRow() + 1, 1, rows.length, header.length);
   range.setNumberFormat('@').setValues(safeRows_(rows));
@@ -346,7 +349,7 @@ function writeThreads_(threads) {
 /** データ_メールの全件から、データ_スレッドを作り直す（更新に失敗したあとの立て直し用）。 */
 function rebuildAllThreads_() {
   var sh = board_().getSheetByName(SHEETS.MAILS);
-  var rows = (sh && sh.getLastRow() > 1) ? sh.getRange(2, 1, sh.getLastRow() - 1, MAIL_HEADER.length).getDisplayValues() : [];
+  var rows = (sh && sh.getLastRow() > 1) ? displayBlock_(sh, 2, sh.getLastRow() - 1, MAIL_HEADER.length) : [];
   return writeThreads_(buildThreads(rows.filter(function (r) { return r[0]; }).map(mailRowToMsg_)));
 }
 
@@ -355,7 +358,7 @@ function updateThreads_(newRows) {
   var T = function (k) { return headerIndex(THREAD_HEADER, k); };
   var msgs = newRows.map(mailRowToMsg_);
   var sh = board_().getSheetByName(SHEETS.THREADS);
-  var priorRows = (sh && sh.getLastRow() > 1) ? sh.getRange(2, 1, sh.getLastRow() - 1, THREAD_HEADER.length).getDisplayValues() : [];
+  var priorRows = (sh && sh.getLastRow() > 1) ? displayBlock_(sh, 2, sh.getLastRow() - 1, THREAD_HEADER.length) : [];
   // 保管したスレッドの続きが来たら、保管から戻す（最初からのやり取りとして振り分けるため）
   var known = {};
   priorRows.forEach(function (r) { known[r[T('thread_id')]] = true; });

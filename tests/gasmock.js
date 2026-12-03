@@ -14,19 +14,39 @@ function fmt(date, pattern) {
 function makeSheet(name, rows) {
   const data = rows.map((r) => r.slice());
   const width = () => data.reduce((w, r) => Math.max(w, r.length), 0);
+  // タブの大きさ（新しいタブは 1000行 × 26列。中身がそれより大きければ中身に合わせる）
+  const grid = { rows: Math.max(1000, data.length), cols: Math.max(26, width()) };
   const sheet = {
     data,
+    grid,
     writes: 0,
     getName: () => name,
     getSheetId: () => 1,
     getLastRow: () => data.length,
     getLastColumn: () => width(),
+    getMaxRows: () => grid.rows,
+    getMaxColumns: () => grid.cols,
+    insertRowsAfter: (after, n) => { grid.rows += n; return sheet; },
+    insertColumnsAfter: (after, n) => { grid.cols += n; return sheet; },
+    deleteRows: (start, n) => {
+      if (start < 1 || start + n - 1 > grid.rows) throw new Error('行の範囲がタブの外です');
+      data.splice(start - 1, n); grid.rows -= n; sheet.writes++;
+    },
+    deleteColumns: (start, n) => {
+      if (start < 1 || start + n - 1 > grid.cols) throw new Error('列の範囲がタブの外です');
+      data.forEach((r) => { r.splice(start - 1, n); }); grid.cols -= n; sheet.writes++;
+    },
     clearContents: () => { data.length = 0; sheet.writes++; },
     setFrozenRows: () => sheet,
-    appendRow: (row) => { data.push(row.map((v) => (typeof v === 'string' && v[0] === "'" ? v.slice(1) : v))); sheet.writes++; },
+    appendRow: (row) => {
+      data.push(row.map((v) => (typeof v === 'string' && v[0] === "'" ? v.slice(1) : v)));
+      grid.rows = Math.max(grid.rows, data.length); grid.cols = Math.max(grid.cols, row.length);
+      sheet.writes++;
+    },
     getRange: (r, c, nr, nc) => {
       nr = nr || 1; nc = nc || 1;
       const read = (display) => {
+        if (c + nc - 1 > grid.cols || r + nr - 1 > grid.rows) throw new Error('範囲の座標がシートの大きさを超えています');
         const out = [];
         for (let i = 0; i < nr; i++) {
           const row = data[r - 1 + i] || [];
@@ -48,6 +68,8 @@ function makeSheet(name, rows) {
             while (data.length < r + i) data.push([]);
             row.forEach((v, j) => { data[r - 1 + i][c - 1 + j] = typeof v === 'string' && v[0] === "'" ? v.slice(1) : v; });
           });
+          grid.rows = Math.max(grid.rows, r + vals.length - 1);
+          grid.cols = Math.max(grid.cols, c + (vals[0] ? vals[0].length : 0) - 1);
           sheet.writes++;
           return range;
         },
@@ -86,6 +108,7 @@ module.exports = function gasMock(tabs, email) {
   Object.keys(tabs).forEach((n) => { sheets[n] = makeSheet(n, tabs[n]); });
   const ss = {
     getSheetByName: (n) => sheets[n] || null,
+    getSheets: () => Object.keys(sheets).map((n) => sheets[n]),
     insertSheet: (n) => (sheets[n] = makeSheet(n, [])),
   };
   const props = {};

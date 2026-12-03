@@ -184,7 +184,7 @@ function restoreArchivedThreads(threadIds) {
   var found = [];
   ids.forEach(function (r, i) { if (want[r[0]]) found.push(i + 2); });
   if (!found.length) return [];
-  var threads = found.map(function (rowNo) { return sh.getRange(rowNo, 1, 1, THREAD_HEADER.length).getDisplayValues()[0]; });
+  var threads = found.map(function (rowNo) { return displayBlock_(sh, rowNo, 1, THREAD_HEADER.length)[0]; });
   var M = function (k) { return headerIndex(MAIL_HEADER, k); };
   threads.forEach(function (t) {
     var mails = rowsWhere_(ARCHIVE_SHEETS.MAILS, MAIL_HEADER.length, M('thread_id'), t[TH('thread_id')])

@@ -76,6 +76,9 @@ function scheduledSheets() {
     var props = PropertiesService.getScriptProperties();
     // 1日1回、終わって日がたったスレッドのメールを保管のタブへ移す（毎回読むデータ_メールを小さく保つ）
     var archived = runStep_('古いメールの保管', archiveOldMailDaily).message;
+    // 1日1回、古い処理ログ・自動の記録と、使っていない行・列を消す（スプレッドシートを軽く保つ）
+    var slim = runStep_('タブを軽くする', slimBoardDaily).message;
+    if (slim) archived = (archived ? archived + ' ／ ' : '') + slim;
     // 「追いかけ」は時間がたつだけで変わるので、やることの更新は毎回する
     var todo = (archived ? archived + ' ／ ' : '') + runStep_('やることの更新', buildTodoTab).message;
     // 決定報告：平日の日中は scheduledDecisions が細かく読むので、ここでは時間外の分だけ読む
