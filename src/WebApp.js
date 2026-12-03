@@ -948,7 +948,7 @@ function pipelinePayload_(settings, tz) {
   // 媒体の書き方をそろえる（設定_媒体）
   var aliases = {};
   if (hasTab_(SHEETS.MEDIA)) {
-    readTable_(SHEETS.MEDIA).forEach(function (r) { if (r[0] && r[1]) aliases[mediaKey_(r[0])] = String(r[1]).trim(); });
+    readTable_(SHEETS.MEDIA).forEach(function (r) { if (r[0] && r[1]) aliases[mediaKey(r[0])] = String(r[1]).trim(); });
   }
   var withMedia = function (rows) { rows.forEach(function (r) { r.media = normalizeMediaList(r.media, aliases); }); return rows; };
   var contractRows = withMedia(rowsAsObjects_(SHEETS.CONTRACTS, CONTRACT_HEADER, tz));

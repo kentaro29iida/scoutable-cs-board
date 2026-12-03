@@ -10,10 +10,12 @@ var LEGAL_FORM_RE = /(株式会社|有限会社|合同会社|一般社団法人|
  * 会社名欄を分解する。
  * @param {string} raw 受注シート I 列の値
  * @param {function(string):?Object} findAgency 名前から代理店を引く関数（なければ null）
+ * @param {function(string):boolean=} isMedia 言葉が媒体名かを答える関数（設定_媒体から。なければ見ない）。
+ *   「株式会社Ｘ OfferBox」のように、英字の社名のうしろに書かれた媒体名を社名に含めないために使う
  * @return {{company:string, operator:string, agencyHint:string, subAgency:string,
  *           forAgent:boolean, added:boolean, selfUse:boolean, resale:boolean, notes:string[]}}
  */
-function parseCompanyCell(raw, findAgency) {
+function parseCompanyCell(raw, findAgency, isMedia) {
   findAgency = findAgency || function () { return null; };
   var out = { company: '', operator: '', agencyHint: '', subAgency: '',
               forAgent: false, added: false, selfUse: false, resale: false, successFee: false, notes: [] };
@@ -24,6 +26,9 @@ function parseCompanyCell(raw, findAgency) {
   if (/^\[追加\]/.test(s)) out.added = true;
   if (/^\[成果報酬\]/.test(s)) out.successFee = true;
   s = s.replace(/\[for ?AG\]|\(for ?AGENT\)|^\[追加\]|^\[成果報酬\]/gi, '').replace(ORDER_MARKS_RE, '').trim();
+
+  // かっこより前の部分（「株式会社Ｘ Ｙ(代理店:…)」の「株式会社Ｘ Ｙ」）。英字の社名がどこまでかを決めるのに使う
+  var head = s.split('(')[0];
 
   // かっこの中身を取り出して意味ごとに振り分ける
   var groups = [];
@@ -76,12 +81,12 @@ function parseCompanyCell(raw, findAgency) {
   // かっこの外の「Ｘ 内部利用：Ｙ」（古い形式）。「Ｘ 内部利用エンドＹ」のように「：」がない書き方も読む
   var outside = s.match(/^(.*?)\s*内部利用\s*(?:エンド(?:ユーザー)?\s*[:：]?|[:：])\s*(.+)$/);
   if (outside) {
-    out.operator = firstCompanyToken_(outside[1]);
-    out.company = firstCompanyToken_(outside[2]);
+    out.operator = firstCompanyToken_(outside[1], null, isMedia);
+    out.company = firstCompanyToken_(outside[2], null, isMedia);
     return finish_(out);
   }
 
-  var base = firstCompanyToken_(s);
+  var base = firstCompanyToken_(s, head, isMedia);
   if (out.operator === 'pending') {
     out.operator = base;
     if (!out.company) out.company = base;
@@ -91,16 +96,53 @@ function parseCompanyCell(raw, findAgency) {
   return finish_(out);
 }
 
-/** 先頭の会社名だけを取り出す（後ろに続く媒体名やメモを落とす）。 */
-function firstCompanyToken_(s) {
-  var t = cleanText(s).replace(/(株式会社)+/g, '株式会社')
+/** 会社名の書き方をそろえる（重なった法人格、法人格のあとの空白、「/」「※」より後ろを落とす）。 */
+function companyTextNorm_(s) {
+  return cleanText(s).replace(/(株式会社)+/g, '株式会社')
     .replace(/^(株式会社|有限会社|合同会社)\s+/, '$1')
     .split(/[\/／※]/)[0].trim();
+}
+
+/**
+ * 「株式会社RITA Partners」のように、法人格のあとに英字の言葉が空白をはさんで続く社名を、1つの名前として返す。
+ * どこまでが社名かを決められるときだけ返す（決められなければ ''）：
+ *   - 文の終わりまで英字の言葉だけ（「株式会社RITA Partners」）
+ *   - 英字の言葉のあとに「、」や媒体名が来る（「株式会社Ｘ Ｙ OfferBox, 3ヶ月」→「株式会社Ｘ Ｙ」）
+ * 英字の言葉のあとに日本語のメモや日付が続くもの（「株式会社Ｘ Ｙ 月末基準」）は決められない。
+ * @param {string} t そろえた文（companyTextNorm_ の結果）
+ * @param {string} form 先頭の法人格
+ * @param {function(string):boolean=} isMedia
+ */
+function spacedLatinName_(t, form, isMedia) {
+  if (t.indexOf(form) !== 0) return '';
+  var toks = t.slice(form.length).trim().split(' '), words = [], sure = false;
+  for (var i = 0; i < toks.length; i++) {
+    var w = toks[i].split(/[,、，]/)[0], cut = w !== toks[i];
+    if (i && isMedia && (isMedia(w) || (i + 1 < toks.length && isMedia(w + toks[i + 1].split(/[,、，]/)[0])))) { sure = true; break; }
+    if (!/^[A-Za-z][A-Za-z0-9&.]*$/.test(w)) break;
+    if (words.length === 4) return ''; // 英字の言葉が長く続くのは社名ではなく英文
+    words.push(w);
+    if (cut || i === toks.length - 1) { sure = true; break; }
+  }
+  return sure && words.length ? form + words.join(' ') : '';
+}
+
+/**
+ * 先頭の会社名だけを取り出す（後ろに続く媒体名やメモを落とす）。
+ * @param {string} s かっこを除いた文
+ * @param {?string} head かっこより前の部分（なければ s の全部で見る）
+ * @param {function(string):boolean=} isMedia
+ */
+function firstCompanyToken_(s, head, isMedia) {
+  var t = companyTextNorm_(s);
   if (!t) return '';
   var m = t.match(LEGAL_FORM_RE);
   if (m) {
     var idx = t.indexOf(m[0]);
     if (idx === 0) {
+      // 「株式会社RITA Partners」「株式会社RITA Partners(代理店:…)」：英字の言葉が空白をはさんで続く社名
+      var spaced = spacedLatinName_(head == null ? t : companyTextNorm_(head), m[0], isMedia);
+      if (spaced) return spaced;
       // 「株式会社ＸＹＺ 媒体…」：法人格のあとの最初の空白まで
       var rest = t.slice(m[0].length).trim();
       return (m[0] + rest.split(' ')[0]).trim();

@@ -507,21 +507,21 @@ function contractCard_(r, type, line, date) {
  * 媒体の書き方をそろえる（設定_媒体の対応表）。「offerbox;doda_campus」「OfferBox、dodaキャンパス」→「OfferBox・dodaキャンパス」。
  * 大文字・小文字、空白の違いは気にしない。対応表にない書き方はそのまま出す。
  * @param {string} text
- * @param {Object<string,string>} aliases 書き方の照合の形（mediaKey_）→ 画面に出す名前
+ * @param {Object<string,string>} aliases 書き方の照合の形（mediaKey）→ 画面に出す名前
  */
 function normalizeMediaList(text, aliases) {
   var seen = {}, out = [];
   String(text || '').split(/[;、,，・\/]/).forEach(function (m) {
     m = cleanText(m);
     if (!m) return;
-    var name = aliases[mediaKey_(m)] || m;
+    var name = aliases[mediaKey(m)] || m;
     if (!seen[name]) { seen[name] = true; out.push(name); }
   });
   return out.join('・');
 }
 
 /** 媒体の書き方の照合の形（NFKC・小文字・空白なし）。 */
-function mediaKey_(s) {
+function mediaKey(s) {
   return cleanText(s).toLowerCase().replace(/\s+/g, '');
 }
 

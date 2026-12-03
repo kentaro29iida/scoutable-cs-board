@@ -302,6 +302,9 @@ function ownText(body) {
 
 var HINT_FORM_RE_ = '(?:株式会社|有限会社|合同会社|合資会社|一般社団法人|一般財団法人|公益社団法人|公益財団法人|社会福祉法人|医療法人社団|医療法人財団|医療法人|学校法人|\\(株\\)|\\(有\\))';
 var HINT_NAME_CH_ = '[^\\s¶、。,:;「」『』【】()\\[\\]<>|/"\'*＊※!?・─━—–=＝~〜_-]';
+/** 英字だけの名前（「RITA」）と、そのうしろに空白をはさんで続く英字の言葉（「 Partners」）。続きは3語まで。 */
+var HINT_LATIN_RE_ = /^[A-Za-z][A-Za-z0-9&.]*$/;
+var HINT_LATIN_MORE_RE_ = /^((?: [A-Za-z][A-Za-z0-9&.]*){1,3})(?= ?(?:様|さま|御中|殿)|[)\]】」』]| ?¶|$)/;
 /** 会社名に見えても会社名ではない言葉（文の決まり文句）。 */
 var HINT_NOT_NAME_RE_ = /^(会社名|弊社|貴社|御社|当社|同社|各社|関連会社|親会社|子会社|グループ会社)$/;
 
@@ -347,7 +350,7 @@ function companyHints(text) {
   }
   // 後ろに法人格（「ミナト株式会社」）を先に探し、その法人格の位置を覚える。
   // 「ミナト株式会社 山田様」の「株式会社 山田」を、前に法人格のある名前として拾わないため
-  var used = {};
+  var used = {}, joined = [];
   re = new RegExp('(' + HINT_NAME_CH_ + '{1,25})\\s?(' + HINT_FORM_RE_ + ')', 'g');
   while ((m = re.exec(t))) {
     var name = m[1];
@@ -358,6 +361,14 @@ function companyHints(text) {
   re = new RegExp(HINT_FORM_RE_ + '\\s?(' + HINT_NAME_CH_ + '{1,25})', 'g');
   while ((m = re.exec(t))) {
     if (used[m.index]) continue;
+    // 「株式会社RITA Partners様」：英字の言葉が空白をはさんで続く社名。うしろが「様」「御中」や行の終わりのときだけ
+    // 1つの名前にする（「株式会社ミナト 山田様」の人の名前や、「株式会社ABC OfferBox のご利用」の媒体名を巻き込まないため）
+    var more = HINT_LATIN_RE_.test(m[1]) ? t.slice(re.lastIndex).match(HINT_LATIN_MORE_RE_) : null;
+    if (more) {
+      add(m[0].replace(/\s/g, '') + more[1], '法人格つき', m.index);
+      joined.push([re.lastIndex, re.lastIndex + more[1].length]);
+      continue;
+    }
     add(m[0].replace(/\s/g, ''), '法人格つき', m.index);
   }
   re = new RegExp('(?:^|[\\s。、¶])(' + HINT_NAME_CH_ + '{2,20})(?:の|\\s)([一-龥]{1,4})(?:です|でございます|と申します)', 'g');
@@ -366,7 +377,12 @@ function companyHints(text) {
     add(m[1], '名乗り', m.index);
   }
   re = /(?:^|[\s。、¶「])([ァ-ヶーA-Za-z0-9&＆]{3,20})(?:様|さま)/g;
-  while ((m = re.exec(t))) add(m[1], '様つき', m.index);
+  while ((m = re.exec(t))) {
+    // 「株式会社RITA Partners様」の「Partners」は、上で社名の一部として拾ってあるので、別の名前にしない
+    var at = m.index;
+    if (joined.some(function (j) { return at >= j[0] && at < j[1]; })) continue;
+    add(m[1], '様つき', m.index);
+  }
   return found.sort(function (a, b) { return a.at - b.at; }).map(function (h) { return { name: h.name, by: h.by }; });
 }
 

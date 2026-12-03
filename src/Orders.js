@@ -27,6 +27,7 @@ function importOrders() {
 
     var agencies = getAgencyIndex();
     var find = function (t) { return lookupAgency(agencies, t); };
+    var isMedia = getMediaCheck();
     var out = [], skippedAgent = 0, skippedBlank = 0;
 
     values.forEach(function (r, i) {
@@ -35,7 +36,7 @@ function importOrders() {
       if (!date && !raw) return;
       // 会社名欄が空の行（末尾の 2099/12/31 の見本行など）は追うものがないので飛ばす
       if (!cleanText(raw)) { skippedBlank++; return; }
-      var p = parseCompanyCell(raw, find);
+      var p = parseCompanyCell(raw, find, isMedia);
       if (p.forAgent || String(r[6]).toUpperCase() === 'TRUE') { skippedAgent++; return; }
 
       var agencyRaw = cleanText(r[9]);

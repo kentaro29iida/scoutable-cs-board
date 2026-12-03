@@ -86,3 +86,20 @@ function requireSetting_(settings, key) {
 function getAgencyIndex() {
   return buildAgencyIndex(readTable_(SHEETS.AGENCIES));
 }
+
+/**
+ * 言葉が媒体名かを答える関数を返す（設定_媒体の「書き方」と「画面に出す名前」。大文字・小文字、空白の違いは気にしない）。
+ * 会社名欄の「株式会社Ｘ OfferBox」のように、英字の社名のうしろに書かれた媒体名を社名に含めないために使う。
+ */
+function getMediaCheck() {
+  return mediaCheckOf(hasTab_(SHEETS.MEDIA) ? readTable_(SHEETS.MEDIA) : []);
+}
+
+/** 設定_媒体の行 [書き方, 画面に出す名前] から、媒体名かを答える関数を作る（純粋関数）。 */
+function mediaCheckOf(rows) {
+  var keys = {};
+  (rows || []).forEach(function (r) {
+    [r[0], r[1]].forEach(function (v) { var k = mediaKey(v); if (k) keys[k] = true; });
+  });
+  return function (word) { return !!keys[mediaKey(word)]; };
+}

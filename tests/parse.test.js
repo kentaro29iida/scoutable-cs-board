@@ -69,3 +69,43 @@ test('照合キー', () => {
   assert.strictEqual(g.nameKey('株式会社ミナト・商事'), g.nameKey('ミナト商事（株）'));
   assert.strictEqual(g.nameKey('ＡＢＣ株式会社'), 'abc');
 });
+
+test('英字の社名が空白をはさんで続く形（「株式会社Ｘ Ｙ」）：どこまでが社名か決められるときだけ1つの名前にする', () => {
+  const isMedia = g.mediaCheckOf([['offerbox', 'OfferBox'], ['ambi', 'AMBI'], ['doda_direct', 'dodaダイレクト']]);
+  const name = (raw) => g.parseCompanyCell(raw, find, isMedia);
+  // 文の終わりまで、または かっこの前まで が英字の言葉だけ
+  assert.strictEqual(name('株式会社KAKUU Partners').company, '株式会社KAKUU Partners');
+  assert.strictEqual(name('[成果報酬]株式会社KAKUU senior').company, '株式会社KAKUU senior');
+  assert.strictEqual(name('株式会社 KAKUU Partners').company, '株式会社KAKUU Partners');
+  const a = name('株式会社KAKUU Partners(代理店:サンプル) 42,000円 OfferBox(2026/9/9 〜 2026/12/7)');
+  assert.strictEqual(a.company, '株式会社KAKUU Partners');
+  assert.strictEqual(a.agencyHint, 'サンプル');
+  assert.strictEqual(name('株式会社KAKUU Works (OfferBox)自社採用').company, '株式会社KAKUU Works');
+  assert.strictEqual(name('株式会社KAKUU X(無(直販)) OfferBox(2026/10/22~2027/1/21)').company, '株式会社KAKUU X');
+  // うしろが媒体名や「、」なら、社名はその前まで
+  assert.strictEqual(name('株式会社KAKUU X AMBI,月末基準, 初月日割り').company, '株式会社KAKUU X');
+  assert.strictEqual(name('株式会社KAKUU OfferBox 3ヶ月分, 2026/3/1-2026/5/31').company, '株式会社KAKUU');
+  assert.strictEqual(name('株式会社KAKUU OfferBox').company, '株式会社KAKUU');
+  assert.strictEqual(name('株式会社KAKUU Works, 2026/3/1-2026/5/31').company, '株式会社KAKUU Works');
+  // 内部利用の利用企業も同じ
+  const b = name('株式会社サンプル 内部利用エンド株式会社KAKUU Works');
+  assert.strictEqual(b.company, '株式会社KAKUU Works');
+  assert.strictEqual(b.operator, '株式会社サンプル');
+  assert.strictEqual(name('株式会社サンプル 内部利用エンド株式会社KAKUU dodaダイレクト, 2026/7/30~2026/10/29').company, '株式会社KAKUU');
+  // 英字のあとに日本語のメモや日付が続くと決められないので、これまでどおり最初の言葉まで
+  assert.strictEqual(name('株式会社KAKUU Works 月末基準').company, '株式会社KAKUU');
+  assert.strictEqual(name('株式会社KAKUU Works 2026/5/19').company, '株式会社KAKUU');
+  assert.strictEqual(name('株式会社ミナト 山田様').company, '株式会社ミナト');
+  // 空白のある書き方と、ない書き方は同じ照合キーになる
+  assert.strictEqual(g.nameKey(name('株式会社KAKUU Partners').company), g.nameKey('株式会社KAKUUPartners'));
+});
+
+test('媒体名かどうか（設定_媒体の書き方と画面に出す名前。大文字・小文字、空白は気にしない）', () => {
+  const isMedia = g.mediaCheckOf([['offerbox', 'OfferBox'], ['doda_direct', 'dodaダイレクト'], ['', '']]);
+  assert.strictEqual(isMedia('OFFERBOX'), true);
+  assert.strictEqual(isMedia('Offer Box'), true);
+  assert.strictEqual(isMedia('dodaダイレクト'), true);
+  assert.strictEqual(isMedia('Partners'), false);
+  assert.strictEqual(isMedia(''), false);
+  assert.strictEqual(g.mediaCheckOf([])('OfferBox'), false);
+});

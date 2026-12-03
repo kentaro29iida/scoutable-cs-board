@@ -410,14 +410,15 @@ function billingColumns_(header) {
 
 /**
  * 請求シートの1行を読み替える（純粋関数）。
+ * @param {function(string):boolean=} isMedia 言葉が媒体名かを答える関数（会社名のうしろの媒体名を社名に含めない）
  * @return {?Array} BILLING_HEADER の並び。ID のない行は null。
  */
-function billingRecord(r, rowNo, cols, find, tz, gapDays) {
+function billingRecord(r, rowNo, cols, find, tz, gapDays, isMedia) {
   var id = cleanText(r[cols.id]);
   if (!/^B-\d+/.test(id)) return null;
   var raw = String(r[cols.name] || '');
   var firstLine = raw.split(/\r?\n/)[0];
-  var p = parseCompanyCell(firstLine, find);
+  var p = parseCompanyCell(firstLine, find, isMedia);
   var agencyRaw = cleanText(r[cols.agency]);
   var agency = find(agencyRaw) || (p.agencyHint && find(p.agencyHint)) || null;
 
@@ -462,9 +463,10 @@ function importBilling() {
 
     var agencies = getAgencyIndex();
     var find = function (t) { return lookupAgency(agencies, t); };
+    var isMedia = getMediaCheck();
     var out = [];
     for (var i = 1; i < values.length; i++) {
-      var rec = billingRecord(values[i], i + 1, cols, find, tz, gapDays);
+      var rec = billingRecord(values[i], i + 1, cols, find, tz, gapDays, isMedia);
       if (rec) out.push(rec);
     }
 
@@ -987,21 +989,21 @@ function contractCard_(r, type, line, date) {
  * 媒体の書き方をそろえる（設定_媒体の対応表）。「offerbox;doda_campus」「OfferBox、dodaキャンパス」→「OfferBox・dodaキャンパス」。
  * 大文字・小文字、空白の違いは気にしない。対応表にない書き方はそのまま出す。
  * @param {string} text
- * @param {Object<string,string>} aliases 書き方の照合の形（mediaKey_）→ 画面に出す名前
+ * @param {Object<string,string>} aliases 書き方の照合の形（mediaKey）→ 画面に出す名前
  */
 function normalizeMediaList(text, aliases) {
   var seen = {}, out = [];
   String(text || '').split(/[;、,，・\/]/).forEach(function (m) {
     m = cleanText(m);
     if (!m) return;
-    var name = aliases[mediaKey_(m)] || m;
+    var name = aliases[mediaKey(m)] || m;
     if (!seen[name]) { seen[name] = true; out.push(name); }
   });
   return out.join('・');
 }
 
 /** 媒体の書き方の照合の形（NFKC・小文字・空白なし）。 */
-function mediaKey_(s) {
+function mediaKey(s) {
   return cleanText(s).toLowerCase().replace(/\s+/g, '');
 }
 
@@ -1543,6 +1545,23 @@ function requireSetting_(settings, key) {
 /** 設定_代理店から代理店の索引を作る。 */
 function getAgencyIndex() {
   return buildAgencyIndex(readTable_(SHEETS.AGENCIES));
+}
+
+/**
+ * 言葉が媒体名かを答える関数を返す（設定_媒体の「書き方」と「画面に出す名前」。大文字・小文字、空白の違いは気にしない）。
+ * 会社名欄の「株式会社Ｘ OfferBox」のように、英字の社名のうしろに書かれた媒体名を社名に含めないために使う。
+ */
+function getMediaCheck() {
+  return mediaCheckOf(hasTab_(SHEETS.MEDIA) ? readTable_(SHEETS.MEDIA) : []);
+}
+
+/** 設定_媒体の行 [書き方, 画面に出す名前] から、媒体名かを答える関数を作る（純粋関数）。 */
+function mediaCheckOf(rows) {
+  var keys = {};
+  (rows || []).forEach(function (r) {
+    [r[0], r[1]].forEach(function (v) { var k = mediaKey(v); if (k) keys[k] = true; });
+  });
+  return function (word) { return !!keys[mediaKey(word)]; };
 }
 
 // ===== Contracts.js =====
@@ -3011,6 +3030,9 @@ function ownText(body) {
 
 var HINT_FORM_RE_ = '(?:株式会社|有限会社|合同会社|合資会社|一般社団法人|一般財団法人|公益社団法人|公益財団法人|社会福祉法人|医療法人社団|医療法人財団|医療法人|学校法人|\\(株\\)|\\(有\\))';
 var HINT_NAME_CH_ = '[^\\s¶、。,:;「」『』【】()\\[\\]<>|/"\'*＊※!?・─━—–=＝~〜_-]';
+/** 英字だけの名前（「RITA」）と、そのうしろに空白をはさんで続く英字の言葉（「 Partners」）。続きは3語まで。 */
+var HINT_LATIN_RE_ = /^[A-Za-z][A-Za-z0-9&.]*$/;
+var HINT_LATIN_MORE_RE_ = /^((?: [A-Za-z][A-Za-z0-9&.]*){1,3})(?= ?(?:様|さま|御中|殿)|[)\]】」』]| ?¶|$)/;
 /** 会社名に見えても会社名ではない言葉（文の決まり文句）。 */
 var HINT_NOT_NAME_RE_ = /^(会社名|弊社|貴社|御社|当社|同社|各社|関連会社|親会社|子会社|グループ会社)$/;
 
@@ -3056,7 +3078,7 @@ function companyHints(text) {
   }
   // 後ろに法人格（「ミナト株式会社」）を先に探し、その法人格の位置を覚える。
   // 「ミナト株式会社 山田様」の「株式会社 山田」を、前に法人格のある名前として拾わないため
-  var used = {};
+  var used = {}, joined = [];
   re = new RegExp('(' + HINT_NAME_CH_ + '{1,25})\\s?(' + HINT_FORM_RE_ + ')', 'g');
   while ((m = re.exec(t))) {
     var name = m[1];
@@ -3067,6 +3089,14 @@ function companyHints(text) {
   re = new RegExp(HINT_FORM_RE_ + '\\s?(' + HINT_NAME_CH_ + '{1,25})', 'g');
   while ((m = re.exec(t))) {
     if (used[m.index]) continue;
+    // 「株式会社RITA Partners様」：英字の言葉が空白をはさんで続く社名。うしろが「様」「御中」や行の終わりのときだけ
+    // 1つの名前にする（「株式会社ミナト 山田様」の人の名前や、「株式会社ABC OfferBox のご利用」の媒体名を巻き込まないため）
+    var more = HINT_LATIN_RE_.test(m[1]) ? t.slice(re.lastIndex).match(HINT_LATIN_MORE_RE_) : null;
+    if (more) {
+      add(m[0].replace(/\s/g, '') + more[1], '法人格つき', m.index);
+      joined.push([re.lastIndex, re.lastIndex + more[1].length]);
+      continue;
+    }
     add(m[0].replace(/\s/g, ''), '法人格つき', m.index);
   }
   re = new RegExp('(?:^|[\\s。、¶])(' + HINT_NAME_CH_ + '{2,20})(?:の|\\s)([一-龥]{1,4})(?:です|でございます|と申します)', 'g');
@@ -3075,7 +3105,12 @@ function companyHints(text) {
     add(m[1], '名乗り', m.index);
   }
   re = /(?:^|[\s。、¶「])([ァ-ヶーA-Za-z0-9&＆]{3,20})(?:様|さま)/g;
-  while ((m = re.exec(t))) add(m[1], '様つき', m.index);
+  while ((m = re.exec(t))) {
+    // 「株式会社RITA Partners様」の「Partners」は、上で社名の一部として拾ってあるので、別の名前にしない
+    var at = m.index;
+    if (joined.some(function (j) { return at >= j[0] && at < j[1]; })) continue;
+    add(m[1], '様つき', m.index);
+  }
   return found.sort(function (a, b) { return a.at - b.at; }).map(function (h) { return { name: h.name, by: h.by }; });
 }
 
@@ -3177,10 +3212,12 @@ var LEGAL_FORM_RE = /(株式会社|有限会社|合同会社|一般社団法人|
  * 会社名欄を分解する。
  * @param {string} raw 受注シート I 列の値
  * @param {function(string):?Object} findAgency 名前から代理店を引く関数（なければ null）
+ * @param {function(string):boolean=} isMedia 言葉が媒体名かを答える関数（設定_媒体から。なければ見ない）。
+ *   「株式会社Ｘ OfferBox」のように、英字の社名のうしろに書かれた媒体名を社名に含めないために使う
  * @return {{company:string, operator:string, agencyHint:string, subAgency:string,
  *           forAgent:boolean, added:boolean, selfUse:boolean, resale:boolean, notes:string[]}}
  */
-function parseCompanyCell(raw, findAgency) {
+function parseCompanyCell(raw, findAgency, isMedia) {
   findAgency = findAgency || function () { return null; };
   var out = { company: '', operator: '', agencyHint: '', subAgency: '',
               forAgent: false, added: false, selfUse: false, resale: false, successFee: false, notes: [] };
@@ -3191,6 +3228,9 @@ function parseCompanyCell(raw, findAgency) {
   if (/^\[追加\]/.test(s)) out.added = true;
   if (/^\[成果報酬\]/.test(s)) out.successFee = true;
   s = s.replace(/\[for ?AG\]|\(for ?AGENT\)|^\[追加\]|^\[成果報酬\]/gi, '').replace(ORDER_MARKS_RE, '').trim();
+
+  // かっこより前の部分（「株式会社Ｘ Ｙ(代理店:…)」の「株式会社Ｘ Ｙ」）。英字の社名がどこまでかを決めるのに使う
+  var head = s.split('(')[0];
 
   // かっこの中身を取り出して意味ごとに振り分ける
   var groups = [];
@@ -3243,12 +3283,12 @@ function parseCompanyCell(raw, findAgency) {
   // かっこの外の「Ｘ 内部利用：Ｙ」（古い形式）。「Ｘ 内部利用エンドＹ」のように「：」がない書き方も読む
   var outside = s.match(/^(.*?)\s*内部利用\s*(?:エンド(?:ユーザー)?\s*[:：]?|[:：])\s*(.+)$/);
   if (outside) {
-    out.operator = firstCompanyToken_(outside[1]);
-    out.company = firstCompanyToken_(outside[2]);
+    out.operator = firstCompanyToken_(outside[1], null, isMedia);
+    out.company = firstCompanyToken_(outside[2], null, isMedia);
     return finish_(out);
   }
 
-  var base = firstCompanyToken_(s);
+  var base = firstCompanyToken_(s, head, isMedia);
   if (out.operator === 'pending') {
     out.operator = base;
     if (!out.company) out.company = base;
@@ -3258,16 +3298,53 @@ function parseCompanyCell(raw, findAgency) {
   return finish_(out);
 }
 
-/** 先頭の会社名だけを取り出す（後ろに続く媒体名やメモを落とす）。 */
-function firstCompanyToken_(s) {
-  var t = cleanText(s).replace(/(株式会社)+/g, '株式会社')
+/** 会社名の書き方をそろえる（重なった法人格、法人格のあとの空白、「/」「※」より後ろを落とす）。 */
+function companyTextNorm_(s) {
+  return cleanText(s).replace(/(株式会社)+/g, '株式会社')
     .replace(/^(株式会社|有限会社|合同会社)\s+/, '$1')
     .split(/[\/／※]/)[0].trim();
+}
+
+/**
+ * 「株式会社RITA Partners」のように、法人格のあとに英字の言葉が空白をはさんで続く社名を、1つの名前として返す。
+ * どこまでが社名かを決められるときだけ返す（決められなければ ''）：
+ *   - 文の終わりまで英字の言葉だけ（「株式会社RITA Partners」）
+ *   - 英字の言葉のあとに「、」や媒体名が来る（「株式会社Ｘ Ｙ OfferBox, 3ヶ月」→「株式会社Ｘ Ｙ」）
+ * 英字の言葉のあとに日本語のメモや日付が続くもの（「株式会社Ｘ Ｙ 月末基準」）は決められない。
+ * @param {string} t そろえた文（companyTextNorm_ の結果）
+ * @param {string} form 先頭の法人格
+ * @param {function(string):boolean=} isMedia
+ */
+function spacedLatinName_(t, form, isMedia) {
+  if (t.indexOf(form) !== 0) return '';
+  var toks = t.slice(form.length).trim().split(' '), words = [], sure = false;
+  for (var i = 0; i < toks.length; i++) {
+    var w = toks[i].split(/[,、，]/)[0], cut = w !== toks[i];
+    if (i && isMedia && (isMedia(w) || (i + 1 < toks.length && isMedia(w + toks[i + 1].split(/[,、，]/)[0])))) { sure = true; break; }
+    if (!/^[A-Za-z][A-Za-z0-9&.]*$/.test(w)) break;
+    if (words.length === 4) return ''; // 英字の言葉が長く続くのは社名ではなく英文
+    words.push(w);
+    if (cut || i === toks.length - 1) { sure = true; break; }
+  }
+  return sure && words.length ? form + words.join(' ') : '';
+}
+
+/**
+ * 先頭の会社名だけを取り出す（後ろに続く媒体名やメモを落とす）。
+ * @param {string} s かっこを除いた文
+ * @param {?string} head かっこより前の部分（なければ s の全部で見る）
+ * @param {function(string):boolean=} isMedia
+ */
+function firstCompanyToken_(s, head, isMedia) {
+  var t = companyTextNorm_(s);
   if (!t) return '';
   var m = t.match(LEGAL_FORM_RE);
   if (m) {
     var idx = t.indexOf(m[0]);
     if (idx === 0) {
+      // 「株式会社RITA Partners」「株式会社RITA Partners(代理店:…)」：英字の言葉が空白をはさんで続く社名
+      var spaced = spacedLatinName_(head == null ? t : companyTextNorm_(head), m[0], isMedia);
+      if (spaced) return spaced;
       // 「株式会社ＸＹＺ 媒体…」：法人格のあとの最初の空白まで
       var rest = t.slice(m[0].length).trim();
       return (m[0] + rest.split(' ')[0]).trim();
@@ -3359,6 +3436,7 @@ function importOrders() {
 
     var agencies = getAgencyIndex();
     var find = function (t) { return lookupAgency(agencies, t); };
+    var isMedia = getMediaCheck();
     var out = [], skippedAgent = 0, skippedBlank = 0;
 
     values.forEach(function (r, i) {
@@ -3367,7 +3445,7 @@ function importOrders() {
       if (!date && !raw) return;
       // 会社名欄が空の行（末尾の 2099/12/31 の見本行など）は追うものがないので飛ばす
       if (!cleanText(raw)) { skippedBlank++; return; }
-      var p = parseCompanyCell(raw, find);
+      var p = parseCompanyCell(raw, find, isMedia);
       if (p.forAgent || String(r[6]).toUpperCase() === 'TRUE') { skippedAgent++; return; }
 
       var agencyRaw = cleanText(r[9]);
@@ -7356,7 +7434,7 @@ function pipelinePayload_(settings, tz) {
   // 媒体の書き方をそろえる（設定_媒体）
   var aliases = {};
   if (hasTab_(SHEETS.MEDIA)) {
-    readTable_(SHEETS.MEDIA).forEach(function (r) { if (r[0] && r[1]) aliases[mediaKey_(r[0])] = String(r[1]).trim(); });
+    readTable_(SHEETS.MEDIA).forEach(function (r) { if (r[0] && r[1]) aliases[mediaKey(r[0])] = String(r[1]).trim(); });
   }
   var withMedia = function (rows) { rows.forEach(function (r) { r.media = normalizeMediaList(r.media, aliases); }); return rows; };
   var contractRows = withMedia(rowsAsObjects_(SHEETS.CONTRACTS, CONTRACT_HEADER, tz));

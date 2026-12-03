@@ -28,14 +28,15 @@ function billingColumns_(header) {
 
 /**
  * 請求シートの1行を読み替える（純粋関数）。
+ * @param {function(string):boolean=} isMedia 言葉が媒体名かを答える関数（会社名のうしろの媒体名を社名に含めない）
  * @return {?Array} BILLING_HEADER の並び。ID のない行は null。
  */
-function billingRecord(r, rowNo, cols, find, tz, gapDays) {
+function billingRecord(r, rowNo, cols, find, tz, gapDays, isMedia) {
   var id = cleanText(r[cols.id]);
   if (!/^B-\d+/.test(id)) return null;
   var raw = String(r[cols.name] || '');
   var firstLine = raw.split(/\r?\n/)[0];
-  var p = parseCompanyCell(firstLine, find);
+  var p = parseCompanyCell(firstLine, find, isMedia);
   var agencyRaw = cleanText(r[cols.agency]);
   var agency = find(agencyRaw) || (p.agencyHint && find(p.agencyHint)) || null;
 
@@ -80,9 +81,10 @@ function importBilling() {
 
     var agencies = getAgencyIndex();
     var find = function (t) { return lookupAgency(agencies, t); };
+    var isMedia = getMediaCheck();
     var out = [];
     for (var i = 1; i < values.length; i++) {
-      var rec = billingRecord(values[i], i + 1, cols, find, tz, gapDays);
+      var rec = billingRecord(values[i], i + 1, cols, find, tz, gapDays, isMedia);
       if (rec) out.push(rec);
     }
 

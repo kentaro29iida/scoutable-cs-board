@@ -248,6 +248,22 @@ test('会社名の手がかり：署名・名乗り・フォームの会社名�
   assert.deepStrictEqual(names('貴社のご担当者様 弊社株式会社にて'), []);
 });
 
+test('会社名の手がかり：英字の社名が空白をはさんで続く形（「株式会社Ｘ Ｙ様」）は1つの名前にする', () => {
+  const names = (t) => J(g.companyHints(t).map((h) => h.name));
+  // うしろが「様」「御中」・行の終わり・閉じかっこのとき
+  assert.deepStrictEqual(names('【二次代理店登録新規申込】株式会社サンプル代理店様経由・株式会社KAKUU Partners様'),
+    ['株式会社サンプル代理店', '株式会社KAKUU Partners']);
+  assert.deepStrictEqual(names('株式会社 KAKUU Partners 御中'), ['株式会社KAKUU Partners']);
+  assert.deepStrictEqual(names('株式会社KAKUU Partners御中'), ['株式会社KAKUU Partners']);
+  assert.deepStrictEqual(names('お世話になっております。\n株式会社KAKUU Global Works\n営業部'), ['株式会社KAKUU Global Works']);
+  assert.deepStrictEqual(names('【ご請求】（株式会社KAKUU X）'), ['株式会社KAKUU X']);
+  // うしろに文が続くとき・人の名前が続くときは、これまでどおり最初の言葉まで（媒体名や人の名前を巻き込まない）
+  assert.deepStrictEqual(names('株式会社KAKUU OfferBox のご利用について'), ['株式会社KAKUU']);
+  assert.deepStrictEqual(names('株式会社ミナト 山田様'), ['株式会社ミナト']);
+  // 空白のある書き方と、ない書き方は同じ照合キーになる
+  assert.strictEqual(g.nameKey('株式会社KAKUU Partners'), g.nameKey('株式会社KAKUUPartners'));
+});
+
 test('手がかりの取り違えを防ぐ：自社名で始まる名前・人の名前つき・漢字だけの言葉・サービスのドメイン・法人格のない短い名前', () => {
   const c2 = Object.assign({}, ctx, {
     rules: Object.assign({}, rules, { '会社名にしない言葉': ['OURCO'], 'CSへ（送信元）': ['info@form.example'] }),
